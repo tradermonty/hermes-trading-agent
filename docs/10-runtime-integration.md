@@ -440,7 +440,7 @@ It shows the New York market date, the phase (`pre_open`, `open`, `after_close`,
 ### Migration
 
 - `data/schedule-presets.yaml`: the single `timezone` key became `schedule_timezone` and `display_timezone`, and each preset gained `market_session`. `cron-setup/create_cron_jobs.py` refuses the old key. Profile updates replace `data/`, so there is nothing to do unless you edited the file.
-- Installed profiles: `profile update` keeps the existing `config.yaml`, which has no top-level `timezone`, so jobs keep firing in the host zone. Run `trading-research-assistant config set timezone America/Los_Angeles` once, then restart the gateway. If you had rewritten the cron expressions for your host zone, put them back, or set `schedule_timezone` and the profile `timezone` to your zone together.
+- Installed profiles: `profile update` keeps the existing `config.yaml`, which has no top-level `timezone`, so jobs keep firing in the host zone. Run `trading-research-assistant config set timezone America/Los_Angeles` once, then restart the gateway. `config set` rewrites `config.yaml` without its comments (keys are kept; checked in an isolated home); add the line by hand instead if you want to keep them. If you had rewritten the cron expressions for your host zone, put them back, or set `schedule_timezone` and the profile `timezone` to your zone together.
 - `HERMES_TRADING_TIMEZONE` keeps its meaning: report label only.
 - Registered jobs are not changed by this release: the prompts and schedules are the same, so `cron-setup/create_cron_jobs.sh --dry-run` plans `noop` for jobs synced by HERMES-03a.
 

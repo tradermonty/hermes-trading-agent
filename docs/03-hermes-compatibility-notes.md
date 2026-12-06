@@ -147,7 +147,7 @@ Three zones, kept apart since HERMES-03b:
 | Display | `data/schedule-presets.yaml:display_timezone`, overridden by `HERMES_TRADING_TIMEZONE`; runtime `display.timezone` | Report labels and how the runtime shows times. Never when jobs fire |
 | Market | Fixed `America/New_York` in the runtime | Session dates, open/close, holidays, half days (`hermes-trading market session`) |
 
-`hermes profile update` keeps an existing `config.yaml`, so a profile installed before HERMES-03b has no top-level `timezone` and keeps firing in the host zone. Add it with `trading-research-assistant config set timezone America/Los_Angeles`. `HERMES_TIMEZONE` in the gateway's environment overrides it.
+`hermes profile update` keeps an existing `config.yaml`, so a profile installed before HERMES-03b has no top-level `timezone` and keeps firing in the host zone. Add it with `trading-research-assistant config set timezone America/Los_Angeles`; in the isolated check this wrote the key and kept the other keys, but dropped the file's comments. `HERMES_TIMEZONE` in the gateway's environment overrides it.
 
 `cron-setup/create_cron_jobs.py` resolves the same order and warns on stderr (it never blocks):
 
