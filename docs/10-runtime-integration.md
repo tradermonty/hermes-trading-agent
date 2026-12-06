@@ -858,7 +858,7 @@ payload is refused, so a retried job cannot record two outcomes.
 ### Not in HERMES-05a
 
 - Calling the trader-memory-core lifecycle, the memory-sync states and the
-  account-level comparison with managed theses are HERMES-05b.
+  account-level comparison with managed theses are HERMES-05b (next section).
 - Handing capture files between OS users is an operator step: the store
   reads what the invoking user can read. A capture copied to the research
   user keeps its manifest hashes, so a changed page is refused; the
@@ -874,3 +874,141 @@ store's schema refuses to open it rather than writing to it, so roll back
 by reinstalling the newer runtime, or by moving `runs/store.sqlite3` aside
 (captures and tickets on disk are unaffected; re-ingesting rebuilds the
 broker records, but links and events exist only in the store).
+
+## Fills to trader-memory-core (HERMES-05b)
+
+`hermes-trading memory` sends broker-confirmed fills from the store to the
+pinned trader-memory-core lifecycle (`open-position`, `trim`), at most once
+each. It needs no broker keys and makes no broker request; it runs the CTS
+`skills/trader-memory-core/scripts/thesis_store.py` CLI from
+`CLAUDE_TRADING_SKILLS_REPO` against the user's thesis directory. It never
+edits memory YAML itself and keeps no separate thesis journal.
+
+```bash
+hermes-trading memory plan [--json]
+hermes-trading memory apply --memory-dir <trader-memory-core thesis dir> [--python PY] [--json]
+hermes-trading memory status [--memory-dir DIR] [--json]
+hermes-trading memory resolve <op_key> --outcome applied|not-applied --by <person> [--note TEXT]
+```
+
+`--memory-dir` may also come from `HERMES_TRADER_MEMORY_DIR`. `--python`
+names an interpreter that has `jsonschema` (the CTS CLI validates theses
+with it); the default is the runtime's own. The bridge calls `thesis_store.py`
+directly, not the `trader_memory_cli.py` launcher, so `uv` never creates a
+virtual environment inside the CTS checkout, and it sets
+`PYTHONDONTWRITEBYTECODE=1` for the same reason.
+
+Exit codes: 0 done; 1 done but worth a look (held, rejected or unknown
+calls, or a status that is not `matched`); 2 refused or stopped.
+
+### Which fills count, and for which thesis
+
+A fill counts for a thesis only when the operator linked it there with
+`store link`: the fill itself, its order, its bracket parent, or a ticket
+that is linked both to that order and to the thesis. Nothing is attributed
+from the symbol. Fills nobody linked (a trade placed by hand, an existing
+core holding) are listed as unassigned and never sent.
+
+As the current CTS comparator supports, one account and one symbol belong
+to at most one managed thesis. If fills of the same account and symbol are
+linked to two theses, none of them is sent and all are listed as held.
+
+| Broker data | Lifecycle call |
+|---|---|
+| First buy order linked to the thesis | One `open-position`: summed quantity, volume-weighted price (6 decimals) of that order's fills, date of the first fill. Only once the broker reports the order final and the store's fills add up to its `filled_qty`; otherwise held (`not final yet` / fill gap). |
+| A later buy order for the same thesis | Held: trader-memory-core has no add-to-position call. |
+| Each sell fill | One `trim`. A trim that sells the remaining shares closes the thesis inside trader-memory-core. Trims wait until the entry is applied, and run in fill time order. |
+| Short sale | Held: trader-memory-core equity accounting is long-only. |
+
+Fills are keyed by the broker activity id (HERMES-05a), so an order's
+cumulative `filled_qty` is never read as a new fill, and the same fill seen
+in two captures is one fill.
+
+### States
+
+Each derived call is a row in `memory_ops` (store schema 2). What it sends
+(`args`, source fills) never changes once derived; triggers refuse it.
+Every state change is appended to `memory_op_log` with who made it.
+
+| State | Work-order term | Meaning |
+|---|---|---|
+| (fill row) | captured | The fill is in the store. |
+| `normalized` | normalized | Derived, but a precondition is missing: entry not applied yet, thesis not in memory, link retracted, ticker differs. `hold_reason` says which. |
+| `pending` | waiting for CTS | Ready to send. |
+| `in_flight` | result unknown | Committed just before the call. Seen at the start of the next command only if the previous one stopped. |
+| `applied` | reflected | trader-memory-core reported success, or the read-back showed exactly this call's entry. |
+| `unknown` | result unknown | The thesis changed, but not exactly as this call would, or it was not in the expected state. Never sent again by the bridge. |
+| `rejected` | (refused) | trader-memory-core refused and the thesis is unchanged. Not retried by itself. |
+
+### Stops and retries
+
+The pinned trader-memory-core has no event id on `open-position` / `trim`
+and no way to ask whether an event was applied. So before each call the
+bridge reads the thesis, stores that copy with the op, and commits the op as
+`in_flight`; only then it calls. After a stop, `memory apply` (and `memory
+status`) reads the thesis back first:
+
+- unchanged since the stored copy: the call did not take effect, and the op
+  goes back to `pending`;
+- the stored copy plus exactly one ledger entry matching this call: `applied`;
+- anything else: `unknown`. A person checks the thesis and runs `memory
+  resolve <op> --outcome applied|not-applied --by <name>`.
+
+A call that exits non-zero is read back the same way, so an error after the
+thesis was written is recorded as `applied`, not sent again. One `memory`
+command runs at a time per state dir (`runs/memory-bridge.lock`); a second
+is refused. The lifecycle process inherits that lock, so if the bridge is
+killed while trader-memory-core is still writing, the lock stays held until
+that process ends and no later command reads the thesis back too early.
+A thesis whose next call is `unknown`, `rejected` or held gets
+no further calls until that is settled; other theses continue.
+
+The read-back cannot tell this call's entry from an identical entry someone
+typed by hand in between; in that case the op is recorded as `applied`
+once, which still adds nothing twice.
+
+### Status
+
+`memory status` compares, for each account and symbol with a managed
+thesis, the broker position in the newest complete, attributable capture
+(its stored, hash-checked `positions` pages), the thesis's remaining shares
+in memory, and the net quantity of the fills attributed to it.
+
+- `matched` only when all three are present and equal, exactly one thesis
+  is involved, no fill of that symbol is unassigned, no order has a fill
+  gap and every derived call is `applied`.
+- `mismatch` when everything is present but the numbers differ. The
+  differences are listed; an existing core holding shows up here rather
+  than being dropped.
+- `unverifiable` otherwise, with the reasons. Differences that can be
+  computed are still listed.
+
+Symbols the broker holds with no managed thesis are listed as unmanaged
+holdings, not reconciled. trader-memory-core has no account binding or
+complete export (CTS #493); the thesis-to-account association is the
+operator's link in the store, and the report says so every time.
+
+### Correcting an association
+
+Broker records and theses stay separate: fills and orders live in the
+store, theses in trader-memory-core, and the link between them is the only
+join. `store trace fill:<id>` / `order:<id>` show the links; `store unlink`
+retracts a wrong one. A call not yet applied then goes back to
+`normalized`. A call already applied is not undone (trader-memory-core has
+no reversal call); fix the thesis by hand in CTS and record why with
+`store event record`.
+
+### What CTS would need for automatic retries
+
+The read-back above is the only safety check the pinned trader-memory-core
+allows. The request to CTS (written here, not filed from this work) is in
+`docs/verification/HERMES-05b-cts-memory-request.md`.
+
+### Migration and rollback
+
+Opening the store with this runtime migrates schema 1 to 2 in one
+transaction (new tables only; existing rows untouched). A runtime that
+knows only schema 1 refuses a schema-2 store, so roll back by reinstalling
+the newer runtime, or by moving `runs/store.sqlite3` aside as described for
+HERMES-05a. No setting is added; `memory` commands are run by hand and no
+cron job calls them.

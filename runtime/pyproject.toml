@@ -23,6 +23,9 @@ alpaca = [
 ]
 dev = [
   "pytest>=8.0.0",
+  # The HERMES-05b contract tests run the pinned trader-memory-core CLI,
+  # which validates theses with jsonschema.
+  "jsonschema>=4",
   "build>=1.2",
 ]
 

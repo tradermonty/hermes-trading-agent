@@ -40,7 +40,7 @@ from typing import Any
 
 from .state import init_state
 
-STORE_SCHEMA_VERSION = 1
+STORE_SCHEMA_VERSION = 2
 STORE_FILE = "store.sqlite3"
 ORIGINALS_DIR = "originals"
 
@@ -284,9 +284,57 @@ def _immutable_triggers() -> str:
     return "\n".join(parts)
 
 
+# HERMES-05b: the trader-memory-core outbox. One row per lifecycle call the
+# bridge derived from broker fills. What to send (``args``) never changes once
+# derived; only the processing state moves. Every state change is logged.
+_SCHEMA_V2 = """
+CREATE TABLE memory_ops (
+    op_key TEXT PRIMARY KEY,
+    thesis_id TEXT NOT NULL,
+    op_kind TEXT NOT NULL CHECK (op_kind IN ('open_position', 'trim')),
+    scope TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    source_fills TEXT NOT NULL,
+    args TEXT NOT NULL,
+    args_sha256 TEXT NOT NULL,
+    seq_time TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('normalized', 'pending', 'in_flight', 'applied', 'unknown', 'rejected')),
+    hold_reason TEXT,
+    pre_thesis_sha256 TEXT,
+    pre_thesis TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    detail TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX memory_ops_thesis ON memory_ops (thesis_id, seq_time, op_key);
+
+CREATE TABLE memory_op_log (
+    op_key TEXT NOT NULL REFERENCES memory_ops(op_key),
+    at TEXT NOT NULL,
+    from_state TEXT,
+    to_state TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    detail TEXT
+);
+
+CREATE TRIGGER memory_op_log_no_update BEFORE UPDATE ON memory_op_log
+BEGIN SELECT RAISE(ABORT, 'memory_op_log rows are immutable'); END;
+CREATE TRIGGER memory_op_log_no_delete BEFORE DELETE ON memory_op_log
+BEGIN SELECT RAISE(ABORT, 'memory_op_log rows are immutable'); END;
+CREATE TRIGGER memory_ops_no_delete BEFORE DELETE ON memory_ops
+BEGIN SELECT RAISE(ABORT, 'memory_ops rows are kept; change their state instead'); END;
+CREATE TRIGGER memory_ops_identity_guard BEFORE UPDATE ON memory_ops WHEN
+NEW.op_key != OLD.op_key OR NEW.thesis_id != OLD.thesis_id OR NEW.op_kind != OLD.op_kind
+OR NEW.scope != OLD.scope OR NEW.symbol != OLD.symbol OR NEW.source_fills != OLD.source_fills
+OR NEW.args != OLD.args OR NEW.args_sha256 != OLD.args_sha256 OR NEW.seq_time != OLD.seq_time
+OR NEW.created_at != OLD.created_at
+BEGIN SELECT RAISE(ABORT, 'a memory op never changes what it sends; only its state moves'); END;
+"""
+
 # version -> SQL that brings the previous version to it. Add new versions at
 # the end; never edit a released one.
-MIGRATIONS: dict[int, str] = {1: _SCHEMA_V1 + _immutable_triggers()}
+MIGRATIONS: dict[int, str] = {1: _SCHEMA_V1 + _immutable_triggers(), 2: _SCHEMA_V2}
 
 
 def store_path(state_dir: Path) -> Path:
