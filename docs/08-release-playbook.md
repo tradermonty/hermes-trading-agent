@@ -4,8 +4,10 @@
 
 - [ ] Verify Hermes version and update `docs/03-hermes-compatibility-notes.md` (verified table + operational findings).
 - [ ] Run `make validate` (= `python3 scripts/validate_package.py --profile-root .`).
-- [ ] Run `make test` (= `python3 -m pytest -q`). All 87+ tests must pass.
-- [ ] Run `make validate-upstream` (requires `CLAUDE_TRADING_SKILLS_REPO`). Confirm zero unresolved missing skills, or that every miss is documented in `docs/MISSING_SKILLS.md` as degraded-mode accepted.
+- [ ] Point `CLAUDE_TRADING_SKILLS_REPO` at a clean checkout of the revision pinned in `data/compatibility-lock.yaml`, and run `make check-upstream-lock`. It fails on a different revision or on local changes under `skills/`, `workflows/` or `skills-index.yaml`.
+- [ ] Run `HERMES_REQUIRE_UPSTREAM=1 python3 -m pytest -q -ra`. Every test must pass. With `HERMES_REQUIRE_UPSTREAM=1`, a skipped upstream-gated test fails the run, so report the actual passed / failed / skipped counts from this run rather than a historical count.
+- [ ] Run `python3 scripts/validate_upstream_index.py --source "$CLAUDE_TRADING_SKILLS_REPO" --profile-root . --strict`. Strict mode fails on any missing skill, including ones listed in `docs/MISSING_SKILLS.md`.
+- [ ] Check the CI `validate` job, which runs the three steps above against the pinned revision. The `upstream-latest` job is an early warning against upstream main and does not block the release; if it fails, move the pin in a separate PR.
 - [ ] In an isolated temp HOME (see `docs/07-testing-acceptance-criteria.md` Test 1), exercise both `/pre-market-routine` and `/after-close-review` via `cron run <job_id> --accept-hooks` + `cron tick --accept-hooks` (do **not** rely on `chat -q '/bundle'` — in v0.14.0 it only returns a session_id, not the bundle output).
 - [ ] Confirm the generated `cron/output/<job_id>/<timestamp>.md` for each contains every required section (risk posture, regime, watchlist, human next actions, data freshness with as-of timestamps) and explicitly marks any missing-API-key section as degraded.
 - [ ] If `trader-memory-core` is in scope for the release, confirm the host has `jsonschema` installed (`python3 -m pip install jsonschema` or `uv pip install jsonschema`); without it the skill enters degraded mode. Filed upstream as a feature request for `claude-trading-skills` to either declare the runtime dep or self-bootstrap via `uv run --with jsonschema`.

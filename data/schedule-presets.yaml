@@ -68,6 +68,7 @@ presets:
       - trader-memory-core
       - signal-postmortem
       - trade-hypothesis-ideator
+      - trade-performance-coach
       - backtest-expert
       - dual-axis-skill-reviewer
     deliver_env: HERMES_CRON_DELIVER

@@ -7,10 +7,18 @@ skills:
 - trader-memory-core
 - signal-postmortem
 - trade-hypothesis-ideator
+- trade-performance-coach
 - backtest-expert
 - dual-axis-skill-reviewer
 instruction: |
   Run a monthly performance and process review.
+
+  After trader-memory-core has aggregated the month and signal-postmortem has
+  classified the outcomes, run trade-performance-coach when closed-trade
+  records exist. Use it to review process adherence, risk discipline,
+  execution quality, and behavior patterns, and to draft next-month operating
+  rule candidates. If the coach is unavailable or there are no closed-trade
+  records, say so and continue the review without it.
 
   Output:
   1. What worked and what failed.
@@ -18,7 +26,12 @@ instruction: |
   3. Process mistakes versus acceptable losses.
   4. Hypotheses to test next month.
   5. Skills/workflows needing improvement.
-  6. Concrete next-month operating rules.
+  6. Concrete next-month operating rules. Mark each rule candidate as
+     accept, modify, defer, or journal-only for the human to decide. The
+     human's approval records that decision; it does not activate a rule.
+     Activating an approved rule is a separate, explicit step in
+     pre-trade-discipline-gate (`manage_approved_rules.py activate`). Do not
+     report a rule as active unless that step has been run.
 
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)
