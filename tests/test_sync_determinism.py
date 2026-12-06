@@ -355,6 +355,7 @@ def test_sync_result_reports_config_written_flag(
 # --- real-repo second-run-noop (TICKET-004a Done condition) ----------------
 
 
+@pytest.mark.upstream
 def test_sync_second_run_is_a_noop_across_all_real_artifacts(
     syncmod,
 ):

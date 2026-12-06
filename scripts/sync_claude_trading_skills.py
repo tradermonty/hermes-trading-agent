@@ -27,28 +27,96 @@ except ImportError as exc:  # pragma: no cover
     raise SystemExit("PyYAML is required. Install with: pip install pyyaml") from exc
 
 
-UPSTREAM_OVERLAP_SLUGS = frozenset({
-    "market-regime-daily",
-    "swing-opportunity-daily",
-    "monthly-performance-review",
-})
+# Per-slug decision for every upstream `workflows/*.yaml` file.
+#
+# - "adopted": a Hermes bundle with the same slug exists and is drift-checked
+#   against the upstream workflow (required/optional skills, canonical marker).
+# - "reference-only": Hermes covers the intent under another slug or through
+#   existing bundles; the upstream file is read for reference only.
+# - "deferred": not adopted yet. The reason names what has to happen before
+#   adoption is reconsidered. Deferring is a recorded decision, not a default.
+#
+# A new upstream file with no entry here fails
+# tests/test_upstream_workflow_adapter.py::test_upstream_workflow_inventory_is_classified.
+# Every non-adopted slug must also appear in docs/04 "Upstream workflow
+# inventory classification" with its reason.
+UPSTREAM_WORKFLOW_DECISIONS: dict[str, tuple[str, str]] = {
+    "market-regime-daily": ("adopted", "Hermes bundle with the same slug."),
+    "swing-opportunity-daily": ("adopted", "Hermes bundle with the same slug."),
+    "monthly-performance-review": ("adopted", "Hermes bundle and cron preset with the same slug."),
+    "core-portfolio-weekly": (
+        "reference-only",
+        "Covered by the Hermes `weekly-portfolio-review` bundle and cron preset, "
+        "whose required_outputs are refined for Hermes UX.",
+    ),
+    "trade-memory-loop": (
+        "reference-only",
+        "Hermes drives trader-memory-core through `/trade-journal` and "
+        "`/monthly-performance-review`; revisit when HERMES-05/06 wire the memory lifecycle.",
+    ),
+    "portfolio-holdings-review": (
+        "deferred",
+        "Offline holdings review from a local CSV or a saved Alpaca positions "
+        "snapshot, with no credentials. It fits the HERMES-06a no-API manual "
+        "review path; adopt it there once the input-file and as-of conventions "
+        "for manual review are defined.",
+    ),
+    "earnings-weekly": (
+        "deferred",
+        "Hermes covers earnings through `earnings-movers-triage` and the pre-market "
+        "brief; a weekly earnings bundle with circuit breaker and discipline gate "
+        "is a new bundle, out of HERMES-01 scope.",
+    ),
+    "stockbee-ep-daily": (
+        "deferred",
+        "New daily trade-candidate bundle; adopt as its own PR after the swing "
+        "risk-gate wiring lands so both share the same gate order.",
+    ),
+    "stockbee-20pct-study-daily": (
+        "deferred",
+        "Study/edge-research loop rather than a daily research brief; "
+        "revisit with HERMES-06 review flows.",
+    ),
+    "stockbee-fluency-loop": (
+        "deferred",
+        "Setup-fluency training loop; revisit with HERMES-06 review flows.",
+    ),
+    "strategy-research-pipeline": (
+        "deferred",
+        "Ad-hoc edge research pipeline with no Hermes bundle or schedule yet; "
+        "needs a decision on how research artifacts are stored (HERMES-05).",
+    ),
+    "kanchi-dividend-weekly": (
+        "deferred",
+        "Underwrites new dividend candidates, while `weekly-portfolio-review` "
+        "reviews existing holdings with some of the same dividend skills. "
+        "Adopting it adds a second weekly job; decide first whether to extend "
+        "the weekly review or add a separate bundle.",
+    ),
+    "multi-asset-opportunity-daily": (
+        "deferred",
+        "Macro-regime and theme ideas expressed through equities, commodity "
+        "equity proxies and options. The profile's bundles cover US stock and "
+        "ETF research only, and options are out of the initial scope; revisit "
+        "if a macro/theme bundle is added.",
+    ),
+    "shapiro-contrarian": (
+        "deferred",
+        "Futures/COT contrarian workflow using futures-position-sizer; outside the "
+        "US equity scope of this profile.",
+    ),
+}
 
-# Upstream workflows present in tradermonty/claude-trading-skills/workflows/
-# that this profile intentionally does NOT adopt as a same-slug bundle.
-# The drift test enforces that every upstream workflow file is either in
-# the overlap set above or in this ignore list — a new upstream file
-# forces an explicit classification decision (see docs/04 "Upstream
-# workflow inventory classification").
-UPSTREAM_IGNORED_WORKFLOW_SLUGS = frozenset({
-    # Hermes uses slug `weekly-portfolio-review` with required_outputs
-    # refined for Hermes UX; the upstream slug `core-portfolio-weekly`
-    # is reference-only at the slug level.
-    "core-portfolio-weekly",
-    # Hermes does not wrap this loop as its own bundle. The operator
-    # drives `trader-memory-core` directly via `/trade-journal` or
-    # `/monthly-performance-review`. Upstream file is reference-only.
-    "trade-memory-loop",
-})
+UPSTREAM_WORKFLOW_STATUSES = frozenset({"adopted", "reference-only", "deferred"})
+
+UPSTREAM_OVERLAP_SLUGS = frozenset(
+    slug for slug, (status, _) in UPSTREAM_WORKFLOW_DECISIONS.items() if status == "adopted"
+)
+
+# Every classified upstream slug that is not adopted as a same-slug bundle.
+UPSTREAM_IGNORED_WORKFLOW_SLUGS = frozenset(
+    slug for slug, (status, _) in UPSTREAM_WORKFLOW_DECISIONS.items() if status != "adopted"
+)
 
 
 def load_upstream_workflow(source: Path, slug: str) -> dict | None:
@@ -119,6 +187,75 @@ def discover_skills(source: Path) -> set[str]:
 
 def workflow_mapping(profile_root: Path) -> dict[str, Any]:
     return load_yaml(profile_root / "data" / "skill-mapping.yaml").get("workflows", {})
+
+
+def unclassified_upstream_workflows(
+    source: Path,
+    decisions: dict[str, tuple[str, str]] | None = None,
+) -> list[str]:
+    """Upstream `workflows/*.yaml` slugs that have no recorded decision."""
+    decisions = UPSTREAM_WORKFLOW_DECISIONS if decisions is None else decisions
+    return sorted(upstream_workflow_slugs(source) - set(decisions))
+
+
+def upstream_workflow_slugs(source: Path) -> set[str]:
+    wf_dir = source / "workflows"
+    return {p.stem for pattern in ("*.yaml", "*.yml") for p in wf_dir.glob(pattern)}
+
+
+def stale_workflow_decisions(
+    source: Path,
+    decisions: dict[str, tuple[str, str]] | None = None,
+) -> list[str]:
+    """Recorded decisions whose upstream workflow file no longer exists."""
+    decisions = UPSTREAM_WORKFLOW_DECISIONS if decisions is None else decisions
+    return sorted(set(decisions) - upstream_workflow_slugs(source))
+
+
+def upstream_skill_gaps(
+    source: Path, profile_root: Path, slug: str
+) -> dict[str, list[str]]:
+    """Upstream required/optional skills that the Hermes mapping dropped.
+
+    The mapping may add Hermes-specific skills (a superset is fine); only
+    skills declared upstream and absent from the mapping are reported.
+    """
+    workflow = load_upstream_workflow(source, slug)
+    if workflow is None:
+        raise FileNotFoundError(f"upstream workflows/{slug}.yaml missing")
+    mapping_skills = set(workflow_mapping(profile_root)[slug].get("skills") or [])
+    return {
+        "required": sorted(set(workflow.get("required_skills") or []) - mapping_skills),
+        "optional": sorted(set(workflow.get("optional_skills") or []) - mapping_skills),
+    }
+
+
+def skill_containment_gaps(profile_root: Path) -> list[str]:
+    """Check mapping → bundle → cron preset skill containment.
+
+    Every skill a mapping entry declares must appear in the bundle with the
+    same slug and, when one exists, in the cron preset with the same slug.
+    Extra Hermes-specific skills in the bundle or preset are allowed. Bundle
+    and preset lists are compared as sets, not as copied text.
+    """
+    gaps: list[str] = []
+    presets = (load_yaml(profile_root / "data" / "schedule-presets.yaml") or {}).get("presets") or {}
+    for slug, spec in sorted(workflow_mapping(profile_root).items()):
+        required = set(spec.get("skills") or [])
+        bundle_path = profile_root / "skill-bundles" / f"{slug}.yaml"
+        if not bundle_path.exists():
+            gaps.append(f"{slug}: bundle skill-bundles/{slug}.yaml missing")
+        else:
+            bundle_skills = set((load_yaml(bundle_path) or {}).get("skills") or [])
+            missing = sorted(required - bundle_skills)
+            if missing:
+                gaps.append(f"{slug}: bundle missing mapping skills {missing}")
+        if slug in presets:
+            preset_skills = set(presets[slug].get("skills") or [])
+            missing = sorted(required - preset_skills)
+            if missing:
+                gaps.append(f"{slug}: cron preset missing mapping skills {missing}")
+    return gaps
 
 
 def render_bundle(slug: str, spec: dict[str, Any]) -> dict[str, Any]:
