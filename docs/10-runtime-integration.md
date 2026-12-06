@@ -413,7 +413,7 @@ A provider answers `sessions(start, end)` with the range it vouches for and the 
 
 - `none` (default): no calendar. Market-dependent results are `degraded`.
 - `fixture`: a YAML file in the same shape (see `runtime/tests/fixtures/us_equity_calendar_2026.yaml`). For tests and offline checks; doctor reports it as `WARN`, not a live calendar.
-- `alpaca`: reserved for HERMES-04a. Until then it is reported as not available, and results are `degraded`.
+- `alpaca`: reserved for HERMES-04a. Until then doctor reports it as `WARN` (not available) and results are `degraded`.
 
 A provider that fails, breaks the contract, or does not cover the dates asked about gives `degraded`, never a guess from the weekday.
 
@@ -438,13 +438,13 @@ It shows the New York market date, the phase (`pre_open`, `open`, `after_close`,
 ### Doctor
 
 - `time_zones`: display and market zones, or `ERROR` for invalid settings.
-- `market_calendar`: `NOT_CONFIGURED` (degraded) for `none` and `alpaca`, `WARN` for a fixture, `ERROR` for a fixture that breaks the contract.
-- `schedule_timezone` (with `--profile-root`): `OK` when the zone Hermes uses (`HERMES_TIMEZONE` from the profile `.env`, then this environment, else the profile `timezone`) equals `schedule_timezone`; `WARN` when it differs, is not a known zone, or the profile has none, with the fix. It reads settings, not the running gateway, which keeps its zone until restarted. A Hermes managed-scope overlay that pins `timezone` is not read.
+- `market_calendar`: `NOT_CONFIGURED` (degraded) for `none`, `WARN` for `alpaca` (not available until HERMES-04a, degraded) and for a fixture, `ERROR` for a fixture that breaks the contract.
+- `schedule_timezone` (with `--profile-root`): `OK` when both the gateway's zone (profile `timezone`, else `HERMES_TIMEZONE` from the profile `.env`, then this environment, else the host) and the CLI's zone (`HERMES_TIMEZONE` first, then the profile `timezone`, else the host) equal `schedule_timezone`; `WARN` otherwise, or when `config.yaml` does not parse, with the fix. `provider: alpaca` is `WARN` (asked for, not available yet). It reads settings, not the running gateway, which keeps its zone until restarted. A Hermes managed-scope overlay that pins `timezone` is not read.
 
 ### Migration
 
 - `data/schedule-presets.yaml`: the single `timezone` key became `schedule_timezone` and `display_timezone`, and each preset gained `market_session`. `cron-setup/create_cron_jobs.py` refuses the old key. Profile updates replace `data/`, so there is nothing to do unless you edited the file.
-- Installed profiles: `profile update` keeps the existing `config.yaml`, which has no top-level `timezone`, so jobs keep firing in the host zone. Run `trading-research-assistant config set timezone America/Los_Angeles` once, then restart the gateway. `config set` rewrites `config.yaml` without its comments (keys are kept; checked in an isolated home); add the line by hand instead if you want to keep them. Then check `trading-research-assistant cron list` after the restart. Hermes recomputes a stored next run only in some cases, so on a host west of Los Angeles a job may fire once more at the old time right after the switch (not verified here). The sync does not change a job whose prompt and schedule match, so it does not reset that; wait for the one fire, or skip that day's brief. If you had rewritten the cron expressions for your host zone, put them back, or set `schedule_timezone` and the profile `timezone` to your zone together.
+- Installed profiles: `profile update` keeps the existing `config.yaml`, which has no top-level `timezone`, so jobs keep firing in the host zone. Run `trading-research-assistant config set timezone America/Los_Angeles` once, then restart the gateway. `config set` rewrites `config.yaml` without its comments (keys are kept; checked in an isolated home); add the line by hand instead if you want to keep them. `profile update --force-config` would also bring the key, but replaces your whole `config.yaml` (model, provider and other settings), so it is not the suggested route. Then check `trading-research-assistant cron list` after the restart. Hermes recomputes a stored next run only in some cases, so on a host west of Los Angeles a job may fire once more at the old time right after the switch (not verified here). The sync does not change a job whose prompt and schedule match, so it does not reset that; wait for the one fire, or skip that day's brief. If you had rewritten the cron expressions for your host zone, put them back, or set `schedule_timezone` and the profile `timezone` to your zone together.
 - `HERMES_TRADING_TIMEZONE` keeps its meaning: report label only.
 - Registered jobs are not changed by this release: the prompts and schedules are the same, so `cron-setup/create_cron_jobs.sh --dry-run` plans `noop` for jobs synced by HERMES-03a.
 

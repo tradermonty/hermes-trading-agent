@@ -8,7 +8,7 @@ Work order §6 HERMES-03 acceptance: in an isolated profile, observe one schedul
 
 | Evidence | Status | Where |
 |---|---|---|
-| Cron expressions are evaluated in Hermes' `timezone` (profile `config.yaml`, overridden by `HERMES_TIMEZONE`), else the host zone | Verified 2026-12-06, isolated `HERMES_HOME`, `cron create` + `jobs.json` `next_run_at`, no model | `2026-12-06-hermes-03b-timezone-evidence.md`; `docs/03-hermes-compatibility-notes.md` "Cron timezone interpretation" |
+| `cron create` stores `next_run_at` in the profile `timezone` when `HERMES_TIMEZONE` is unset (CLI process). The gateway's order (config first) is from source reading only | Verified 2026-12-06, isolated `HERMES_HOME`, `cron create` + `jobs.json` `next_run_at`, no model | `2026-12-06-hermes-03b-timezone-evidence.md`; `docs/03-hermes-compatibility-notes.md` "Cron timezone interpretation" |
 | Preset fire times land before the open / after the close in New York, across DST, holidays and half days | Fixture tests only | `runtime/tests/test_schedule_market_alignment.py` |
 | A scheduled fire actually happens at the expected wall-clock time | **NOT_RUN** | this document |
 | The model run succeeds from that fire | **NOT_RUN** | this document |
@@ -80,7 +80,8 @@ Fill in one block per attempt. A step that was not attempted is `NOT_RUN`; a ste
 Date of check (America/Los_Angeles):
 Operator:
 Hermes version:
-Host TZ / HERMES_TIMEZONE / profile timezone:
+Host TZ / HERMES_TIMEZONE (shell and profile .env) / profile timezone:
+Zone the gateway fired in (from last_run_at offset):
 Isolated HERMES_HOME:
 Model / provider:
 

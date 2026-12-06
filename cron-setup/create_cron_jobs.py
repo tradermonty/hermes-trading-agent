@@ -37,11 +37,13 @@ Operator-facing behaviour:
 - Two zones from data/schedule-presets.yaml, kept apart (HERMES-03b):
   `schedule_timezone` is the zone the cron expressions are written in;
   `display_timezone` is the default report label.
-- Warns (stderr) when the zone Hermes will evaluate the cron expressions in
+- Warns (stderr) when a zone Hermes will evaluate the cron expressions in
   differs from `schedule_timezone`. Hermes v0.17.0 has no per-job `--tz`
-  flag; it uses `HERMES_TIMEZONE` (the profile `.env` wins over the
-  environment), else the top-level `timezone` of the profile config.yaml,
-  else the host OS local timezone. A running gateway keeps its zone until
+  flag. The gateway, which fires jobs, uses the top-level `timezone` of
+  the profile config.yaml, else `HERMES_TIMEZONE` (profile `.env` over the
+  environment), else the host OS local timezone. The CLI (`cron create` /
+  `cron edit`, which store the next run) checks `HERMES_TIMEZONE` before
+  config. Both are checked. A running gateway keeps its zone until
   restarted; this check cannot see that. The warning is
   non-interactive — the script continues regardless. See
   docs/03-hermes-compatibility-notes.md.
@@ -186,15 +188,41 @@ def _profile_config_timezone(profile_dir: Path | None) -> tuple[str | None, Path
 RESTART_NOTE = "then restart the gateway: Hermes reads its zone once per process."
 
 
+def _hermes_zones(dotenv: str | None, shell: str | None, config: str | None):
+    """(gateway, cli) zone as (name or "", source); "" means the host zone.
+
+    Hermes v0.17.0: both processes load the profile `.env` over their
+    environment. The CLI (`cron create` / `cron edit`, which store
+    next_run_at) then uses HERMES_TIMEZONE, else config `timezone`. The
+    gateway (which fires jobs and recomputes next_run_at) first copies a
+    non-empty config `timezone` into HERMES_TIMEZONE (gateway/run.py), so
+    config wins there. An unknown zone name means the host zone. Mirrors
+    `market_settings.hermes_zones` in the runtime.
+    """
+    if dotenv is not None:
+        var, var_src = dotenv.strip(), "HERMES_TIMEZONE in the profile .env"
+    else:
+        var, var_src = (shell or "").strip(), "HERMES_TIMEZONE in this environment"
+    conf = (config or "").strip()
+
+    def resolve(first, second):
+        name, src = first if first[0] else second
+        if not name:
+            return "", "nothing set"
+        if _zoneinfo_or_none(name) is None:
+            return "", f"{src}={name} is not a recognised IANA zone"
+        return name, src
+
+    return resolve((conf, "profile timezone"), (var, var_src)), resolve((var, var_src), (conf, "profile timezone"))
+
+
 def check_scheduler_timezone(expected_zone: str, profile_dir: Path | None) -> None:
     """Warn when Hermes will not evaluate the presets in `expected_zone`.
 
-    Hermes v0.17.0 resolves its scheduler zone as `HERMES_TIMEZONE`, then the
-    top-level `timezone` in the profile config.yaml, then the host zone
-    (verified 2026-12-06 in an isolated HERMES_HOME). The gateway loads the
-    profile `.env` over its environment, so `HERMES_TIMEZONE` there wins over
-    this shell's. An unknown zone name makes Hermes use the host zone. A
-    running gateway keeps the zone it started with until restarted.
+    Checks the gateway (fires jobs) and the CLI (stores next_run_at on
+    create/edit) separately; see `_hermes_zones`. Verified against Hermes
+    v0.17.0 source and an isolated HERMES_HOME on 2026-12-06. Reads settings
+    only: a running gateway keeps the zone it started with until restarted.
     """
     if _zoneinfo_or_none(expected_zone) is None:
         _emit_warning([
@@ -203,47 +231,35 @@ def check_scheduler_timezone(expected_zone: str, profile_dir: Path | None) -> No
         ])
         return
     dotenv = profile_dir / ".env" if profile_dir is not None else None
-    file_zone = ((_read_env_file_value("HERMES_TIMEZONE", dotenv) or "").strip()) if dotenv else ""
-    env_zone = file_zone or os.environ.get("HERMES_TIMEZONE", "").strip()
-    if env_zone:
-        where = f"in {dotenv}" if file_zone else "in this environment"
-        if _zoneinfo_or_none(env_zone) is None:
-            _emit_warning([
-                f"HERMES_TIMEZONE={env_zone} ({where}) is not a recognised IANA zone; "
-                "Hermes then uses the host zone.",
-                f"Set it to {expected_zone} or remove it, {RESTART_NOTE} See {COMPAT_DOC}.",
-            ])
-        elif env_zone != expected_zone:
-            _emit_warning([
-                f"HERMES_TIMEZONE={env_zone} ({where}) differs from the preset schedule_timezone "
-                f"'{expected_zone}'.",
-                "Hermes evaluates cron expressions in HERMES_TIMEZONE when it is set, "
-                "so the jobs would fire at other times.",
-                f"Remove it or set it to {expected_zone} (here, in the profile .env and where "
-                f"the gateway runs), {RESTART_NOTE} See {COMPAT_DOC}.",
-            ])
-        return
+    file_zone = _read_env_file_value("HERMES_TIMEZONE", dotenv) if dotenv else None
     profile_zone, config_path = _profile_config_timezone(profile_dir)
-    if profile_zone:
-        if _zoneinfo_or_none(profile_zone) is None:
-            _emit_warning([
-                f"profile timezone '{profile_zone}' ({config_path}) is not a recognised IANA "
-                "zone; Hermes then uses the host zone.",
-                f"Run `<profile> config set timezone {expected_zone}`, {RESTART_NOTE} See {COMPAT_DOC}.",
-            ])
-        elif profile_zone != expected_zone:
-            _emit_warning([
-                f"profile timezone '{profile_zone}' ({config_path}) differs from the preset "
-                f"schedule_timezone '{expected_zone}'.",
-                "Hermes evaluates cron expressions in the profile timezone, so the jobs "
-                "would fire at other times.",
-                f"Run `<profile> config set timezone {expected_zone}`, {RESTART_NOTE} See {COMPAT_DOC}.",
-            ])
+    (gw, gw_src), (cli, cli_src) = _hermes_zones(file_zone, os.environ.get("HERMES_TIMEZONE"), profile_zone)
+    if not gw and not cli:
+        check_host_timezone(expected_zone, config_path, gw_src if gw_src != "nothing set" else "")
         return
-    check_host_timezone(expected_zone, config_path)
+    host = _resolve_host_zone()
+    gw_zone, cli_zone = gw or host, cli or host
+    lines = []
+    if gw_zone != expected_zone:
+        lines.append(f"the gateway fires jobs in '{gw_zone or 'unknown host zone'}' ({gw_src if gw else 'host zone: ' + gw_src}).")
+    if cli_zone != expected_zone:
+        lines.append(
+            f"`cron create` / `cron edit` store the next run in '{cli_zone or 'unknown host zone'}' "
+            f"({cli_src if cli else 'host zone: ' + cli_src}); the gateway recomputes it after the first fire."
+        )
+    if not lines:
+        return
+    fix = f"Run `<profile> config set timezone {expected_zone}`"
+    if "HERMES_TIMEZONE" in cli_src and cli_zone != expected_zone:
+        fix = f"Remove HERMES_TIMEZONE (profile .env, shell) or set it to {expected_zone}; " + fix[0].lower() + fix[1:]
+    _emit_warning([
+        f"presets are written in schedule_timezone '{expected_zone}', but",
+        *lines,
+        f"{fix}, {RESTART_NOTE} See {COMPAT_DOC}.",
+    ])
 
 
-def check_host_timezone(expected_zone: str, config_path: Path | None = None) -> None:
+def check_host_timezone(expected_zone: str, config_path: Path | None = None, why: str = "") -> None:
     """Emit a stderr WARNING when host IANA zone differs from `expected_zone`.
 
     Used when neither HERMES_TIMEZONE nor a profile `timezone` is set, so
@@ -290,8 +306,8 @@ def check_host_timezone(expected_zone: str, config_path: Path | None = None) -> 
     _emit_warning([
         f"host timezone '{host_zone}' differs from preset schedule_timezone "
         f"'{expected_zone}' ({offset_note}).",
-        "No HERMES_TIMEZONE and no profile timezone, so Hermes fires cron "
-        "expressions in the host local timezone.",
+        (f"{why}, so" if why else "No HERMES_TIMEZONE and no profile timezone, so")
+        + " Hermes fires cron expressions in the host local timezone.",
         pin,
         f"See {COMPAT_DOC} for context.",
     ])
@@ -301,9 +317,12 @@ def _read_env_file_value(
     key: str,
     env_path: Path | None = None,
 ) -> str | None:
-    """Minimal stdlib `.env` parser: `KEY=VALUE` per line, `#` comment,
-    optional matching surrounding quotes. Returns the value for `key`
-    or `None` if the file is missing or the key is absent.
+    """`key` from a `.env` file the way python-dotenv (and so Hermes) reads it.
+
+    Returns None if the file is missing or the key is absent, "" for an
+    empty assignment. Last assignment wins; an `export ` prefix is allowed;
+    matching quotes are stripped; an unquoted value ends at ` #`.
+    Mirrors `market_settings.dotenv_value` in the runtime.
 
     `env_path=None` resolves to the module-level `ENV_FILE` at call
     time (not at function-definition time), so tests can
@@ -315,21 +334,26 @@ def _read_env_file_value(
     if not env_path.is_file():
         return None
     try:
-        text = env_path.read_text(encoding="utf-8")
+        text = env_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+    found = None
     for raw in text.splitlines():
         line = raw.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, _, v = line.partition("=")
         if k.strip() != key:
             continue
         value = v.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        return value
-    return None
+        if len(value) >= 2 and value[0] in ("'", '"') and value[0] in value[1:]:
+            value = value[1:value.index(value[0], 1)]
+        else:
+            value = value.split(" #", 1)[0].strip()
+        found = value
+    return found
 
 
 def _resolve_report_timezone(

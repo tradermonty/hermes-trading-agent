@@ -86,6 +86,8 @@ def _parse_at(raw: str | None) -> datetime:
         raise _UsageError(f"--at {raw!r} is not an ISO 8601 time") from exc
     if value.tzinfo is None:
         raise _UsageError(f"--at {raw!r} has no UTC offset; write e.g. 2026-03-09T06:00:00-07:00")
+    if not 1900 <= value.year <= 9000:
+        raise _UsageError(f"--at {raw!r} is outside the supported years 1900-9000")
     return value
 
 

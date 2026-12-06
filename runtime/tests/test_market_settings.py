@@ -33,6 +33,12 @@ def _by_name(report):
     return {c.name: c for c in report.checks}
 
 
+@pytest.fixture(autouse=True)
+def _host_in_tokyo(env):
+    """A fixed host zone, so the host fallback never matches by accident."""
+    env["TZ"] = "Asia/Tokyo"
+
+
 # --- settings ---------------------------------------------------------------
 
 
@@ -265,3 +271,91 @@ def test_schedule_zone_advice_mentions_gateway_restart(env, tmp_path, profile_fa
     assert "restart the gateway" in _by_name(run_doctor(env, profile_root=root))["schedule_timezone"].detail
     ok_root = _profile_with(tmp_path, profile_factory, "timezone: America/Los_Angeles\n", name="ok")
     assert "restarted" in _by_name(run_doctor(env, profile_root=ok_root))["schedule_timezone"].detail
+
+
+# --- review round 2: gateway vs CLI precedence, dotenv parsing ---------------
+
+from hermes_trading_runtime.market_settings import dotenv_value, hermes_zones  # noqa: E402
+
+
+def test_gateway_uses_config_over_env_the_cli_the_reverse():
+    gateway, cli = hermes_zones("Asia/Tokyo", None, "America/Los_Angeles")
+    assert gateway[0] == "America/Los_Angeles"
+    assert cli[0] == "Asia/Tokyo"
+    gateway, cli = hermes_zones(None, "UTC", "")
+    assert gateway[0] == cli[0] == "UTC"
+    # An empty .env value still overrides the shell value.
+    gateway, cli = hermes_zones("", "UTC", None)
+    assert gateway[0] == cli[0] == ""
+
+
+def test_config_that_differs_is_flagged_even_if_env_matches(env, tmp_path, profile_factory):
+    root = _profile_with(tmp_path, profile_factory, "timezone: Asia/Tokyo\n")
+    (root / ".env").write_text("HERMES_TIMEZONE=America/Los_Angeles\n")
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert check.status is Status.WARN
+    assert "gateway fires jobs in Asia/Tokyo" in check.detail
+
+
+def test_env_that_differs_is_flagged_for_cron_create(env, tmp_path, profile_factory):
+    root = _profile_with(tmp_path, profile_factory, "timezone: America/Los_Angeles\n")
+    (root / ".env").write_text("HERMES_TIMEZONE=Asia/Tokyo\n")
+    detail = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"].detail
+    assert "gateway fires" not in detail
+    assert "store the next run in Asia/Tokyo" in detail
+
+
+def test_host_zone_equal_to_the_presets_is_ok_but_says_so(env, tmp_path, profile_factory):
+    env["TZ"] = "America/Los_Angeles"
+    root = _profile_with(tmp_path, profile_factory, "skills: {}\n")
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert check.status is Status.OK
+    assert "host zone" in check.detail
+
+
+def test_unparsable_profile_config_is_reported(env, tmp_path, profile_factory):
+    root = _profile_with(tmp_path, profile_factory, "timezone: [broken\n")
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert check.status is Status.WARN
+    assert "does not parse" in check.detail
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("HERMES_TIMEZONE=America/Los_Angeles # pin\n", "America/Los_Angeles"),
+        ('HERMES_TIMEZONE="America/Los_Angeles" # pin\n', "America/Los_Angeles"),
+        ("export HERMES_TIMEZONE=UTC\n", "UTC"),
+        ("HERMES_TIMEZONE=UTC\nHERMES_TIMEZONE=Asia/Tokyo\n", "Asia/Tokyo"),
+        ("HERMES_TIMEZONE=\n", ""),
+        ("OTHER=1\n", None),
+    ],
+)
+def test_dotenv_value_reads_like_python_dotenv(tmp_path, text, value):
+    path = tmp_path / ".env"
+    path.write_text(text)
+    assert dotenv_value(path, "HERMES_TIMEZONE") == value
+
+
+def test_doctor_reports_alpaca_calendar_as_warn(env, tmp_path):
+    _config(env, tmp_path, market={"calendar": {"provider": "alpaca"}})
+    check = _by_name(run_doctor(env))["market_calendar"]
+    assert check.status is Status.WARN
+    assert "HERMES-04a" in check.detail
+
+
+@pytest.mark.parametrize("at", ["9999-12-31T23:00:00+00:00", "0001-01-01T01:00:00+00:00"])
+def test_cli_extreme_times_are_a_usage_error(env, tmp_path, monkeypatch, capsys, at):
+    _config(env, tmp_path, market={"calendar": {"provider": "fixture", "fixture": str(FIXTURE)}})
+    monkeypatch.setattr("os.environ", env)
+    assert cli.main(["market", "session", "--at", at, "--json"]) == 2
+    assert "supported years" in capsys.readouterr().err
+
+
+def test_market_session_far_future_is_degraded_not_a_crash():
+    from datetime import datetime, timezone as tz
+
+    from hermes_trading_runtime import market_calendar as mc
+
+    view = mc.market_session(datetime(9999, 12, 31, 23, 0, tzinfo=tz.utc), mc.FixtureCalendarProvider(FIXTURE))
+    assert view.status == "degraded"

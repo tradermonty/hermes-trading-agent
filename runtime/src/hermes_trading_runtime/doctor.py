@@ -338,7 +338,9 @@ def _calendar_check(settings) -> Check:
     degraded = "market-session work is reported as degraded; a weekday schedule is not a session check"
     provider, reason = build_calendar_provider(settings)
     if provider is None:
-        return Check("market_calendar", Status.NOT_CONFIGURED, f"{reason}; {degraded}")
+        # A provider that was asked for but cannot work yet is not "nothing set".
+        status = Status.NOT_CONFIGURED if settings.calendar_provider == "none" else Status.WARN
+        return Check("market_calendar", status, f"{reason}; {degraded}")
     try:
         start, end = provider.coverage()
     except (CalendarContractError, OSError, ValueError) as exc:

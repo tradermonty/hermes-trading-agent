@@ -73,14 +73,15 @@ def test_profile_without_timezone_falls_back_to_host_and_says_how_to_pin(tmp_pat
 def test_profile_timezone_that_differs_is_flagged(tmp_path):
     result = _dry(tmp_path, {"TZ": LA}, profile_tz="America/New_York")
     assert result.returncode == 0, result.stderr
-    assert "profile timezone 'America/New_York'" in result.stderr
+    assert "the gateway fires jobs in 'America/New_York' (profile timezone)" in result.stderr
     assert f"config set timezone {LA}" in result.stderr
 
 
-def test_hermes_timezone_env_overrides_the_profile(tmp_path):
+def test_shell_hermes_timezone_moves_the_stored_next_run_not_the_gateway(tmp_path):
     result = _dry(tmp_path, {"TZ": LA, "HERMES_TIMEZONE": "UTC"}, profile_tz=LA)
     assert result.returncode == 0, result.stderr
-    assert "HERMES_TIMEZONE=UTC" in result.stderr
+    assert "store the next run in 'UTC' (HERMES_TIMEZONE in this environment)" in result.stderr
+    assert "gateway fires" not in result.stderr
 
 
 def test_report_label_override_never_touches_the_schedule_check(tmp_path):
@@ -133,14 +134,45 @@ def test_profile_env_hermes_timezone_overrides_shell_and_profile(tmp_path):
     (profile / ".env").write_text("HERMES_TIMEZONE=Asia/Tokyo\n")
     result = _dry(tmp_path, {"TZ": LA, "HERMES_TIMEZONE": LA}, profile_tz=LA)
     assert result.returncode == 0, result.stderr
-    assert "HERMES_TIMEZONE=Asia/Tokyo" in result.stderr
-    assert ".env" in result.stderr
+    assert "store the next run in 'Asia/Tokyo' (HERMES_TIMEZONE in the profile .env)" in result.stderr
+    assert "gateway fires" not in result.stderr
+
+
+def test_profile_timezone_wins_in_the_gateway_over_a_matching_env(tmp_path):
+    """The gateway copies config `timezone` over HERMES_TIMEZONE (gateway/run.py)."""
+    profile = tmp_path / "profiles" / "tra"
+    (profile / "cron").mkdir(parents=True)
+    (profile / ".env").write_text("HERMES_TIMEZONE=America/Los_Angeles\n")
+    result = _dry(tmp_path, {"TZ": LA}, profile_tz="Asia/Tokyo")
+    assert result.returncode == 0, result.stderr
+    assert "the gateway fires jobs in 'Asia/Tokyo'" in result.stderr
 
 
 def test_unknown_profile_zone_means_host_zone(tmp_path):
-    result = _dry(tmp_path, {"TZ": LA}, profile_tz="Mars/Base")
+    result = _dry(tmp_path, {"TZ": "Asia/Tokyo"}, profile_tz="Mars/Base")
     assert result.returncode == 0, result.stderr
     assert "not a recognised IANA zone" in result.stderr
+    assert "Asia/Tokyo" in result.stderr
+
+
+def test_unknown_profile_zone_on_a_matching_host_is_quiet(tmp_path):
+    result = _dry(tmp_path, {"TZ": LA}, profile_tz="Mars/Base")
+    assert result.returncode == 0, result.stderr
+    assert "WARNING" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "dotenv",
+    ["HERMES_TIMEZONE=America/Los_Angeles # pinned\n", 'export HERMES_TIMEZONE="America/Los_Angeles"\n',
+     "HERMES_TIMEZONE=Asia/Tokyo\nHERMES_TIMEZONE=America/Los_Angeles\n"],
+)
+def test_profile_env_is_read_like_python_dotenv(tmp_path, dotenv):
+    profile = tmp_path / "profiles" / "tra"
+    (profile / "cron").mkdir(parents=True)
+    (profile / ".env").write_text(dotenv)
+    result = _dry(tmp_path, {"TZ": "Asia/Tokyo"}, profile_tz=LA)
+    assert result.returncode == 0, result.stderr
+    assert "WARNING" not in result.stderr
 
 
 def test_warnings_tell_to_restart_the_gateway(tmp_path):

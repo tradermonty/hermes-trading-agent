@@ -135,7 +135,7 @@ This applies to both `chat` and `cron` runs. `HERMES_INFERENCE_MODEL` / `HERMES_
 
 ### Cron timezone interpretation
 
-**Hermes v0.17.0 (verified 2026-12-06, HERMES-03b).** `cron create` / `cron edit` still have no per-job timezone flag. Hermes evaluates cron expressions in its own clock zone (`hermes_time.py`): `HERMES_TIMEZONE` if set, else the top-level `timezone` key of `config.yaml` under `HERMES_HOME` (the profile directory for a profile), else the **host OS local timezone**. An unknown zone name falls back to the host zone. The gateway loads the profile `.env` with override (`hermes_cli/env_loader.py`), so `HERMES_TIMEZONE` there wins over the process environment. The zone is resolved once per process and cached (`reset_cache()` is not called by Hermes itself), so a running gateway needs a restart after a change. The same clock also sets the date given to the agent in its system prompt and cron output file names, not only firing times.
+**Hermes v0.17.0 (verified 2026-12-06, HERMES-03b).** `cron create` / `cron edit` still have no per-job timezone flag. Hermes evaluates cron expressions in its own clock zone (`hermes_time.py`): `HERMES_TIMEZONE` if set, else the top-level `timezone` key of `config.yaml` under `HERMES_HOME` (the profile directory for a profile), else the **host OS local timezone**. An unknown zone name falls back to the host zone. Both the CLI and the gateway load the profile `.env` over the process environment (`hermes_cli/env_loader.py`, `override=True`). The gateway then copies a non-empty config `timezone` into `HERMES_TIMEZONE` (`gateway/run.py`, "config.yaml … wins over .env"). So the two processes can disagree: the gateway, which fires jobs and recomputes the next run after each fire, uses config first; `cron create` / `cron edit` in the CLI store `next_run_at` with `HERMES_TIMEZONE` first. The isolated check below exercised the CLI only. The zone is resolved once per process and cached (`reset_cache()` is not called by Hermes itself), so a running gateway needs a restart after a change. The same clock also sets the date given to the agent in its system prompt and cron output file names, not only firing times.
 
 Checked in an isolated `HOME`/`HERMES_HOME` without a model run: install the profile, `cron create "0 6 * * 1-5"` with `TZ` set to `Asia/Tokyo`, `America/New_York` and `America/Los_Angeles`, and read `next_run_at` from `cron/jobs.json`. Without a profile `timezone`, `next_run_at` was 06:00 in each host zone (`+09:00`, `-05:00`, `-08:00`). With `timezone: America/Los_Angeles` in the profile `config.yaml`, it was `06:00-08:00` for all three host zones. The scheduler fire itself was not observed (model run not allowed); the procedure and record form are in `docs/verification/HERMES-03-scheduler-fire-check.md` (NOT_RUN).
 
@@ -147,15 +147,15 @@ Three zones, kept apart since HERMES-03b:
 | Display | `data/schedule-presets.yaml:display_timezone`, overridden by `HERMES_TRADING_TIMEZONE`; runtime `display.timezone` | Report labels and how the runtime shows times. Never when jobs fire |
 | Market | Fixed `America/New_York` in the runtime | Session dates, open/close, holidays, half days (`hermes-trading market session`; not called by the scheduled prompts yet) |
 
-`hermes profile update` keeps an existing `config.yaml`, so a profile installed before HERMES-03b has no top-level `timezone` and keeps firing in the host zone. Add it with `trading-research-assistant config set timezone America/Los_Angeles`; in the isolated check this wrote the key and kept the other keys, but dropped the file's comments. `HERMES_TIMEZONE` in the gateway's environment overrides it.
+`hermes profile update` keeps an existing `config.yaml`, so a profile installed before HERMES-03b has no top-level `timezone` and keeps firing in the host zone. Add it with `trading-research-assistant config set timezone America/Los_Angeles`; in the isolated check this wrote the key and kept the other keys, but dropped the file's comments. A `HERMES_TIMEZONE` elsewhere does not override it in the gateway, but changes the `next_run_at` that `cron create` / `cron edit` store.
 
-`cron-setup/create_cron_jobs.py` resolves the same order and warns on stderr (it never blocks):
+`cron-setup/create_cron_jobs.py` resolves both orders (reading the profile `.env` the way python-dotenv does) and warns on stderr (it never blocks):
 
-- `HERMES_TIMEZONE` set and different from `schedule_timezone`.
-- The profile `config.yaml` `timezone` different from `schedule_timezone`.
+- The gateway's zone (config `timezone`, else `HERMES_TIMEZONE`) differs from `schedule_timezone`.
+- The CLI's zone (`HERMES_TIMEZONE`, else config `timezone`) differs: the stored next run would be off until the first fire.
 - Neither set: the host IANA zone (`TZ`, then `/etc/localtime`) compared **by IANA name** with `schedule_timezone`, so `America/Phoenix` is still flagged against `America/Los_Angeles` in summer; an unresolvable host zone is reported as unverifiable. The message names the `config set timezone` fix.
 
-`hermes-trading doctor --profile-root <profile>` reports the same comparison as `schedule_timezone` (WARN when it differs or is missing).
+`hermes-trading doctor --profile-root <profile>` reports the same comparison as `schedule_timezone`: WARN when either zone differs, OK with a note when only the host zone is in play and it matches. Neither check sees a running gateway's cached zone or a managed-scope overlay.
 
 **Hermes v0.14.0 (historical).** Verified then: no timezone flag, and cron expressions fired in the host OS local timezone. The `timezone` config key was not used by this package at the time.
 

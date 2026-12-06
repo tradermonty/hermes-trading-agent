@@ -235,7 +235,10 @@ def market_session(now: datetime, provider: CalendarProvider | None, *, unavaila
     after-close review past the session it was meant for.
     """
     _require_aware(now)
-    local = now.astimezone(MARKET_TZ)
+    try:
+        local = now.astimezone(MARKET_TZ)
+    except OverflowError:
+        local = now
     today = local.date()
 
     def degraded(reason: str, name: str) -> MarketSession:
@@ -243,9 +246,9 @@ def market_session(now: datetime, provider: CalendarProvider | None, *, unavaila
 
     if provider is None:
         return degraded(unavailable or "market calendar not configured", "none")
-    start, end = today - LOOKAROUND, today + LOOKAROUND
     name = provider.__class__.__name__
     try:
+        start, end = today - LOOKAROUND, today + LOOKAROUND
         name = str(getattr(provider, "name", name))
         window = validate_window(provider.sessions(start, end), start, end)
     except CalendarContractError as exc:

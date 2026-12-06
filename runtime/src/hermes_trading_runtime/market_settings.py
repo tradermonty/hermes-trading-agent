@@ -24,6 +24,7 @@ The settings live in the runtime config file read by ``broker_config``
 """
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -155,76 +156,153 @@ def _read_yaml(path: Path) -> Mapping | None:
     return data if isinstance(data, Mapping) else None
 
 
-def schedule_zone_check(root: Path, env: Mapping[str, str]) -> ScheduleZone:
-    """Compare the zone the presets are written in with the one Hermes uses.
+def dotenv_value(path: Path, key: str) -> str | None:
+    """``key`` from a dotenv file the way python-dotenv reads it, or None if absent.
 
-    Hermes v0.17.0 evaluates cron expressions in ``HERMES_TIMEZONE`` if set,
-    else the top-level ``timezone`` of the profile config.yaml, else the host
-    zone (verified 2026-12-06 in an isolated HERMES_HOME). The gateway loads
-    the profile ``.env`` over its environment, so a ``HERMES_TIMEZONE`` there
-    wins over the shell. An unknown zone name makes Hermes use the host zone.
-    Hermes reads the zone once per process: a change applies to a running
-    gateway only after a restart, which this check cannot see.
+    Last assignment wins; ``export`` prefix allowed; quotes stripped; an
+    unquoted value ends at `` #``. An empty value is returned as "" (it still
+    overrides the process environment in Hermes).
     """
-    from .boundary import read_env_file  # local import: boundary imports doctor_status only
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    found: str | None = None
+    for raw in lines:
+        line = raw.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        if name.strip() != key:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] in "'\"" and value[0] in value[1:]:
+            value = value[1 : value.index(value[0], 1)]
+        else:
+            value = value.split(" #", 1)[0].strip()
+        found = value
+    return found
 
+
+def host_zone(env: Mapping[str, str]) -> str | None:
+    """The host IANA zone: ``TZ`` if set (None when unresolvable), else /etc/localtime."""
+    tz = env.get("TZ")
+    if tz is not None:
+        try:
+            ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, ValueError):
+            return None
+        return tz
+    localtime = Path("/etc/localtime")
+    candidates = []
+    try:
+        candidates.append(os.readlink(localtime))
+    except OSError:
+        pass
+    try:
+        candidates.append(str(localtime.resolve()))
+    except OSError:
+        pass
+    for raw in candidates:
+        idx = raw.rfind("/zoneinfo/")
+        if idx == -1:
+            continue
+        name = raw[idx + len("/zoneinfo/"):]
+        try:
+            ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError):
+            continue
+        return name
+    return None
+
+
+def _known(name: str) -> bool:
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return False
+    return True
+
+
+def hermes_zones(dotenv: str | None, shell: str | None, config: str | None) -> tuple[tuple[str, str], tuple[str, str]]:
+    """(gateway, cli) zone as (name or "", where it came from), Hermes v0.17.0.
+
+    Both processes load the profile ``.env`` over their environment. The CLI
+    (``cron create`` / ``cron edit``, which store ``next_run_at``) then uses
+    ``HERMES_TIMEZONE``, else config ``timezone``. The gateway (which fires
+    jobs and recomputes ``next_run_at``) first copies a non-empty config
+    ``timezone`` into ``HERMES_TIMEZONE`` (gateway/run.py), so config wins
+    there. An empty or unknown name means the host zone ("").
+    """
+    if dotenv is not None:
+        var, var_src = dotenv.strip(), "HERMES_TIMEZONE in the profile .env"
+    else:
+        var, var_src = (shell or "").strip(), "HERMES_TIMEZONE in this environment"
+    conf = (config or "").strip()
+
+    def resolve(first: tuple[str, str], second: tuple[str, str]) -> tuple[str, str]:
+        name, src = first if first[0] else second
+        if not name:
+            return "", "host zone (nothing set)"
+        if not _known(name):
+            return "", f"host zone ({src}={name} is not a known zone)"
+        return name, src
+
+    gateway = resolve((conf, "profile timezone"), (var, var_src))
+    cli = resolve((var, var_src), (conf, "profile timezone"))
+    return gateway, cli
+
+
+def schedule_zone_check(root: Path, env: Mapping[str, str]) -> ScheduleZone:
+    """Compare the zone the presets are written in with the ones Hermes uses.
+
+    Read from settings only (profile ``.env`` and ``config.yaml``, this
+    environment, the host zone); see ``hermes_zones`` for the order. Hermes
+    reads its zone once per process: a running gateway keeps the zone it
+    started with until restarted, which this check cannot see. A
+    managed-scope overlay pinning ``timezone`` is not read.
+    """
     presets_path = root / "data" / "schedule-presets.yaml"
     presets = _read_yaml(presets_path)
     expected = presets.get("schedule_timezone") if presets else None
     if not isinstance(expected, str):
         return ScheduleZone(None, None, None, f"{presets_path} has no schedule_timezone")
-    try:
-        valid_zone(expected, "schedule_timezone")
-    except MarketConfigError as exc:
-        return ScheduleZone(False, expected, None, f"{presets_path}: {exc}")
+    if not _known(expected):
+        return ScheduleZone(False, expected, None, f"{presets_path}: schedule_timezone={expected!r} is not a known IANA zone")
     config_path = root / "config.yaml"
     if not config_path.is_file():
         return ScheduleZone(None, expected, None, f"no {config_path}; cannot tell which zone Hermes uses")
-    config = _read_yaml(config_path) or {}
+    config = _read_yaml(config_path)
+    if config is None:
+        return ScheduleZone(
+            False, expected, None,
+            f"{config_path} does not parse, so Hermes falls back to the host zone; fix the file",
+        )
+    raw = config.get("timezone")
+    conf = raw if isinstance(raw, str) else None
+    (gw, gw_src), (cli, cli_src) = hermes_zones(dotenv_value(root / ".env", HERMES_TIMEZONE_ENV), env.get(HERMES_TIMEZONE_ENV), conf)
+    host = host_zone(env)
+    gw_zone = gw or host
+    cli_zone = cli or host
     restart = "then restart the gateway (Hermes reads the zone once per process)"
     fix = f"run `<profile> config set timezone {expected}` (or set `timezone: {expected}` in {config_path}), {restart}"
-
-    dotenv = root / ".env"
-    file_tz = (read_env_file(dotenv, (HERMES_TIMEZONE_ENV,)).get(HERMES_TIMEZONE_ENV) or "").strip()
-    shell_tz = (env.get(HERMES_TIMEZONE_ENV) or "").strip()
-    if file_tz:
-        source, effective = f"{HERMES_TIMEZONE_ENV}={file_tz} in {dotenv}", file_tz
-    elif shell_tz:
-        source, effective = f"{HERMES_TIMEZONE_ENV}={shell_tz} in this environment", shell_tz
-    else:
-        raw = config.get("timezone")
-        effective = raw.strip() if isinstance(raw, str) else ""
-        source = f"profile timezone {effective}" if effective else ""
-    if not effective:
-        return ScheduleZone(
-            False,
-            expected,
-            None,
-            f"{config_path} has no top-level timezone, so Hermes fires the presets in the host zone; "
-            f"they are written in {expected}: {fix}",
+    problems = []
+    if gw_zone != expected:
+        problems.append(f"the gateway fires jobs in {gw_zone or 'an unknown host zone'} ({gw_src})")
+    if cli_zone != expected:
+        problems.append(
+            f"`cron create` / `cron edit` store the next run in {cli_zone or 'an unknown host zone'} ({cli_src})"
         )
-    try:
-        ZoneInfo(effective)
-    except (ZoneInfoNotFoundError, ValueError):
+    if problems:
+        how = fix
+        if "HERMES_TIMEZONE" in cli_src and cli_zone != expected:
+            how = f"remove HERMES_TIMEZONE or set it to {expected}; " + fix
         return ScheduleZone(
-            False,
-            expected,
-            effective,
-            f"{source} is not a known IANA zone, so Hermes falls back to the host zone; "
-            f"set it to {expected}, {restart}",
-        )
-    if effective != expected:
-        how = (
-            f"remove or change {HERMES_TIMEZONE_ENV} (it overrides the profile timezone), {restart}"
-            if file_tz or shell_tz
-            else fix
-        )
-        return ScheduleZone(
-            False, expected, effective, f"{source} differs from the presets' {expected}, so jobs fire at other times: {how}"
+            False, expected, gw_zone, f"presets are written in {expected}, but " + "; ".join(problems) + f": {how}"
         )
     return ScheduleZone(
-        True,
-        expected,
-        effective,
-        f"{source} matches the presets; a gateway started before the last change still uses the old zone until restarted",
+        True, expected, gw_zone,
+        f"{gw_src} {gw_zone} matches the presets; a gateway started before the last change keeps its old zone until restarted",
     )

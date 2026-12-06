@@ -74,7 +74,8 @@ def test_before_open_preset(fire, day):
         # Fires before the New York open on every trading day, both DST states.
         assert view.phase == "pre_open"
         assert target.processing_session == day
-        assert fire < view.session.open
+        # Exact gap: an hour off in either zone's DST handling would show here.
+        assert view.session.open - fire == timedelta(minutes=30)
     assert target.posture_basis < day
 
 
@@ -91,8 +92,9 @@ def test_after_close_preset(fire, day):
         # Fires after the close on every trading day, half days included.
         assert view.phase == "after_close"
         assert target.processing_session == target.posture_basis == day
-        assert fire >= view.session.close
         assert view.session.early_close is (day in HALF_DAYS)
+        expected_gap = timedelta(hours=3, minutes=15) if day in HALF_DAYS else timedelta(minutes=15)
+        assert fire - view.session.close == expected_gap
 
 
 def test_without_a_calendar_a_weekday_fire_is_not_a_session():
