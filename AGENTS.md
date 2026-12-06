@@ -1,5 +1,11 @@
 # Work Order for Coding Agents
 
+## Project name and scope (2026-12-06)
+
+The repository was renamed from `hermes-trading-research-agent-work-package` to `tradermonty/hermes-trading-agent`; the display name is "TradeMonty Trading Agent for Hermes". The name covers the path the project is growing toward: research and review (current release), then monitoring and order drafts, then optional execution by a separate, controlled execution component. The README "What it does today, and where it is going" table is the source for which stage has shipped.
+
+The hard constraints below apply as written. A later stage can change them only through an explicit, reviewed change to this file, `SOUL.md` and the safety tests, made together with that stage. The Hermes profile name stays `trading-research-assistant`; renaming it needs a migration for installed profiles and registered cron jobs. The Python distribution name in `pyproject.toml` is also unchanged for now. Both are revisited with the runtime packaging and migration work (HERMES-02 and HERMES-08 in the 2026-12-06 work order; those IDs are work-order IDs, not GitHub issues).
+
 ## Status (as of v0.1.6 — 2026-05-24)
 
 This document was originally written as a pre-v0.1.0 coding handoff. The MVP (v0.1.0), CI / docs polish (v0.1.1), cron timezone single-source refactor (v0.1.2), the `{{TIMEZONE}}` prompt template + verified-Hermes-v0.14.0 docs round (v0.1.3), the generator-ownership + determinism round (v0.1.4 / TICKET-004a / B-2a), the trade-ticket primitive + Operational soak procedure + audit-field polish (v0.1.5 / TICKET-009 / B-3), and the trade-ticket persistence + journal bridge + upstream workflows drift guard + typo-guard polish (v0.1.6 / TICKET-010 / TICKET-004b / B-2b) have all shipped. Phase 2 is now ✓ done (B-2a + B-2b shipped). The bundle catalogue is **10** (`/trade-ticket` added in v0.1.5). The Phase / Ticket structure below is kept for historical context — it captures the original intent and the canonical source-of-truth ordering. **For current state, this table is authoritative; the Phase bodies below are not.**
