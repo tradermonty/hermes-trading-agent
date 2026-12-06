@@ -449,3 +449,66 @@ It shows the New York market date, the phase (`pre_open`, `open`, `after_close`,
 - Registered jobs are not changed by this release: the prompts and schedules are the same, so `cron-setup/create_cron_jobs.sh --dry-run` plans `noop` for jobs synced by HERMES-03a.
 
 Rollback: remove the `timezone` line from the profile `config.yaml` and restart the gateway (jobs then fire in the host zone again), and reinstall the previous runtime. A runtime from HERMES-02b accepts the `market` and `display` sections without validating them.
+
+## Manual review without API keys (HERMES-06a)
+
+One decision record, one review, one next small experiment, with no API keys, no broker, no market data and no VCP. The runtime keeps the records; the judgment stays with you.
+
+### Start with the existing key-free tools
+
+1. `hermes-trading doctor` and `hermes-trading example` check this install without keys.
+2. In the claude-trading-skills checkout, `python scripts/doctor.py` and the [offline quick start](https://github.com/tradermonty/claude-trading-skills/blob/2c9bb61c85025dc02046e7c208605ab2264637df/docs/en/offline-quickstart.md) (`scripts/run_market_regime_daily.py`) walk through a decision gate. That guided runner uses **fictional** fixtures only, and its `journal.json` is a local **handoff_only** record: it does not reach your journal. Hermes does not wrap it as a path for real accounts, and nothing here does either (CTS #513 tracks real-data support).
+3. Then record your own decisions as below.
+
+### Steps
+
+```bash
+hermes-trading review template > my-decision.yaml     # blank record; fill it in
+hermes-trading review record --file my-decision.yaml  # prints the record_id
+hermes-trading review run <record_id> \
+  --root-cause thesis \
+  --lesson "Passing above the written range kept me out of a late entry." \
+  --applicable-when "A candidate reaches entry review above the written range." \
+  --start 2026-12-07
+hermes-trading review summary                         # denominators, recomputed
+hermes-trading review rules list
+hermes-trading review rules set <rule_id> trial --decided-by "<your name>"
+```
+
+From an existing record: `hermes-trading review template --from-ticket <ticket>.ticket.yaml` drafts a record from a saved trade ticket (`APPROVED` → `enter`, `REJECTED` → `pass`, `EXPIRED` → `wait` with evaluability `expired`). It copies the ticker, setup, thesis and times, and leaves evaluability, outcome and the next hypothesis empty for you. `DRAFT` and `REVIEW_READY` tickets are refused: no decision was made yet.
+
+The record holds the decision (`enter` / `wait` / `pass`), the rationale, the reason for not entering (required for `wait` and `pass`), the outcome, the next hypothesis to test, and whether the case was assessable (`assessable`, `not_assessable`, `data_issue`, `expired`). `evidence_as_of` needs a UTC offset. Unknown fields are refused, so account numbers and similar identifiers have no place to go.
+
+### What is saved
+
+Under the state dir (`HERMES_TRADING_STATE_DIR`), in `reviews/`, mode 0700 directories and 0600 files:
+
+| Path | Content | Changes |
+|---|---|---|
+| `records/<record_id>.json` | the record, with `content_sha256` | never rewritten. Correct a record by saving a new one with `supersedes: <record_id>`; the old one leaves the denominator but stays on disk |
+| `reviews/<review_id>.json`, `.md` | the review: data freshness, root cause (your classification: thesis, execution, environment, randomness or undetermined), lesson, next experiment (hypothesis, condition, 14 New York calendar days), hand-offs, decision gate | written once |
+| `rules.jsonl` | rule candidate events | append-only |
+
+A review refuses a record whose content no longer matches its `content_sha256`, and `summary` lists such records as invalid, leaves them out and exits 1.
+
+### Denominators
+
+`review summary` reads every record again on each call; nothing is cached. It reports candidates, assessable, not assessable, data issue, expired, alerts, entered, waited and passed (見送り), with the record IDs behind each count, for an optional `--from` / `--to` window over `decision_date`. Decisions you did not record are outside the denominator.
+
+### Rule candidates
+
+A review registers its next experiment as a rule candidate with status `proposed`. Statuses are `proposed`, `trial`, `adopted` and `rejected`; `trial` can still become `adopted` or `rejected`, and `adopted` and `rejected` are final here. Only `review rules set` changes a status, and it needs `--decided-by` with a person's name: `llm`, `model`, `assistant`, `hermes`, `auto`, `cron` and similar are refused, so a model's proposal cannot change a rule by itself. Use `--proposed-by llm` when a model drafted the candidate.
+
+`adopted` records your decision in Hermes. It does not change the pre-trade discipline gate. To enforce a rule there, activate it in the CTS approved-rule ledger (`manage_approved_rules.py activate`) and use `review_rule_experiment.py` for the two-week adherence count, as the CTS rule experiment reference describes.
+
+### Hand-offs
+
+The review lists `trader-memory-core`, `signal-postmortem`, `trade-performance-coach` and `pre-trade-discipline-gate` as `handoff_only`: Hermes does not run them or write trader memory. `/trade-journal` and `/monthly-performance-review` are where those skills run today; HERMES-05b connects the memory lifecycle, and HERMES-06b links records to broker events.
+
+### Offline holdings review
+
+The `/portfolio-holdings-review` bundle (CTS workflow `portfolio-holdings-review`) reviews a local holdings CSV, or a positions JSON you saved from Alpaca earlier, with portfolio-manager's `review_csv.py`. You supply the file and a source timestamp with a UTC offset; no credentials are used.
+
+### Migration and rollback
+
+`state init` (and any `review` command) adds `reviews/` to an existing state dir and leaves the rest alone; `layout_version` stays 1. Rolling back to a runtime without `review` leaves `reviews/` on disk, unused.

@@ -42,6 +42,7 @@ Classify the request into one of these routes:
 | "find swing candidates", "VCP", "CANSLIM" | `swing-opportunity-daily` |
 | "journal", "log trade", "postmortem" | `trade-journal` |
 | "weekly portfolio", "dividend", "holdings" | `weekly-portfolio-review` |
+| "offline holdings", "holdings CSV", "saved positions file" | `portfolio-holdings-review` |
 | "monthly review", "process improvement" | `monthly-performance-review` |
 
 If `trading-skills-navigator` is available, consult it before selecting the route. If it is not available, use the table above.

@@ -52,14 +52,14 @@ UPSTREAM_WORKFLOW_DECISIONS: dict[str, tuple[str, str]] = {
     "trade-memory-loop": (
         "reference-only",
         "Hermes drives trader-memory-core through `/trade-journal` and "
-        "`/monthly-performance-review`; revisit when HERMES-05/06 wire the memory lifecycle.",
+        "`/monthly-performance-review`. The HERMES-06a manual review "
+        "(`hermes-trading review`) hands off to the loop's skills without running "
+        "them; revisit when HERMES-05b wires the memory lifecycle.",
     ),
     "portfolio-holdings-review": (
-        "deferred",
-        "Offline holdings review from a local CSV or a saved Alpaca positions "
-        "snapshot, with no credentials. It fits the HERMES-06a no-API manual "
-        "review path; adopt it there once the input-file and as-of conventions "
-        "for manual review are defined.",
+        "adopted",
+        "Hermes bundle with the same slug (HERMES-06a). Manual, no credentials; "
+        "the operator supplies the file and an aware source timestamp.",
     ),
     "earnings-weekly": (
         "deferred",
@@ -74,12 +74,15 @@ UPSTREAM_WORKFLOW_DECISIONS: dict[str, tuple[str, str]] = {
     ),
     "stockbee-20pct-study-daily": (
         "deferred",
-        "Study/edge-research loop rather than a daily research brief; "
-        "revisit with HERMES-06 review flows.",
+        "Study/edge-research loop over market data (api_profile mixed); the "
+        "HERMES-06a review path starts from the operator's own decision "
+        "records without data providers. Revisit with HERMES-06b.",
     ),
     "stockbee-fluency-loop": (
         "deferred",
-        "Setup-fluency training loop; revisit with HERMES-06 review flows.",
+        "Setup-fluency training loop that starts from momentum-burst screener "
+        "reports; the HERMES-06a review path starts from the operator's own "
+        "decision records. Revisit with HERMES-06b.",
     ),
     "strategy-research-pipeline": (
         "deferred",

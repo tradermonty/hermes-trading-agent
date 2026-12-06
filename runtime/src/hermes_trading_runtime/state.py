@@ -19,6 +19,7 @@ LAYOUT = (
     "jobs",      # managed cron job registry (HERMES-03a)
     "outbox",    # pending deliveries
     "examples",  # synthetic example output
+    "reviews",   # manual decision records, reviews, rule candidates (HERMES-06a)
 )
 MARKER = "layout.json"
 
