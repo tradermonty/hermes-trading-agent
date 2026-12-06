@@ -27,8 +27,8 @@ def test_unquoted_numeric_lock_version_is_rejected(env, profile_factory):
     profile = profile_factory()
     lock = profile / "data" / "compatibility-lock.yaml"
     text = lock.read_text()
-    assert "version: 0.1.0" in text
-    lock.write_text(text.replace("version: 0.1.0", "version: 1.10"))
+    assert "version: 0.2.0" in text
+    lock.write_text(text.replace("version: 0.2.0", "version: 1.10"))
     check = _by_name(run_doctor(env, profile_root=profile))["profile_lock"]
     assert check.status is Status.ERROR
     assert "string" in check.detail

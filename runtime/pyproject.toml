@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hermes-trading-runtime"
-version = "0.1.0"
+version = "0.2.0"
 description = "Runtime for the trading-research-assistant Hermes profile: CLI, doctor and profile-external state."
 readme = "README.md"
 license = "MIT"

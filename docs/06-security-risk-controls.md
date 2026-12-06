@@ -9,7 +9,14 @@
 
 ## Brokerage safety
 
-Default: `ALPACA_PAPER=true`.
+Default: `broker.environment: paper`, `broker.access: read`, `execution.enabled: false`
+(runtime config, `HERMES_TRADING_CONFIG`). `ALPACA_PAPER` is a legacy flag that the
+runtime migrates strictly and refuses when it contradicts the config.
+
+Broker keys never reach the research agent: they are not in the profile `.env` or
+`terminal.env_passthrough`, and the credentials file belongs to a separate OS user.
+`hermes-trading doctor` checks this with the real user and file permissions. See
+`docs/10-runtime-integration.md` "Broker settings and the credential boundary".
 
 This profile should not ship with live order placement. Any future execution integration must be separated into a different profile or require explicit opt-in with additional safeguards.
 

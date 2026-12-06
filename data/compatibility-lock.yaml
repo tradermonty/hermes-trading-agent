@@ -27,6 +27,6 @@ claude_trading_skills:
 # version, so a profile update without a runtime reinstall is reported.
 runtime:
   package: hermes-trading-runtime
-  version: "0.1.0"
+  version: "0.2.0"
   requires_python: ">=3.11"
   path: runtime

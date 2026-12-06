@@ -87,8 +87,34 @@ jobs:
           python -m pip install -U pip
           python -m pip install "./runtime[dev]"
 
+      # HERMES-02b credential boundary, checked with real users and modes:
+      # a file owned by a separate system user, mode 0600, in a 0700 dir.
+      # The tests then run as the unprivileged runner user, which must not
+      # be able to read it. The content is a test-only placeholder, not a key.
+      - name: Create a credentials file owned by another OS user
+        run: |
+          set -euo pipefail
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin hermes-broker
+          sudo install -d -o hermes-broker -g hermes-broker -m 0700 /srv/hermes-broker
+          printf 'ALPACA_API_KEY=test-only-placeholder\n' | sudo -u hermes-broker sh -c 'umask 077; cat > /srv/hermes-broker/alpaca.env'
+          sudo ls -l /srv/hermes-broker
+          if cat /srv/hermes-broker/alpaca.env 2>/dev/null; then echo "runner can read it"; exit 1; fi
+          # Negative case: another owner, but world-readable. Must be rejected.
+          sudo install -d -o hermes-broker -g hermes-broker -m 0755 /srv/hermes-broker-open
+          printf 'ALPACA_API_KEY=test-only-placeholder\n' | sudo -u hermes-broker sh -c 'umask 022; cat > /srv/hermes-broker-open/alpaca.env'
+          sudo ls -l /srv/hermes-broker-open
+          # Traversable dir, private file: exercises the open()-refused path.
+          sudo install -d -o hermes-broker -g hermes-broker -m 0755 /srv/hermes-broker-traversable
+          printf 'ALPACA_API_KEY=test-only-placeholder\n' | sudo -u hermes-broker sh -c 'umask 077; cat > /srv/hermes-broker-traversable/alpaca.env'
+          sudo ls -l /srv/hermes-broker-traversable
+
       - name: Run runtime tests against the installed package
         working-directory: runtime
+        env:
+          HERMES_BOUNDARY_TEST_FILE: /srv/hermes-broker/alpaca.env
+          HERMES_BOUNDARY_TEST_READABLE_FILE: /srv/hermes-broker-open/alpaca.env
+          HERMES_BOUNDARY_TEST_TRAVERSABLE_FILE: /srv/hermes-broker-traversable/alpaca.env
+          HERMES_REQUIRE_BOUNDARY_TEST: "1"
         run: python -m pytest -q -ra --import-mode=importlib
 
       - name: Build wheel and run it outside the checkout

@@ -27,10 +27,11 @@ providers:
       - dividend-growth-pullback-screener
       - value-dividend-screener
   alpaca:
-    env_vars:
-      - ALPACA_API_KEY
-      - ALPACA_SECRET_KEY
-      - ALPACA_PAPER
+    # HERMES-02b: no env vars on the research side. Keys belong to the broker
+    # adapter (broker.credentials_file, another OS user); mode comes from
+    # broker.environment / broker.access in HERMES_TRADING_CONFIG.
+    env_vars: []
+    credentials: broker_adapter_only
     label: Alpaca paper/read-only
     requirement_level: optional_portfolio_and_account_context
     default_mode: paper_read_only

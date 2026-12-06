@@ -14,10 +14,15 @@ terminal:
     - CLAUDE_TRADING_SKILLS_REPO
     - FMP_API_KEY
     - FINVIZ_API_KEY
-    - ALPACA_API_KEY
-    - ALPACA_SECRET_KEY
-    - ALPACA_PAPER
+    # Broker keys (ALPACA_API_KEY / ALPACA_SECRET_KEY) are deliberately NOT
+    # passed through: every Alpaca key can place orders, so the research
+    # agent must not be able to read one. They live in the broker adapter's
+    # credentials file, owned by another OS user (HERMES-02b,
+    # docs/10-runtime-integration.md). ALPACA_PAPER is replaced by
+    # broker.environment in the runtime config.
     - HERMES_TRADING_REPORT_DIR
+    - HERMES_TRADING_STATE_DIR
+    - HERMES_TRADING_CONFIG
     - HERMES_TRADING_TIMEZONE
 
 cron:

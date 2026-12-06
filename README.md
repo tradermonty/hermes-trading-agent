@@ -129,7 +129,7 @@ Every key is **optional** at install time (`distribution.yaml` marks them `requi
 - **One of these** is needed for the chat / cron LLM calls themselves:
   - `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `OPENROUTER_API_KEY` (matched with `provider` setting above).
 - **Optional**:
-  - `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` — paper / read-only by default (`ALPACA_PAPER=true`).
+  - Alpaca — paper / read-only by default. Alpaca keys do **not** go in the profile `.env`: every Alpaca key can place orders, so they live in the broker adapter's credentials file, owned by a separate OS user. The mode is `broker.environment` / `broker.access` in `HERMES_TRADING_CONFIG` (replaces `ALPACA_PAPER`). See [docs/10-runtime-integration.md](docs/10-runtime-integration.md#broker-settings-and-the-credential-boundary-hermes-02b) for setup and migration.
 
 ---
 
@@ -306,7 +306,7 @@ Recommended: leave `mcp.json` empty, add real servers with `hermes mcp add ...` 
 - No automatic brokerage order placement in the current release.
 - No promise of profitability.
 - No signal-service UX.
-- No collection of live account credentials beyond the user-configured paper / read-only Alpaca keys.
+- No broker credentials on the research side. Alpaca keys, when used, stay with the broker adapter under a separate OS user; the research agent cannot read them.
 - No hidden cron jobs. Every schedule is declared in `data/schedule-presets.yaml` and only created when you explicitly run `cron/create_cron_jobs.sh` (a thin wrapper around `cron/create_cron_jobs.py`).
 
 ---
