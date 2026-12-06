@@ -16,18 +16,21 @@ Diff sync, not create-every-time:
   preset_version=... cts_revision=... prompt_sha256=...`. Per preset the
   plan is `noop` (identical), `update` (`cron edit` with name, schedule,
   prompt and skills), or `create` (`cron create`).
-- A job from before HERMES-03a has no marker. It is adopted (`cron edit`, same
-  id) only when exactly one unmarked job has the preset's name or prompt
-  first line, and it has both. Anything less certain is a `conflict`:
-  reported, left unchanged, never deleted, and no second job is created next
-  to it. A managed prompt edited by hand since the last sync (its body no
-  longer matches the marker's `prompt_sha256`) and a marker for another
-  profile are conflicts too.
+- A job from before HERMES-03a has no marker. With `--adopt-legacy` it is
+  adopted (`cron edit`, same id) only when exactly one unmarked job has the
+  preset's name or prompt first line, and it has both; without the flag the
+  plan is `skip-adopt`. Anything less certain is a `conflict`: reported,
+  left unchanged, never deleted, and no second job is created next to it.
+  Conflicts too: a managed prompt edited by hand since the last sync (its
+  body no longer matches the marker's `prompt_sha256`), a marker for another
+  profile, marker text that is not the last line, and a job marked for a
+  preset slug that is no longer defined but looks like this preset.
 - Never removes, pauses or resumes a job. Unmanaged jobs are untouched.
   Updates keep the job's paused state and its delivery target;
   `HERMES_CRON_DELIVER` applies to new jobs only.
 - Safe to re-run after a failure part way: jobs already synced carry the
-  marker and are not created again.
+  marker and are not created again. Apply runs hold a lock file in the
+  profile directory so two syncs cannot create the same job.
 
 Operator-facing behaviour:
 
@@ -53,11 +56,11 @@ Exits:
   `$HERMES_PROFILE_CMD` not on PATH, Hermes version not verified).
 - 2 if PyYAML is not installed.
 - 3 when at least one preset was left unsynced because its jobs are
-  ambiguous, or an unmanaged job looks like a managed preset (the other
-  presets were still synced).
+  ambiguous (the other presets were still synced). Look-alike jobs next to
+  a managed one are a stderr WARNING with exit 0.
 - 4 when jobs.json is unreadable, has an unexpected shape, or does not
-  match `cron list --all`, or (apply) the profile directory is missing.
-  Nothing is changed.
+  match `cron list --all`, or (apply) the profile directory is missing or
+  another sync holds the lock. Nothing is changed.
 - 5 when a Hermes CLI call fails. Re-run to resume.
 """
 from __future__ import annotations
@@ -314,6 +317,8 @@ def load_presets(path: Path | None = None) -> tuple[str, dict[str, dict]]:
     if not presets:
         raise SyncError(f"no presets defined in {path}", EXIT_CONFIG)
     for slug, preset in presets.items():
+        if not isinstance(slug, str) or not re.match(r"^[a-z0-9][a-z0-9-]*$", slug):
+            raise SyncError(f"preset slug {slug!r} must be lowercase letters, digits and hyphens", EXIT_CONFIG)
         missing = [k for k in REQUIRED_PRESET_FIELDS if k not in preset]
         if missing:
             raise SyncError(f"preset {slug} missing fields: {missing}", EXIT_CONFIG)
@@ -348,15 +353,22 @@ def build_marker(profile: str, slug: str, version: int, cts_revision: str, body:
     return MARKER_PREFIX + " ".join(f"{k}={values[k]}" for k in MARKER_FIELDS)
 
 
+def _split_marker(prompt: str) -> tuple[str, str]:
+    """(body, last line). rpartition on "\n" only, so the body round-trips
+    byte-for-byte (str.splitlines would also split on \f, \x1c, \u2028 ...)."""
+    body, _, last = prompt.rstrip("\n").rpartition("\n")
+    return body.rstrip("\n"), last
+
+
 def parse_marker(prompt: str) -> dict[str, str] | None:
     """Return the ownership fields from the prompt's last line, or None."""
-    lines = prompt.rstrip("\n").splitlines()
-    if not lines or not lines[-1].startswith(MARKER_PREFIX):
+    _, last = _split_marker(prompt)
+    if not last.startswith(MARKER_PREFIX):
         return None
     fields: dict[str, str] = {}
-    for part in lines[-1][len(MARKER_PREFIX):].split():
+    for part in last[len(MARKER_PREFIX):].split(" "):
         key, sep, value = part.partition("=")
-        if not sep:
+        if not sep or not value:
             return None
         fields[key] = value
     if fields.get("package") != PACKAGE_ID or any(k not in fields for k in MARKER_FIELDS):
@@ -366,8 +378,7 @@ def parse_marker(prompt: str) -> dict[str, str] | None:
 
 def _marker_body_hash(prompt: str) -> str:
     """sha256 of the prompt without its marker line, as build_marker hashed it."""
-    lines = prompt.rstrip("\n").splitlines()
-    body = "\n".join(lines[:-1]).rstrip("\n")
+    body, _ = _split_marker(prompt)
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
@@ -412,11 +423,18 @@ class Job:
     id: str
     name: str
     prompt: str
-    schedule: str
+    schedule: str | None
     skills: tuple[str, ...]
     deliver: str | None
     paused: bool
     marker: dict[str, str] | None
+    # False when a field the sync would compare or edit is missing or has an
+    # unexpected type (for example a non-cron schedule). Such a job is never
+    # edited; it can only block or be reported.
+    complete: bool = True
+    # The marker prefix appears somewhere in the prompt even though the last
+    # line is not a valid marker: a hand edit moved or damaged it.
+    damaged_marker: bool = False
 
 
 def default_jobs_file(profile: str) -> Path:
@@ -425,8 +443,13 @@ def default_jobs_file(profile: str) -> Path:
 
 
 def read_jobs_file(path: Path) -> list[Job]:
-    """Parse Hermes' jobs.json read-only. Any unexpected shape is fatal:
-    planning against a misread file could re-create or rewrite jobs."""
+    """Parse Hermes' jobs.json read-only.
+
+    The file shape and job ids must be as expected (otherwise exit 4: a
+    misread file could re-create or rewrite jobs). Other jobs may have shapes
+    the sync does not edit (non-cron schedules, missing fields); they are
+    read leniently and marked incomplete. A managed (marked) job must be
+    complete."""
     if not path.exists():
         return []
     try:
@@ -438,26 +461,31 @@ def read_jobs_file(path: Path) -> list[Job]:
         raise SyncError(f"{path}: expected an object with a 'jobs' list", EXIT_STATE)
     jobs: list[Job] = []
     for index, raw in enumerate(raw_jobs):
-        try:
-            schedule = raw["schedule"]
-            expr = schedule["expr"] if isinstance(schedule, dict) else None
-            fields = (raw["id"], raw["name"], raw["prompt"], expr)
-            if not all(isinstance(v, str) for v in fields) or not isinstance(raw["skills"], list):
-                raise TypeError("id/name/prompt/schedule.expr must be strings, skills a list")
-            enabled = raw["enabled"]
-            if not isinstance(enabled, bool):
-                raise TypeError("enabled must be a boolean")
-        except (KeyError, TypeError) as exc:
-            raise SyncError(f"{path}: job #{index} has an unsupported shape ({exc})", EXIT_STATE) from exc
+        if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not raw["id"]:
+            raise SyncError(f"{path}: job #{index} has no string id", EXIT_STATE)
+        schedule = raw.get("schedule")
+        expr = schedule.get("expr") if isinstance(schedule, dict) else None
+        name, prompt, skills, enabled = raw.get("name"), raw.get("prompt"), raw.get("skills"), raw.get("enabled")
+        complete = (
+            isinstance(name, str) and isinstance(prompt, str) and isinstance(expr, str)
+            and isinstance(skills, list) and all(isinstance(s, str) for s in skills)
+            and isinstance(enabled, bool)
+        )
+        prompt_text = prompt if isinstance(prompt, str) else ""
+        marker = parse_marker(prompt_text)
+        if marker is not None and not complete:
+            raise SyncError(f"{path}: managed job {raw['id']} has an unsupported shape", EXIT_STATE)
         jobs.append(Job(
             id=raw["id"],
-            name=raw["name"],
-            prompt=raw["prompt"],
-            schedule=expr,
-            skills=tuple(raw["skills"]),
-            deliver=raw.get("deliver"),
-            paused=not enabled,
-            marker=parse_marker(raw["prompt"]),
+            name=name if isinstance(name, str) else "",
+            prompt=prompt_text,
+            schedule=expr if isinstance(expr, str) else None,
+            skills=tuple(skills) if isinstance(skills, list) else (),
+            deliver=raw.get("deliver") if isinstance(raw.get("deliver"), str) else None,
+            paused=enabled is False,
+            marker=marker,
+            complete=complete,
+            damaged_marker=marker is None and MARKER_PREFIX in prompt_text,
         ))
     return jobs
 
@@ -476,6 +504,36 @@ def cli_job_ids(profile_cmd: str) -> set[str]:
             EXIT_CLI,
         )
     return {m.group(1) for line in result.stdout.splitlines() if (m := _LIST_ID.match(line))}
+
+
+_SAFE_TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
+LOCK_NAME = ".hermes-trading-agent-cron-sync.lock"
+
+
+def _acquire_lock(profile_dir: Path):
+    """Hold an exclusive lock for the apply run, so two syncs cannot both
+    plan `create` from the same jobs.json snapshot."""
+    import fcntl
+
+    handle = open(profile_dir / LOCK_NAME, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        raise SyncError(f"another cron sync holds {profile_dir / LOCK_NAME}; wait for it and re-run", EXIT_STATE) from exc
+    return handle
+
+
+def _check_first_lines(desired: list["DesiredJob"]) -> None:
+    """Legacy matching uses the prompt's first line, so it must be non-empty
+    and unique across presets."""
+    seen: dict[str, str] = {}
+    for want in desired:
+        if not want.first_line:
+            raise SyncError(f"preset {want.slug}: prompt file has no non-empty line", EXIT_CONFIG)
+        if want.first_line in seen:
+            raise SyncError(f"presets {seen[want.first_line]} and {want.slug} share the prompt first line {want.first_line!r}", EXIT_CONFIG)
+        seen[want.first_line] = want.slug
 
 
 VERIFIED_HERMES_MINOR = ((0, 17),)
@@ -518,7 +576,7 @@ def check_hermes_version(profile_cmd: str, dry_run: bool, allow_unverified: bool
 
 @dataclass
 class Action:
-    kind: str  # create | update | adopt | noop | conflict | skip-create
+    kind: str  # create | update | adopt | noop | conflict | skip-create | skip-adopt
     desired: DesiredJob
     job: Job | None = None
     changes: tuple[str, ...] = ()
@@ -566,16 +624,27 @@ def plan(
     deliver: str,
     allow_create: bool,
     overwrite_edited: bool = False,
+    adopt_legacy: bool = False,
+    known_slugs: set[str] | None = None,
 ) -> list[Action]:
+    """One Action per desired preset. `known_slugs` is every preset in the
+    YAML (also under --only), so a job marked for a slug that no longer
+    exists can be recognised as a renamed preset's job."""
+    known = known_slugs if known_slugs is not None else {w.slug for w in desired}
     actions: list[Action] = []
     for want in desired:
         # jobs.json is per profile, so the marker's profile field does not
         # decide ownership; a mismatch is reported instead of re-creating.
         owned = [j for j in jobs if j.marker and j.marker["preset"] == want.slug]
-        # Unmarked jobs that look like this preset: same name or same
-        # prompt first line (an operator may have renamed an old job).
-        lookalikes = [j for j in jobs if j.marker is None
-                      and (j.name == want.name or _first_line(j.prompt) == want.first_line)]
+        # Other jobs that look like this preset (same name or same prompt
+        # first line): unmarked jobs (an operator may have renamed an old
+        # one), jobs whose marker was moved or damaged, and jobs marked for
+        # a preset slug that is no longer defined (a renamed preset).
+        strays = [
+            j for j in jobs
+            if (j.marker is None or j.marker["preset"] not in known)
+            and (j.name == want.name or _first_line(j.prompt) == want.first_line)
+        ]
         if len(owned) > 1:
             ids = ", ".join(j.id for j in owned)
             actions.append(Action("conflict", want, reason=f"{len(owned)} jobs carry this preset's marker ({ids}); keep one and remove the others by hand"))
@@ -586,29 +655,43 @@ def plan(
                 actions.append(Action("conflict", want, job, reason=f"job {job.id} is marked for profile '{job.marker['profile']}', this run manages '{profile}'; pass --profile {job.marker['profile']} if that is the same profile"))
                 continue
             if _marker_body_hash(job.prompt) != job.marker["prompt_sha256"] and not overwrite_edited:
-                actions.append(Action("conflict", want, job, reason=f"the prompt of job {job.id} was edited after the last sync; re-run with --overwrite-edited to replace the edit, or keep it and leave this preset unsynced"))
+                actions.append(Action("conflict", want, job, reason=f"the prompt of job {job.id} was edited after the last sync; re-run with --only {want.slug} --overwrite-edited to replace the edit, or keep it and leave this preset unsynced"))
                 continue
             changes = _differences(job, want)
             warning = ""
-            if lookalikes:
-                ids = ", ".join(j.id for j in lookalikes)
-                warning = f"unmanaged job(s) {ids} look like this preset and may run it twice; review and remove by hand if they are leftovers"
+            if strays:
+                ids = ", ".join(j.id for j in strays)
+                warning = f"other job(s) {ids} look like this preset and may run it twice; review and remove by hand if they are leftovers"
             if not changes:
                 actions.append(Action("noop", want, job, warning=warning))
             else:
                 actions.append(Action("update", want, job, changes, command=_edit_command(profile_cmd, job.id, want), warning=warning))
             continue
 
-        if len(lookalikes) > 1:
-            ids = ", ".join(j.id for j in lookalikes)
-            actions.append(Action("conflict", want, reason=f"{len(lookalikes)} unmanaged jobs match this preset by name or prompt ({ids}); none adopted, none removed"))
+        damaged = [j for j in strays if j.damaged_marker]
+        if damaged:
+            ids = ", ".join(j.id for j in damaged)
+            actions.append(Action("conflict", want, reason=f"job(s) {ids} contain this package's marker text but not as a valid last line (edited by hand?); left as is and no second job created. Restore the marker as the last line, or remove the job"))
             continue
-        if lookalikes:
-            job = lookalikes[0]
-            if job.name != want.name or _first_line(job.prompt) != want.first_line:
-                actions.append(Action("conflict", want, job, reason=f"unmanaged job {job.id} matches this preset by name or prompt but not both; left as is and no second job created"))
+        renamed = [j for j in strays if j.marker is not None]
+        if renamed:
+            ids = ", ".join(f"{j.id} (preset={j.marker['preset']})" for j in renamed)
+            actions.append(Action("conflict", want, reason=f"job(s) {ids} are marked for a preset no longer in the YAML but look like this one (renamed preset?); left as is and no second job created. Remove the old job by hand, then re-run"))
+            continue
+        if len(strays) > 1:
+            ids = ", ".join(j.id for j in strays)
+            actions.append(Action("conflict", want, reason=f"{len(strays)} unmanaged jobs match this preset by name or prompt ({ids}); none adopted, none removed"))
+            continue
+        if strays:
+            job = strays[0]
+            if not job.complete or job.name != want.name or _first_line(job.prompt) != want.first_line:
+                actions.append(Action("conflict", want, job, reason=f"unmanaged job {job.id} matches this preset by name or prompt but not both (or has a shape the sync does not edit); left as is and no second job created"))
                 continue
-            actions.append(Action("adopt", want, job, _differences(job, want), command=_edit_command(profile_cmd, job.id, want)))
+            changes = _differences(job, want)
+            if not adopt_legacy:
+                actions.append(Action("skip-adopt", want, job, changes, reason=f"job {job.id} looks like this preset from before HERMES-03a; re-run with --adopt-legacy to take it over (same id; its prompt, schedule and skills are replaced, pause state and delivery are kept)"))
+                continue
+            actions.append(Action("adopt", want, job, changes, command=_edit_command(profile_cmd, job.id, want)))
             continue
 
         if not allow_create:
@@ -652,6 +735,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", action="append", metavar="PRESET", help="Limit the sync to this preset slug. Repeatable.")
     parser.add_argument("--profile", help="Hermes profile name recorded in the ownership marker and used to find jobs.json. Default: basename of $HERMES_PROFILE_CMD.")
     parser.add_argument("--jobs-file", type=Path, help="Hermes jobs.json to read. Default: $HERMES_HOME/profiles/<profile>/cron/jobs.json.")
+    parser.add_argument("--adopt-legacy", action="store_true", help="Take over jobs registered before HERMES-03a that match a preset uniquely (same id; prompt, schedule and skills are replaced).")
     parser.add_argument("--overwrite-edited", action="store_true", help="Replace managed prompts that were edited by hand since the last sync (reported as conflicts otherwise).")
     parser.add_argument("--allow-unverified-hermes", action="store_true", help="Apply on a Hermes version other than the verified one.")
     parser.add_argument("--presets", type=Path, help=argparse.SUPPRESS)
@@ -666,6 +750,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     expected_tz, presets = load_presets(args.presets)
+    all_presets = dict(presets)
     if args.only:
         unknown = sorted(set(args.only) - set(presets))
         if unknown:
@@ -678,6 +763,8 @@ def _run(args: argparse.Namespace) -> int:
     profile_cmd = os.environ.get("HERMES_PROFILE_CMD", "trading-research-assistant")
     deliver = os.environ.get("HERMES_CRON_DELIVER") or "local"
     profile = args.profile or Path(profile_cmd).name
+    if not _SAFE_TOKEN.match(profile):
+        raise SyncError(f"profile name {profile!r} must match {_SAFE_TOKEN.pattern} (it is written into the marker)", EXIT_CONFIG)
     jobs_file = args.jobs_file or default_jobs_file(profile)
 
     if shutil.which(profile_cmd) is None:
@@ -694,6 +781,7 @@ def _run(args: argparse.Namespace) -> int:
             "--jobs-file for the profile this command manages. Nothing was changed.",
             EXIT_STATE,
         )
+    lock = None if args.dry_run else _acquire_lock(profile_dir)
     jobs = read_jobs_file(jobs_file)
     listed = cli_job_ids(profile_cmd)
     on_file = {j.id for j in jobs}
@@ -707,9 +795,12 @@ def _run(args: argparse.Namespace) -> int:
     if not jobs_file.exists():
         sys.stderr.write(f"NOTE: {jobs_file} not found and the CLI lists no jobs; planning against an empty job list.\n")
 
-    desired = [desired_job(slug, p, profile, report_timezone, cts_revision) for slug, p in presets.items()]
+    all_desired = [desired_job(slug, p, profile, report_timezone, cts_revision) for slug, p in all_presets.items()]
+    _check_first_lines(all_desired)
+    desired = [d for d in all_desired if d.slug in presets]
     actions = plan(desired, jobs, profile, profile_cmd, deliver, allow_create=not args.no_create,
-                   overwrite_edited=args.overwrite_edited)
+                   overwrite_edited=args.overwrite_edited, adopt_legacy=args.adopt_legacy,
+                   known_slugs=set(all_presets))
 
     print(f"# PROFILE: {profile}  JOBS_FILE: {jobs_file}  CTS: {cts_revision}  MODE: {'dry-run' if args.dry_run else 'apply'}")
     for action in actions:
@@ -719,7 +810,7 @@ def _run(args: argparse.Namespace) -> int:
             print(_shell_quote_cmd(action.command))
     if not args.only:
         for job in orphans(jobs, set(presets)):
-            print(f"# ORPHAN: {job.id} '{job.name}' preset={job.marker['preset']} is no longer defined; left as is")
+            print(f"# ORPHAN: {job.id} '{job.name}' preset={job.marker['preset']} is no longer defined; left as is (remove it by hand if the preset was dropped or renamed)")
 
     if not args.dry_run:
         for action in actions:
@@ -735,14 +826,17 @@ def _run(args: argparse.Namespace) -> int:
                     EXIT_CLI,
                 )
 
-    counts = {kind: sum(1 for a in actions if a.kind == kind) for kind in ("create", "update", "adopt", "noop", "skip-create", "conflict")}
+    counts = {kind: sum(1 for a in actions if a.kind == kind) for kind in ("create", "update", "adopt", "noop", "skip-create", "skip-adopt", "conflict")}
     print("# SUMMARY: " + " ".join(f"{k}={v}" for k, v in counts.items()))
     if counts["conflict"]:
         sys.stderr.write("WARNING: some presets were not synced because their jobs are ambiguous; see # REASON lines.\n")
         return EXIT_CONFLICT
     if any(a.warning for a in actions):
-        sys.stderr.write("WARNING: unmanaged jobs look like managed presets; see # WARNING lines.\n")
-        return EXIT_CONFLICT
+        # Not an error exit: the presets are synced; the operator decides
+        # whether the look-alike jobs are leftovers.
+        sys.stderr.write("WARNING: other jobs look like managed presets; see # WARNING lines.\n")
+    if counts["skip-adopt"]:
+        sys.stderr.write("NOTE: jobs from before HERMES-03a were not taken over; see # REASON lines (--adopt-legacy).\n")
     if not args.dry_run:
         print(f"Done. Run: {profile_cmd} cron list --all")
     return EXIT_OK

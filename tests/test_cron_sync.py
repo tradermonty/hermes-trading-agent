@@ -210,7 +210,7 @@ def test_a_unique_legacy_job_is_adopted_in_place_keeping_pause_and_delivery(env)
                         enabled=False, state="paused", paused_at="2026-11-20T06:00:00-08:00",
                         deliver="telegram")
     write_jobs(env, [legacy])
-    result = run(env)
+    result = run(env, "--adopt-legacy")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "ACTION: adopt" in result.stdout
     adopted = next(j for j in jobs(env) if j["id"] == "dddddddddddd")
@@ -331,7 +331,15 @@ def test_jobs_file_that_does_not_match_the_cli_aborts_before_writing(env):
 
 
 def test_unexpected_jobs_file_shape_aborts(env):
-    write_jobs(env, [{"id": "abcdefabcdef", "name": "x"}])
+    env["jobs"].parent.mkdir(parents=True, exist_ok=True)
+    env["jobs"].write_text(json.dumps([{"id": "abcdefabcdef"}]))
+    result = run(env)
+    assert result.returncode == 4
+    assert writes(env) == []
+
+
+def test_job_without_a_string_id_aborts(env):
+    write_jobs(env, [{"name": "x", "prompt": "y"}])
     result = run(env)
     assert result.returncode == 4
     assert writes(env) == []
@@ -413,8 +421,9 @@ def test_leftover_unmarked_twin_of_a_managed_job_is_reported(env):
     write_jobs(env, data + [legacy_job("777777777777", "After-close review", prompt)])
     reset_calls(env)
     result = run(env)
-    assert result.returncode == 3
-    assert "# WARNING: unmanaged job(s) 777777777777" in result.stdout
+    assert result.returncode == 0  # synced; the twin is a warning, not an error
+    assert "# WARNING: other job(s) 777777777777" in result.stdout
+    assert "WARNING" in result.stderr
     assert writes(env) == []
     assert len(jobs(env)) == 5
 
@@ -470,3 +479,98 @@ def test_rerun_after_a_failed_edit_finishes_the_update(env):
     assert resumed.returncode == 0
     assert sum(1 for j in jobs(env) if j["schedule"]["expr"] == "30 13 * * 1-5") == 1
     assert len(jobs(env)) == 4
+
+
+# --- review round 2 (HERMES-03a) ------------------------------------------------
+
+
+def test_legacy_job_is_not_taken_over_without_adopt_legacy(env):
+    old = "Run the US equity pre-market routine for today.\n\nOlder body."
+    legacy = legacy_job("dddddddddddd", "Pre-market routine", old)
+    write_jobs(env, [legacy])
+    result = run(env)
+    assert result.returncode == 0, result.stdout
+    assert "ACTION: skip-adopt" in result.stdout and "--adopt-legacy" in result.stdout
+    assert next(j for j in jobs(env) if j["id"] == "dddddddddddd") == legacy
+    assert sum(1 for j in jobs(env) if j["name"] == "Pre-market routine") == 1
+
+
+def test_note_appended_after_the_marker_is_not_overwritten(env):
+    data = _marked(env)
+    weekly = next(j for j in data if j["name"] == "Weekly portfolio review")
+    weekly["prompt"] += "\nNOTE: also check XYZ"
+    write_jobs(env, data)
+    reset_calls(env)
+    result = run(env, "--adopt-legacy")
+    assert result.returncode == 3, result.stdout
+    assert "marker text but not as a valid last line" in result.stdout
+    assert writes(env) == []
+    assert next(j for j in jobs(env) if j["id"] == weekly["id"])["prompt"].endswith("NOTE: also check XYZ")
+
+
+def test_renaming_a_preset_slug_does_not_create_a_second_job(env):
+    _marked(env)
+    data = yaml.safe_load(PRESETS.read_text())
+    presets = data["presets"]
+    data["presets"] = {("weekly-review" if k == "weekly-portfolio-review" else k): v for k, v in presets.items()}
+    path = env["tmp"] / "renamed.yaml"
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    reset_calls(env)
+    result = run(env, presets=path)
+    assert result.returncode == 3, result.stdout
+    assert "renamed preset?" in result.stdout
+    assert writes(env) == []
+    assert sum(1 for j in jobs(env) if j["name"] == "Weekly portfolio review") == 1
+
+
+def test_prompt_with_unusual_line_separators_round_trips(env, tmp_path):
+    prompt = tmp_path / "ff.md"
+    prompt.write_text("Run the weekly core portfolio review.\n\nSection A\x0cSection B\u2028tail\n")
+    presets = modified_presets(env, "weekly-portfolio-review", prompt_file=str(prompt))
+    assert run(env, presets=presets).returncode == 0
+    reset_calls(env)
+    again = run(env, presets=presets)
+    assert again.returncode == 0, again.stdout
+    assert again.stdout.count("ACTION: noop") == 4
+    assert writes(env) == []
+
+
+def test_unmanaged_non_cron_job_does_not_block_the_sync(env):
+    odd = {"id": "abababababab", "name": "Every 2h", "prompt": "ping",
+           "schedule": {"kind": "interval", "minutes": 120, "display": "every 120m"},
+           "enabled": True, "state": "scheduled", "deliver": "local"}
+    write_jobs(env, [odd])
+    result = run(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert next(j for j in jobs(env) if j["id"] == "abababababab") == odd
+    assert len(jobs(env)) == 5
+
+
+def test_a_second_apply_run_waits_for_the_lock(env):
+    import fcntl
+
+    lock_path = env["jobs"].parent.parent / ".hermes-trading-agent-cron-sync.lock"
+    with open(lock_path, "a+") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        blocked = run(env)
+        assert blocked.returncode == 4
+        assert "another cron sync" in blocked.stderr
+        assert writes(env) == []
+        assert run(env, "--dry-run").returncode == 0  # a dry run takes no lock
+    assert run(env).returncode == 0
+
+
+def test_presets_sharing_a_prompt_first_line_are_rejected(env, tmp_path):
+    prompt = tmp_path / "dup.md"
+    prompt.write_text((ROOT / "prompts" / "pre-market-routine.md").read_text())
+    presets = modified_presets(env, "weekly-portfolio-review", prompt_file=str(prompt))
+    result = run(env, "--dry-run", presets=presets)
+    assert result.returncode == 1
+    assert "share the prompt first line" in result.stderr
+
+
+def test_profile_name_with_spaces_is_rejected(env):
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--profile", "my profile", "--jobs-file", str(env["jobs"]), "--dry-run"],
+        env=env["env"], capture_output=True, text=True, check=False)
+    assert result.returncode == 1

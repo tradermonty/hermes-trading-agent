@@ -156,7 +156,7 @@ bash cron-setup/create_cron_jobs.sh
 trading-research-assistant cron list --all
 ```
 
-`data/schedule-presets.yaml` が4つの cron job の **単一の source of truth** です (version + schedule + name + skills + prompt file + 期待 timezone)。シェルスクリプトは `cron-setup/create_cron_jobs.py` の thin wrapper です。YAML と登録済みの job を読み、必要な `cron create` / `cron edit` だけを発行します (HERMES-03a の差分同期)。何度実行しても job は増えず、利用者自身の job には触れず、一時停止の状態と配送先も保ちます。旧版で登録した job は、一意に特定できるときだけ引き継ぎます。詳細は `cron-setup/README.md` を参照してください。host の IANA timezone が preset と異なる場合は **stderr に WARNING** を出力します (IANA 名比較のため、UTC offset が一致しても `America/Phoenix` vs `America/Los_Angeles` のような mismatch は検出されます)。`--dry-run` を付けると、実行せずに計画と発行コマンドを表示します。
+`data/schedule-presets.yaml` が4つの cron job の **単一の source of truth** です (version + schedule + name + skills + prompt file + 期待 timezone)。シェルスクリプトは `cron-setup/create_cron_jobs.py` の thin wrapper です。YAML と登録済みの job を読み、必要な `cron create` / `cron edit` だけを発行します (HERMES-03a の差分同期)。何度実行しても job は増えず、利用者自身の job には触れず、一時停止の状態と配送先も保ちます。旧版で登録した job は、`--adopt-legacy` を付けたときに、一意に特定できるものだけを引き継ぎます。詳細は `cron-setup/README.md` を参照してください。host の IANA timezone が preset と異なる場合は **stderr に WARNING** を出力します (IANA 名比較のため、UTC offset が一致しても `America/Phoenix` vs `America/Los_Angeles` のような mismatch は検出されます)。`--dry-run` を付けると、実行せずに計画と発行コマンドを表示します。
 
 スケジュール対象 prompt には `{{TIMEZONE}}` テンプレートが含まれていて、cron-create 時に runtime が展開します。優先度は **`HERMES_TRADING_TIMEZONE` shell env → profile `.env` → preset YAML timezone → リテラル `America/Los_Angeles`**。これはラベル専用の override であり、cron 発火時刻は動きません。完全な priority stack は `cron-setup/README.md` を参照。
 

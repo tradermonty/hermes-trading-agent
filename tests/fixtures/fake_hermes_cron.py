@@ -85,8 +85,9 @@ def _list(show_all: bool) -> None:
     for job in shown:
         state = "active" if job.get("enabled", True) else job.get("state", "paused")
         print(f"  {job['id']} [{state}]")
-        print(f"    Name:      {job['name']}")
-        print(f"    Schedule:  {job['schedule']['expr']}")
+        schedule = job.get("schedule") if isinstance(job.get("schedule"), dict) else {}
+        print(f"    Name:      {job.get('name')}")
+        print(f"    Schedule:  {schedule.get('expr') or schedule.get('display') or schedule}")
         print(f"    Deliver:   {job.get('deliver')}")
         print(f"    Skills:    {', '.join(job.get('skills') or [])}")
         print()
