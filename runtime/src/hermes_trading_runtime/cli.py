@@ -137,8 +137,34 @@ def _cmd_review_rules_propose(args: argparse.Namespace) -> int:
     return 0
 
 
+def _confirm_on_terminal(rule_id: str, status: str, decided_by: str) -> None:
+    """Ask the person at the terminal to type the rule id back.
+
+    A model or a scheduled job runs commands without a terminal on stdin, so
+    it cannot pass this step. This is a guard against unattended changes,
+    not authentication of the person.
+    """
+    if not sys.stdin.isatty():
+        raise review.ReviewError(
+            "review rules set needs a person at a terminal: stdin is not a terminal. "
+            "Run it yourself in a shell; agents and scheduled jobs cannot change rule states."
+        )
+    print(f"{decided_by} sets {rule_id} to {status}. Type the rule id to confirm:", file=sys.stderr)
+    try:
+        typed = input().strip()
+    except (EOFError, KeyboardInterrupt):
+        raise review.ReviewError("no confirmation was typed; nothing changed") from None
+    if typed != rule_id:
+        raise review.ReviewError("confirmation did not match the rule id; nothing changed")
+
+
 def _cmd_review_rules_set(args: argparse.Namespace) -> int:
-    rule = review.set_rule_status(_safe_state_dir(), args.rule_id, args.status,
+    state_dir = _safe_state_dir()
+    # Check the request before asking for confirmation, so a bad id or move
+    # fails without a prompt.
+    review.check_rule_transition(state_dir, args.rule_id, args.status, decided_by=args.decided_by)
+    _confirm_on_terminal(args.rule_id, args.status, args.decided_by)
+    rule = review.set_rule_status(state_dir, args.rule_id, args.status,
                                   decided_by=args.decided_by, note=args.note)
     note = ""
     if rule.status == "adopted":
@@ -261,7 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--applicable-when", required=True,
                    help="condition, checkable at decision time, under which the experiment applies")
     q.add_argument("--start", required=True, help="first day of the 14-day window (YYYY-MM-DD, New York)")
-    q.add_argument("--proposed-by", choices=review.PROPOSERS, default="human",
+    q.add_argument("--proposed-by", choices=review.PROPOSERS, required=True,
                    help="who drafted the rule candidate (use llm for a model draft)")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_review_run)

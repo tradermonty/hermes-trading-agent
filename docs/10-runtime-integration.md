@@ -469,15 +469,16 @@ hermes-trading review run <record_id> \
   --root-cause thesis \
   --lesson "Passing above the written range kept me out of a late entry." \
   --applicable-when "A candidate reaches entry review above the written range." \
-  --start 2026-12-07
+  --start 2026-12-07 \
+  --proposed-by human                                # or llm when a model drafted it
 hermes-trading review summary                         # denominators, recomputed
 hermes-trading review rules list
-hermes-trading review rules set <rule_id> trial --decided-by "<your name>"
+hermes-trading review rules set <rule_id> trial --decided-by "<your name>"   # asks you to type the rule id back
 ```
 
-From an existing record: `hermes-trading review template --from-ticket <ticket>.ticket.yaml` drafts a record from a saved trade ticket (`APPROVED` → `enter`, `REJECTED` → `pass`, `EXPIRED` → `wait` with evaluability `expired`). It copies the ticker, setup, thesis and times, and leaves evaluability, outcome and the next hypothesis empty for you. `DRAFT` and `REVIEW_READY` tickets are refused: no decision was made yet.
+From an existing record: `hermes-trading review template --from-ticket <ticket>.ticket.yaml` drafts a record from a saved trade ticket (`APPROVED` → `enter`, `REJECTED` → `pass`, `EXPIRED` → `wait` with evaluability `expired`). It copies the ticker, setup and thesis, the decision date (New York date of `approval.decided_at`, else `created_at`) and the ticket's file name, not its full path. It leaves evaluability, outcome, the next hypothesis and `evidence_as_of` empty for you: the ticket's `created_at` is when the ticket was written, not when its evidence was observed. `DRAFT` and `REVIEW_READY` tickets are refused, because no decision was made yet, and so is an `APPROVED` ticket whose `approval.approved` is not true.
 
-The record holds the decision (`enter` / `wait` / `pass`), the rationale, the reason for not entering (required for `wait` and `pass`), the outcome, the next hypothesis to test, and whether the case was assessable (`assessable`, `not_assessable`, `data_issue`, `expired`). `evidence_as_of` needs a UTC offset. Unknown fields are refused, so account numbers and similar identifiers have no place to go.
+The record holds the decision (`enter` / `wait` / `pass`), the rationale, the reason for not entering (required for `wait` and `pass`), the outcome, the next hypothesis to test, and whether the case was assessable (`assessable`, `not_assessable`, `data_issue`, `expired`). `evidence_as_of` needs a UTC offset. The decision and the outcome must agree: `enter` cannot be `not_taken`, `wait` and `pass` cannot be `open` or `closed` (a later entry is a new record), and `result_r` is only for a closed trade. Unknown fields are refused, so there is no field for account numbers or balances. Free-text fields (`rationale`, `notes`, `evidence_ref`, `source_ref`) take whatever you type: keep account numbers, credentials and personal paths out of them.
 
 ### What is saved
 
@@ -485,11 +486,11 @@ Under the state dir (`HERMES_TRADING_STATE_DIR`), in `reviews/`, mode 0700 direc
 
 | Path | Content | Changes |
 |---|---|---|
-| `records/<record_id>.json` | the record, with `content_sha256` | never rewritten. Correct a record by saving a new one with `supersedes: <record_id>`; the old one leaves the denominator but stays on disk |
+| `records/<record_id>.json` | the record, with `content_sha256` | never rewritten. Correct a record by saving a new one with `supersedes: <record_id>`; the old one leaves the denominator but stays on disk. A record can be superseded once (supersede the newest one to correct again), and a superseded record cannot be reviewed |
 | `reviews/<review_id>.json`, `.md` | the review: data freshness, root cause (your classification: thesis, execution, environment, randomness or undetermined), lesson, next experiment (hypothesis, condition, 14 New York calendar days), hand-offs, decision gate | written once |
 | `rules.jsonl` | rule candidate events | append-only |
 
-A review refuses a record whose content no longer matches its `content_sha256`, and `summary` lists such records as invalid, leaves them out and exits 1.
+A review refuses a record whose content no longer matches its `content_sha256`, or whose file name differs from its `record_id` (a copied or swapped file). `summary` lists such records as invalid, leaves them out and exits 1. Reading `rules.jsonl` replays every event with the same checks as the writer (legal moves, a person in `decided_by`); a log that fails them is an error (exit 2), not a silent state. A review is written before its rule candidate is registered, and removed again if the registration fails, so no candidate points at a missing review.
 
 ### Denominators
 
@@ -497,7 +498,7 @@ A review refuses a record whose content no longer matches its `content_sha256`, 
 
 ### Rule candidates
 
-A review registers its next experiment as a rule candidate with status `proposed`. Statuses are `proposed`, `trial`, `adopted` and `rejected`; `trial` can still become `adopted` or `rejected`, and `adopted` and `rejected` are final here. Only `review rules set` changes a status, and it needs `--decided-by` with a person's name: `llm`, `model`, `assistant`, `hermes`, `auto`, `cron` and similar are refused, so a model's proposal cannot change a rule by itself. Use `--proposed-by llm` when a model drafted the candidate.
+A review registers its next experiment as a rule candidate with status `proposed`. Statuses are `proposed`, `trial`, `adopted` and `rejected`; `trial` can still become `adopted` or `rejected`, and `adopted` and `rejected` are final here. Only `review rules set` changes a status. It needs `--decided-by` with a person's name (names of models, agents and automation such as `llm`, `Claude`, `gpt-5`, `hermes-agent` or `cron` are refused) and then asks you to type the rule id back on a terminal. When stdin is not a terminal, as for a model's tool call or a scheduled job, it refuses. `decided_by` is attested, not authenticated: these checks stop a model or a job from changing a rule unattended, but anyone at your terminal can type a name. `review run` needs `--proposed-by human` or `--proposed-by llm`, so a model's draft is labelled as such.
 
 `adopted` records your decision in Hermes. It does not change the pre-trade discipline gate. To enforce a rule there, activate it in the CTS approved-rule ledger (`manage_approved_rules.py activate`) and use `review_rule_experiment.py` for the two-week adherence count, as the CTS rule experiment reference describes.
 
@@ -507,8 +508,8 @@ The review lists `trader-memory-core`, `signal-postmortem`, `trade-performance-c
 
 ### Offline holdings review
 
-The `/portfolio-holdings-review` bundle (CTS workflow `portfolio-holdings-review`) reviews a local holdings CSV, or a positions JSON you saved from Alpaca earlier, with portfolio-manager's `review_csv.py`. You supply the file and a source timestamp with a UTC offset; no credentials are used.
+The `/portfolio-holdings-review` bundle (CTS workflow `portfolio-holdings-review`) reviews a local holdings CSV, or a positions JSON you saved from Alpaca earlier, with portfolio-manager's `review_csv.py`. You supply the file and a source timestamp with a UTC offset; no credentials are used. Reports go under `~/trading-research/reports/`, outside the profile and the CTS checkout.
 
 ### Migration and rollback
 
-`state init` (and any `review` command) adds `reviews/` to an existing state dir and leaves the rest alone; `layout_version` stays 1. Rolling back to a runtime without `review` leaves `reviews/` on disk, unused.
+`state init`, and the `review` commands that write (`record`, `run`, `rules propose`, `rules set`), add `reviews/` to an existing state dir and leave the rest alone; `layout_version` stays 1. Rolling back to a runtime without `review` leaves `reviews/` on disk, unused.

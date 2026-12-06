@@ -37,8 +37,8 @@ instruction: |
   from `hermes-trading review summary` (candidates, assessable, passed,
   data issues, expired) instead of counting only trades taken, and list
   rule candidates by their recorded state (proposed, trial, adopted,
-  rejected). A rule you draft is a proposal; only the human changes its
-  state (`hermes-trading review rules set --decided-by`).
+  rejected). A rule you draft is a proposal. Never run
+  `hermes-trading review rules set`: the human runs it at a terminal.
 
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)

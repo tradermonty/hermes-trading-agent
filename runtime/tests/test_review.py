@@ -294,7 +294,7 @@ def test_template_from_undecided_ticket_is_refused(tmp_path: Path):
 # --- CLI end to end ----------------------------------------------------------
 
 
-def test_cli_record_review_summary_end_to_end(cli_env: Path, capsys, tmp_path: Path):
+def test_cli_record_review_summary_end_to_end(cli_env: Path, capsys, tmp_path: Path, monkeypatch):
     record_file = tmp_path / "rec.yaml"
     record_file.write_text((FIXTURES / "pass_record.yaml").read_text())
 
@@ -302,9 +302,11 @@ def test_cli_record_review_summary_end_to_end(cli_env: Path, capsys, tmp_path: P
     rec = json.loads(capsys.readouterr().out)
     assert main(["review", "run", rec["record_id"], "--root-cause", "thesis", "--lesson", "kept the plan",
                  "--applicable-when", "price above the written range", "--start", "2026-12-07",
+                 "--proposed-by", "human",
                  "--json"]) == 0
     rev = json.loads(capsys.readouterr().out)
     rule_id = rev["rule_candidate"]["rule_id"]
+    _fake_terminal(monkeypatch, rule_id)
     assert main(["review", "rules", "set", rule_id, "trial", "--decided-by", "Pat"]) == 0
     capsys.readouterr()
     assert main(["review", "summary", "--json"]) == 0
@@ -326,3 +328,221 @@ def test_cli_template_prints_a_blank_record(cli_env: Path, capsys):
     assert main(["review", "template"]) == 0
     draft = yaml.safe_load(capsys.readouterr().out)
     assert set(review.RECORD_FIELDS) <= set(draft)
+
+
+# --- review fixes: integrity, supersedes, orphans, rule log, human gate ------
+
+
+class _FakeStdin:
+    def __init__(self, text: str, tty: bool):
+        self._text, self._tty = text, tty
+
+    def isatty(self) -> bool:
+        return self._tty
+
+    def readline(self) -> str:
+        return self._text
+
+    def read(self) -> str:
+        return self._text
+
+
+def _fake_terminal(monkeypatch, typed: str, tty: bool = True) -> None:
+    import sys
+
+    monkeypatch.setattr(sys, "stdin", _FakeStdin(typed + "\n", tty))
+    monkeypatch.setattr("builtins.input", lambda *a: typed)
+
+
+def _review(state: Path, record_id: str):
+    return review.run_review(state, record_id, root_cause="thesis", lesson="x",
+                             applicable_when="y", start="2026-12-07", proposed_by="human")
+
+
+def test_a_copied_or_swapped_record_file_is_invalid(state: Path):
+    a = review.save_record(state, review.validate_record(_record(), source="manual"))
+    b = review.save_record(state, review.validate_record(_record(decision="wait"), source="manual"))
+    copy = a.path.with_name("rec-20991231T000000000000Z-00000000.json")
+    copy.write_bytes(a.path.read_bytes())
+    os.chmod(a.path, 0o600)
+    a.path.write_bytes(b.path.read_bytes())  # A's file now holds B's content
+    summary = review.summarize(state)
+    assert summary["counts"]["candidates"] == 1
+    assert summary["record_ids"]["candidates"] == [b.record_id]
+    assert len(summary["invalid_records"]) == 2
+    with pytest.raises(review.ReviewError, match="file name does not match"):
+        review.load_record(state, a.record_id)
+
+
+def test_a_record_can_be_superseded_only_once(state: Path):
+    a = review.save_record(state, review.validate_record(_record(), source="manual"))
+    b = review.save_record(state, review.validate_record(_record(supersedes=a.record_id), source="manual"))
+    with pytest.raises(review.ReviewError, match="already superseded"):
+        review.save_record(state, review.validate_record(_record(supersedes=a.record_id), source="manual"))
+    review.save_record(state, review.validate_record(_record(supersedes=b.record_id), source="manual"))
+    assert review.summarize(state)["counts"]["candidates"] == 1
+
+
+def test_a_superseded_record_cannot_be_reviewed(state: Path):
+    a = review.save_record(state, review.validate_record(_record(), source="manual"))
+    review.save_record(state, review.validate_record(_record(supersedes=a.record_id), source="manual"))
+    with pytest.raises(review.ReviewError, match="superseded"):
+        _review(state, a.record_id)
+    assert review.load_rules(state) == {}
+
+
+def test_a_failed_review_leaves_no_rule_and_no_review(state: Path, monkeypatch):
+    saved = review.save_record(state, review.validate_record(_record(), source="manual"))
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(review, "propose_rule", boom)
+    with pytest.raises(OSError):
+        _review(state, saved.record_id)
+    assert list((state / "reviews" / "reviews").iterdir()) == []
+    assert review.load_rules(state) == {}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"event": "proposed", "rule_id": "rule-1"}',
+        '{"event": "status", "rule_id": "R", "from": "proposed", "to": "active", "decided_by": "Pat"}',
+        '{"event": "status", "rule_id": "R", "from": "proposed", "to": "adopted", "decided_by": "llm"}',
+        '{"event": "status", "rule_id": "R", "from": "trial", "to": "adopted", "decided_by": "Pat"}',
+        "not json",
+    ],
+)
+def test_a_hand_edited_rule_log_is_refused(state: Path, line: str):
+    rid = _proposed(state)
+    with (state / "reviews" / "rules.jsonl").open("a") as fh:
+        fh.write(line.replace('"R"', f'"{rid}"') + "\n")
+    with pytest.raises(review.ReviewError):
+        review.load_rules(state)
+
+
+def test_cli_summary_with_a_broken_rule_log_exits_2(cli_env: Path, capsys):
+    review.init_reviews(cli_env)
+    (cli_env / "reviews" / "rules.jsonl").write_text('{"event": "proposed", "rule_id": "x"}\n')
+    assert main(["review", "summary"]) == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_cli_summary_exits_1_on_an_invalid_record(cli_env: Path, capsys):
+    saved = review.save_record(cli_env, review.validate_record(_record(), source="manual"))
+    os.chmod(saved.path, 0o600)
+    saved.path.write_text(saved.path.read_text().replace("SYN-A", "SYN-Z"))
+    assert main(["review", "summary"]) == 1
+    assert "integrity" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("who", ["Claude", "claude-opus", "gpt-5", "GPT", "Gemini", "hermes-agent",
+                                 "trading-research-assistant", "cron job", "AI agent"])
+def test_model_and_agent_names_are_refused(state: Path, who: str):
+    rid = _proposed(state)
+    with pytest.raises(review.ReviewError, match="decided_by"):
+        review.set_rule_status(state, rid, "adopted", decided_by=who, note="")
+
+
+def test_cli_rules_set_needs_a_terminal(cli_env: Path, capsys, monkeypatch):
+    review.init_reviews(cli_env)
+    rid = _proposed(cli_env)
+    _fake_terminal(monkeypatch, rid, tty=False)
+    assert main(["review", "rules", "set", rid, "adopted", "--decided-by", "Pat"]) == 2
+    assert "terminal" in capsys.readouterr().err
+    assert review.load_rules(cli_env)[rid].status == "proposed"
+
+
+def test_cli_rules_set_needs_the_rule_id_typed_back(cli_env: Path, capsys, monkeypatch):
+    review.init_reviews(cli_env)
+    rid = _proposed(cli_env)
+    _fake_terminal(monkeypatch, "yes")
+    assert main(["review", "rules", "set", rid, "adopted", "--decided-by", "Pat"]) == 2
+    assert review.load_rules(cli_env)[rid].status == "proposed"
+    _fake_terminal(monkeypatch, rid)
+    assert main(["review", "rules", "set", rid, "adopted", "--decided-by", "Pat"]) == 0
+    assert review.load_rules(cli_env)[rid].status == "adopted"
+
+
+def test_cli_review_run_requires_proposed_by(cli_env: Path, capsys):
+    saved = review.save_record(cli_env, review.validate_record(_record(), source="manual"))
+    with pytest.raises(SystemExit):
+        main(["review", "run", saved.record_id, "--root-cause", "thesis", "--lesson", "x",
+              "--applicable-when", "y", "--start", "2026-12-07"])
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"decision": "enter", "skip_reason": None, "outcome": {"status": "not_taken"}}, "contradicts"),
+        ({"decision": "pass", "outcome": {"status": "closed", "result_r": 2.0}}, "contradicts"),
+        ({"decision": "wait", "outcome": {"status": "open"}}, "contradicts"),
+        ({"decision": "enter", "skip_reason": None, "outcome": {"status": "open", "result_r": 1.0}}, "closed"),
+        ({"decision": "enter", "skip_reason": None, "outcome": {"status": "closed", "result_r": float("nan")}},
+         "finite"),
+    ],
+)
+def test_decision_and_outcome_must_agree(change: dict, message: str):
+    with pytest.raises(review.ReviewError, match=message):
+        review.validate_record(_record(**change), source="manual")
+
+
+def test_summary_refuses_a_reversed_window(state: Path):
+    with pytest.raises(review.ReviewError, match="after"):
+        review.summarize(state, start="2026-12-31", end="2026-12-01")
+
+
+def test_template_from_ticket_does_not_guess_evidence_time_or_keep_the_path():
+    ticket = Path(__file__).parents[2] / "tests" / "fixtures" / "trade_tickets" / "approved.yaml"
+    draft = review.template_from_ticket(ticket)
+    assert draft["evidence_as_of"] is None
+    assert draft["source_ref"] == "approved.yaml"
+
+
+@pytest.mark.parametrize(("status", "decision", "evaluability"),
+                         [("REJECTED", "pass", None), ("EXPIRED", "wait", "expired")])
+def test_template_from_rejected_and_expired_tickets(tmp_path: Path, status, decision, evaluability):
+    ticket = Path(__file__).parents[2] / "tests" / "fixtures" / "trade_tickets" / "approved.yaml"
+    data = yaml.safe_load(ticket.read_text())
+    data["status"] = status
+    data["approval"] = {"required": True, "approved": False, "reason": "risk too wide"}
+    path = tmp_path / "t.ticket.yaml"
+    path.write_text(yaml.safe_dump(data))
+    draft = review.template_from_ticket(path)
+    assert (draft["decision"], draft["evaluability"]) == (decision, evaluability)
+    assert draft["skip_reason"] == "risk too wide"
+
+
+def test_template_from_inconsistent_approved_ticket_is_refused():
+    ticket = Path(__file__).parents[2] / "tests" / "fixtures" / "trade_tickets" / "bad_approved_with_approved_false.yaml"
+    with pytest.raises(review.ReviewError, match="approval.approved"):
+        review.template_from_ticket(ticket)
+
+
+def test_cli_record_from_stdin(cli_env: Path, capsys, monkeypatch):
+    _fake_terminal(monkeypatch, (FIXTURES / "pass_record.yaml").read_text(), tty=False)
+    assert main(["review", "record", "--file", "-", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["record_id"].startswith("rec-")
+
+
+def test_unfilled_template_is_refused_with_a_clear_message(cli_env: Path, capsys, tmp_path: Path):
+    assert main(["review", "template"]) == 0
+    path = tmp_path / "blank.yaml"
+    path.write_text(capsys.readouterr().out)
+    assert main(["review", "record", "--file", str(path)]) == 2
+    assert "decision must be one of" in capsys.readouterr().err
+
+
+def test_cli_rules_set_handles_end_of_input(cli_env: Path, capsys, monkeypatch):
+    review.init_reviews(cli_env)
+    rid = _proposed(cli_env)
+    _fake_terminal(monkeypatch, rid)
+
+    def eof(*args):
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", eof)
+    assert main(["review", "rules", "set", rid, "trial", "--decided-by", "Pat"]) == 2
+    assert "no confirmation" in capsys.readouterr().err
+    assert review.load_rules(cli_env)[rid].status == "proposed"

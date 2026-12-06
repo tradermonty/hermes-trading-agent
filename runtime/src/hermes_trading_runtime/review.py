@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -52,7 +53,12 @@ RULE_TRANSITIONS = {
     "rejected": (),
 }
 # decided_by names that identify a model or an automated run, not a person.
-NON_HUMAN_DECIDERS = frozenset({"llm", "model", "assistant", "ai", "hermes", "auto", "automation", "cron", "bot"})
+NON_HUMAN_DECIDERS = frozenset({
+    "llm", "model", "assistant", "ai", "hermes", "auto", "automation", "cron", "bot", "agent", "system",
+    "claude", "gpt", "chatgpt", "gemini", "openai", "anthropic", "copilot", "codex",
+})
+# Also refused anywhere inside the name (e.g. "gpt5", "claude-opus").
+NON_HUMAN_SUBSTRINGS = ("claude", "gpt", "gemini", "openai", "anthropic", "llm", "hermes", "copilot")
 EXPERIMENT_DAYS = 14
 
 RECORD_FIELDS = (
@@ -207,13 +213,23 @@ def validate_record(data: Any, source: str | None = None) -> dict:
     if extra:
         raise ReviewError(f"outcome: unknown field(s): {', '.join(extra)}")
     result_r = outcome_in.get("result_r")
-    if result_r is not None and (isinstance(result_r, bool) or not isinstance(result_r, (int, float))):
-        raise ReviewError(f"outcome.result_r must be a number or null, got {result_r!r}")
+    if result_r is not None and (
+        isinstance(result_r, bool) or not isinstance(result_r, (int, float)) or not math.isfinite(result_r)
+    ):
+        raise ReviewError(f"outcome.result_r must be a finite number or null, got {result_r!r}")
     outcome = {
         "status": _choice(outcome_in.get("status", "unknown"), "outcome.status", OUTCOME_STATUSES),
         "result_r": float(result_r) if result_r is not None else None,
         "notes": _text(outcome_in.get("notes"), "outcome.notes", required=False),
     }
+    # The decision and the outcome have to describe the same trade.
+    if decision == "enter" and outcome["status"] == "not_taken":
+        raise ReviewError("outcome.status not_taken contradicts decision enter")
+    if decision != "enter" and outcome["status"] in ("open", "closed"):
+        raise ReviewError(f"outcome.status {outcome['status']} contradicts decision {decision}; "
+                          "a later entry is a new record")
+    if outcome["result_r"] is not None and outcome["status"] != "closed":
+        raise ReviewError("outcome.result_r is only for a closed trade")
 
     supersedes = data.get("supersedes")
     if supersedes is not None and (not isinstance(supersedes, str) or not _RECORD_ID.match(supersedes)):
@@ -251,8 +267,14 @@ def _records_dir(state_dir: Path) -> Path:
 
 def save_record(state_dir: Path, record: dict) -> SavedRecord:
     init_reviews(state_dir)
-    if record.get("supersedes") and not (_records_dir(state_dir) / f"{record['supersedes']}.json").is_file():
-        raise ReviewError(f"supersedes: no record {record['supersedes']} in {_records_dir(state_dir)}")
+    target = record.get("supersedes")
+    if target:
+        if not _record_path(state_dir, target).is_file():
+            raise ReviewError(f"supersedes: no record {target} in {_records_dir(state_dir)}")
+        load_record(state_dir, target)  # the record being corrected must itself be intact
+        by = _superseded_by(state_dir).get(target)
+        if by:
+            raise ReviewError(f"supersedes: {target} is already superseded by {by}; supersede {by} instead")
     record_id = _new_id("rec")
     body = {
         "schema_version": SCHEMA_VERSION,
@@ -280,7 +302,19 @@ def _read_record(path: Path) -> dict:
     if not isinstance(data, dict) or data.get("content_sha256") != _content_hash(data):
         raise ReviewError(f"{path}: content changed after it was recorded (content_sha256 mismatch); "
                           "save a correction as a new record with `supersedes` instead")
+    if data.get("record_id") != path.stem:
+        raise ReviewError(f"{path}: file name does not match record_id {data.get('record_id')!r} "
+                          "(copied or renamed record)")
     return data
+
+
+def _superseded_by(state_dir: Path) -> dict[str, str]:
+    """Map of superseded record id -> the record that supersedes it."""
+    out: dict[str, str] = {}
+    for record in _all_records(state_dir)[0]:
+        if record.get("supersedes"):
+            out.setdefault(record["supersedes"], record["record_id"])
+    return out
 
 
 def load_record(state_dir: Path, record_id: str) -> dict:
@@ -320,6 +354,9 @@ def template_from_ticket(path: Path) -> dict:
                           "review APPROVED, REJECTED or EXPIRED tickets")
     candidate = ticket["candidate"]
     approval = ticket.get("approval") if isinstance(ticket.get("approval"), dict) else {}
+    if status == "APPROVED" and approval.get("approved") is not True:
+        raise ReviewError(f"{path}: status APPROVED but approval.approved is not true; "
+                          "fix the ticket (schemas/trade-ticket.schema.json) first")
     decided = approval.get("decided_at") or ticket.get("created_at")
     decision_date = None
     if decided:
@@ -329,7 +366,8 @@ def template_from_ticket(path: Path) -> dict:
                 decision_date = when.astimezone(ZoneInfo(NEW_YORK)).date().isoformat()
         except ValueError:
             decision_date = None
-    draft = template(source_ref=str(path))
+    # Only the file name: a full path often holds a personal directory.
+    draft = template(source_ref=path.name)
     draft.update(
         source="ticket",
         ticker=candidate.get("ticker"),
@@ -338,7 +376,9 @@ def template_from_ticket(path: Path) -> dict:
         decision_date=decision_date,
         rationale=candidate.get("thesis"),
         skip_reason=approval.get("reason") if status != "APPROVED" else None,
-        evidence_as_of=str(ticket["created_at"]) if ticket.get("created_at") else None,
+        # The ticket's created_at is when it was written, not when its evidence
+        # was observed; leave the evidence time for the operator.
+        evidence_as_of=None,
         evaluability="expired" if status == "EXPIRED" else None,
     )
     return draft
@@ -397,28 +437,57 @@ def load_rules(state_dir: Path) -> dict[str, Rule]:
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
             continue
+        where = f"{path}:{number}"
         try:
             event = json.loads(line)
             kind = event["event"]
             rule_id = event["rule_id"]
         except (json.JSONDecodeError, KeyError, TypeError) as exc:
-            raise ReviewError(f"{path}:{number}: unreadable event") from exc
+            raise ReviewError(f"{where}: unreadable event") from exc
+        # Replay re-checks every event with the same rules as the writer, so
+        # a hand-edited log cannot introduce a state the CLI would refuse.
         if kind == "proposed":
-            rules[rule_id] = Rule(rule_id=rule_id, text=event["text"], proposed_by=event["proposed_by"],
+            if rule_id in rules:
+                raise ReviewError(f"{where}: rule {rule_id} proposed twice")
+            text = event.get("text")
+            if not isinstance(text, str) or not text.strip() or event.get("proposed_by") not in PROPOSERS:
+                raise ReviewError(f"{where}: proposed event needs text and proposed_by")
+            rules[rule_id] = Rule(rule_id=rule_id, text=text, proposed_by=event["proposed_by"],
                                   source_review=event.get("source_review"), history=[event])
         elif kind == "status" and rule_id in rules:
-            rules[rule_id].status = event["to"]
-            rules[rule_id].history.append(event)
+            rule = rules[rule_id]
+            target = event.get("to")
+            if target not in RULE_TRANSITIONS[rule.status] or event.get("from") != rule.status:
+                raise ReviewError(f"{where}: {rule_id} cannot move from {rule.status} to {target!r}")
+            if _non_human(event.get("decided_by")):
+                raise ReviewError(f"{where}: {rule_id} change has no human decided_by")
+            rule.status = target
+            rule.history.append(event)
         else:
-            raise ReviewError(f"{path}:{number}: event {kind!r} for unknown rule {rule_id}")
+            raise ReviewError(f"{where}: event {kind!r} for unknown rule {rule_id}")
     return rules
 
 
-def propose_rule(state_dir: Path, *, text: str, proposed_by: str, source_review: str | None) -> str:
+def _non_human(decided_by: Any) -> bool:
+    """True when *decided_by* is empty or names a model, agent or automation.
+
+    This is an attestation check, not authentication: anyone who can run the
+    command can type a person's name. The CLI adds an interactive
+    confirmation on a terminal for that reason.
+    """
+    if not isinstance(decided_by, str) or not decided_by.strip():
+        return True
+    tokens = set(re.split(r"[^a-z0-9]+", decided_by.strip().lower())) - {""}
+    lowered = decided_by.strip().lower()
+    return bool(tokens & NON_HUMAN_DECIDERS) or any(word in lowered for word in NON_HUMAN_SUBSTRINGS)
+
+
+def propose_rule(state_dir: Path, *, text: str, proposed_by: str, source_review: str | None,
+                 rule_id: str | None = None) -> str:
     """Register a rule candidate. A candidate always starts as ``proposed``."""
     text = _text(text, "rule text", required=True)
     _choice(proposed_by, "proposed_by", PROPOSERS)
-    rule_id = _new_id("rule")
+    rule_id = rule_id or _new_id("rule")
     _append_event(state_dir, {
         "event": "proposed",
         "rule_id": rule_id,
@@ -430,17 +499,9 @@ def propose_rule(state_dir: Path, *, text: str, proposed_by: str, source_review:
     return rule_id
 
 
-def set_rule_status(state_dir: Path, rule_id: str, status: str, *, decided_by: str, note: str | None) -> Rule:
-    """Record a human decision about a rule candidate.
-
-    ``decided_by`` must name a person. Model or automation names are
-    refused, so a model's proposal can never change a rule's state by itself.
-    ``adopted`` records the decision in Hermes only; activating the rule in
-    the CTS approved-rule ledger (`manage_approved_rules.py activate`) stays
-    a separate step.
-    """
-    who = (decided_by or "").strip()
-    if not who or who.lower() in NON_HUMAN_DECIDERS:
+def check_rule_transition(state_dir: Path, rule_id: str, status: str, *, decided_by: str) -> Rule:
+    """Validate a requested status change without writing anything."""
+    if _non_human(decided_by):
         raise ReviewError(f"decided_by must name the person who decided, got {decided_by!r}")
     _choice(status, "status", RULE_STATUSES)
     if not isinstance(rule_id, str) or not _RULE_ID.match(rule_id):
@@ -452,6 +513,20 @@ def set_rule_status(state_dir: Path, rule_id: str, status: str, *, decided_by: s
     if status not in RULE_TRANSITIONS[rule.status]:
         raise ReviewError(f"cannot move {rule_id} from {rule.status} to {status}; "
                           f"allowed: {', '.join(RULE_TRANSITIONS[rule.status]) or 'none (final)'}")
+    return rule
+
+
+def set_rule_status(state_dir: Path, rule_id: str, status: str, *, decided_by: str, note: str | None) -> Rule:
+    """Record a human decision about a rule candidate.
+
+    ``decided_by`` must name a person; model, agent and automation names are
+    refused. The name is attested, not authenticated: the CLI also requires
+    the rule id to be typed back on a terminal. ``adopted`` records the
+    decision in Hermes only; activating the rule in the CTS approved-rule
+    ledger (`manage_approved_rules.py activate`) stays a separate step.
+    """
+    rule = check_rule_transition(state_dir, rule_id, status, decided_by=decided_by)
+    who = decided_by.strip()
     event = {
         "event": "status",
         "rule_id": rule_id,
@@ -500,10 +575,14 @@ def run_review(
     lesson: str,
     applicable_when: str,
     start: str,
-    proposed_by: str = "human",
+    proposed_by: str,
 ) -> ReviewResult:
     record = load_record(state_dir, record_id)
     record_path = _record_path(state_dir, record_id)
+    by = _superseded_by(state_dir).get(record_id)
+    if by:
+        raise ReviewError(f"{record_id} is superseded by {by}; review the current record")
+    _choice(proposed_by, "proposed_by", PROPOSERS)
     _choice(root_cause, "root_cause", ROOT_CAUSES)
     lesson = _text(lesson, "lesson", required=True)
     applicable_when = _text(applicable_when, "applicable_when", required=True)
@@ -516,7 +595,7 @@ def run_review(
 
     review_id = _new_id("rev")
     rule_text = f"{hypothesis} (applies when: {applicable_when})"
-    rule_id = propose_rule(state_dir, text=rule_text, proposed_by=proposed_by, source_review=review_id)
+    rule_id = _new_id("rule")
 
     data = {
         "schema_version": SCHEMA_VERSION,
@@ -541,8 +620,9 @@ def run_review(
             "applicable_when": applicable_when,
             "window": {"start": first_day.isoformat(), "end": last_day.isoformat(), "timezone": NEW_YORK},
             "measure": ("Record each applicable occasion once (decision enter/wait/pass; followed, exception, "
-                        "not_applicable or unassessed). A rate needs the full window and at least 10 assessed "
-                        "occasions, as in CTS review_rule_experiment.py."),
+                        "not_applicable or unassessed). A rate needs the full window, at least 10 assessed "
+                        "applicable occasions and zero unassessed occasions, as in CTS "
+                        "review_rule_experiment.py."),
         },
         "rule_candidate": {"rule_id": rule_id, "status": "proposed", "proposed_by": proposed_by},
         "handoffs": _handoffs(),
@@ -555,8 +635,20 @@ def run_review(
     reviews_dir = state_dir / "reviews" / "reviews"
     path = reviews_dir / f"{review_id}.json"
     md_path = reviews_dir / f"{review_id}.md"
-    _write_new(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    _write_new(md_path, render_review_markdown(data))
+    # Write the review first and register the rule last, so a failure never
+    # leaves a rule candidate pointing at a review that does not exist.
+    written: list[Path] = []
+    try:
+        _write_new(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        written.append(path)
+        _write_new(md_path, render_review_markdown(data))
+        written.append(md_path)
+        propose_rule(state_dir, text=rule_text, proposed_by=proposed_by, source_review=review_id,
+                     rule_id=rule_id)
+    except BaseException:
+        for item in written:
+            item.unlink(missing_ok=True)
+        raise
     return ReviewResult(review_id=review_id, path=path, markdown_path=md_path, data=data)
 
 
@@ -630,6 +722,8 @@ def summarize(state_dir: Path, start: str | None = None, end: str | None = None)
     """
     first = _iso_date(start, "from") if start else None
     last = _iso_date(end, "to") if end else None
+    if first and last and first > last:
+        raise ReviewError(f"--from {first} is after --to {last}")
     records, invalid = _all_records(state_dir)
     superseded = sorted({r["supersedes"] for r in records if r.get("supersedes")})
     live = [r for r in records if r["record_id"] not in superseded]
@@ -671,7 +765,7 @@ def render_summary_text(summary: dict) -> str:
     w = summary["window"]
     lines = [
         "Review denominators (recomputed from saved records)",
-        f"Window: {w['from'] or 'start'} to {w['to'] or 'now'} by decision_date ({w['timezone']})",
+        f"Window: {w['from'] or 'start'} to {w['to'] or 'latest'} by decision_date ({w['timezone']})",
         f"Candidates {c['candidates']}: assessable {c['assessable']}, not assessable {c['not_assessable']}, "
         f"data issue {c['data_issue']}, expired {c['expired']}",
         f"Decisions: entered {c['entered']}, waited {c['waited']}, passed {c['passed']}; alerts {c['alerts']}",

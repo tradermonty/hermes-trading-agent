@@ -18,13 +18,15 @@ instruction: |
     for the timestamp if it is missing.
 
   Run portfolio-manager's `review_csv.py --input PATH --as-of TIMESTAMP
-  --output-dir reports/<new-run-name>`, adding `--input-format alpaca-json`
-  only for saved Alpaca data. Read the JSON and Markdown limitations before
+  --output-dir ~/trading-research/reports/<new-run-name>` (a new directory,
+  outside the profile and the claude-trading-skills checkout), adding
+  `--input-format alpaca-json` only for saved Alpaca data. Read the JSON and Markdown limitations before
   summarizing.
 
   Output:
-  1. Input identity, source timestamp, and single-account scope as the
-     operator stated them.
+  1. Input identity, source timestamp, prices and single-account scope as
+     the operator stated them; the operator confirms them, the script does
+     not.
   2. Gross holdings allocation and concentration observations.
   3. Limitations: gross holdings weights are not account exposure; cash,
      equity, leverage, performance and dividend health are not covered.
@@ -33,7 +35,12 @@ instruction: |
 
   Do not call broker tools, write trader-memory records, or bypass the
   reconciliation gate of the full weekly review. Keep the input file and
-  reports local.
+  reports local. Replay inputs bundled with claude-trading-skills are
+  fictional, not the operator's holdings.
+
+  This review covers existing holdings, not new candidates: where the
+  sections below ask for a thesis and invalidation per candidate, write
+  "no candidates in this review" instead of inventing one.
 
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)

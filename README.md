@@ -275,7 +275,7 @@ Recommended: leave `mcp.json` empty, add real servers with `hermes mcp add ...` 
 ├── mcp.json                   Safe empty MCP config
 ├── mcp.example.json           MCP server examples to adapt
 ├── .env.EXAMPLE               Required / optional keys and toggles
-├── skill-bundles/             Hermes bundle YAMLs (9 slash commands)
+├── skill-bundles/             Hermes bundle YAMLs (11 slash commands)
 ├── skills/                    Profile-local adapter/orchestrator skills
 ├── cron-setup/                Cron sync script and notes (Hermes owns `cron/` in a profile)
 ├── prompts/                   Self-contained prompts used by scheduled routines
