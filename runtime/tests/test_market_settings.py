@@ -320,6 +320,23 @@ def test_unparsable_profile_config_is_reported(env, tmp_path, profile_factory):
     assert "does not parse" in check.detail
 
 
+def test_unparsable_config_with_matching_env_does_not_claim_host_fallback(env, tmp_path, profile_factory):
+    root = _profile_with(tmp_path, profile_factory, "timezone: [broken\n")
+    (root / ".env").write_text("HERMES_TIMEZONE=America/Los_Angeles\n")
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert "does not parse" in check.detail
+    assert "(America/Los_Angeles) matches" in check.detail
+
+
+@pytest.mark.parametrize("text", ["", "# only a comment\n"])
+def test_empty_profile_config_is_not_an_error(env, tmp_path, profile_factory, text):
+    env["TZ"] = "America/Los_Angeles"
+    root = _profile_with(tmp_path, profile_factory, text)
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert check.status is Status.OK
+    assert "does not parse" not in check.detail
+
+
 @pytest.mark.parametrize(
     "text, value",
     [

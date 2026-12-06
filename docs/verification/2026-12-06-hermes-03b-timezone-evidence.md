@@ -75,7 +75,7 @@ total jobs: 4
 --- 6. HERMES_TIMEZONE in the profile .env vs the profile timezone (CLI process only; no gateway)
 rc=0
 WARNING: presets are written in schedule_timezone 'America/Los_Angeles', but
-         `cron create` / `cron edit` store the next run in 'Asia/Tokyo' (HERMES_TIMEZONE in the profile .env); the gateway recomputes it after the first fire.
+         `cron create` / `cron edit` store the next run in 'Asia/Tokyo' (HERMES_TIMEZONE in the profile .env); until the gateway recomputes it, a job may fire once at that time.
          Remove HERMES_TIMEZONE (profile .env, shell) or set it to America/Los_Angeles; run `<profile> config set timezone America/Los_Angeles`, then restart the gateway: Hermes reads its zone once per process. See docs/03-hermes-compatibility-notes.md.
 probe job created with profile .env HERMES_TIMEZONE=Asia/Tokyo, host TZ=America/Los_Angeles: next_run_at = 2026-12-07T06:00:00+09:00
 ```
@@ -84,4 +84,4 @@ Notes:
 
 - Step 1: jobs synced by HERMES-03a are `noop` under HERMES-03b (prompts, schedules and markers unchanged).
 - Step 3: `config set timezone` wrote the key; the rewritten `config.yaml` kept the other top-level keys and lost its comments (0 comment lines afterwards).
-- Step 6: in the CLI process (`cron create`), a `HERMES_TIMEZONE` in the profile `.env` wins over the profile `timezone` and the host: the job was stored at 06:00 `+09:00`. The gateway was not run; per `gateway/run.py` it copies the config `timezone` over `HERMES_TIMEZONE`, so it would recompute the next run in Los Angeles after the first fire. The script warns about the CLI side.
+- Step 6: in the CLI process (`cron create`), a `HERMES_TIMEZONE` in the profile `.env` wins over the profile `timezone` and the host: the job was stored at 06:00 `+09:00`. The gateway was not run; per `gateway/run.py` it copies the config `timezone` over `HERMES_TIMEZONE`, so the gateway would use Los Angeles; how it treats the next run stored in Tokyo was not observed. The script warns about the CLI side.

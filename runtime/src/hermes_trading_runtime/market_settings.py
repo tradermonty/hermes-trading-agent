@@ -274,12 +274,14 @@ def schedule_zone_check(root: Path, env: Mapping[str, str]) -> ScheduleZone:
     config_path = root / "config.yaml"
     if not config_path.is_file():
         return ScheduleZone(None, expected, None, f"no {config_path}; cannot tell which zone Hermes uses")
-    config = _read_yaml(config_path)
-    if config is None:
-        return ScheduleZone(
-            False, expected, None,
-            f"{config_path} does not parse, so Hermes falls back to the host zone; fix the file",
-        )
+    # Hermes reads an empty file as {} and ignores a file it cannot parse
+    # (HERMES_TIMEZONE still applies), so do the same and say so.
+    parse_note = ""
+    try:
+        loaded = yaml.safe_load(config_path.read_text())
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        loaded, parse_note = {}, f"{config_path} does not parse, so Hermes ignores its timezone; "
+    config = loaded if isinstance(loaded, Mapping) else {}
     raw = config.get("timezone")
     conf = raw if isinstance(raw, str) else None
     (gw, gw_src), (cli, cli_src) = hermes_zones(dotenv_value(root / ".env", HERMES_TIMEZONE_ENV), env.get(HERMES_TIMEZONE_ENV), conf)
@@ -300,8 +302,11 @@ def schedule_zone_check(root: Path, env: Mapping[str, str]) -> ScheduleZone:
         if "HERMES_TIMEZONE" in cli_src and cli_zone != expected:
             how = f"remove HERMES_TIMEZONE or set it to {expected}; " + fix
         return ScheduleZone(
-            False, expected, gw_zone, f"presets are written in {expected}, but " + "; ".join(problems) + f": {how}"
+            False, expected, gw_zone,
+            parse_note + f"presets are written in {expected}, but " + "; ".join(problems) + f": {how}",
         )
+    if parse_note:
+        return ScheduleZone(False, expected, gw_zone, parse_note + f"the zone in effect ({gw_zone}) matches the presets; fix the file")
     return ScheduleZone(
         True, expected, gw_zone,
         f"{gw_src} {gw_zone} matches the presets; a gateway started before the last change keeps its old zone until restarted",

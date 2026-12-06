@@ -245,7 +245,8 @@ def check_scheduler_timezone(expected_zone: str, profile_dir: Path | None) -> No
     if cli_zone != expected_zone:
         lines.append(
             f"`cron create` / `cron edit` store the next run in '{cli_zone or 'unknown host zone'}' "
-            f"({cli_src if cli else 'host zone: ' + cli_src}); the gateway recomputes it after the first fire."
+            f"({cli_src if cli else 'host zone: ' + cli_src}); until the gateway recomputes it, "
+            "a job may fire once at that time."
         )
     if not lines:
         return
@@ -267,7 +268,7 @@ def check_host_timezone(expected_zone: str, config_path: Path | None = None, why
     """
     pin = (
         f"Pin it with `<profile> config set timezone {expected_zone}`"
-        + (f" ({config_path} has no top-level timezone)" if config_path else "")
+        + (f" ({config_path} has no top-level timezone)" if config_path and not why else "")
         + f", {RESTART_NOTE}"
     )
     if _zoneinfo_or_none(expected_zone) is None:

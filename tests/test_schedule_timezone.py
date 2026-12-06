@@ -178,3 +178,8 @@ def test_profile_env_is_read_like_python_dotenv(tmp_path, dotenv):
 def test_warnings_tell_to_restart_the_gateway(tmp_path):
     result = _dry(tmp_path, {"TZ": "Asia/Tokyo"}, profile_tz=None)
     assert "restart the gateway" in result.stderr
+
+
+def test_bogus_profile_zone_is_not_described_as_missing(tmp_path):
+    result = _dry(tmp_path, {"TZ": "Asia/Tokyo"}, profile_tz="Mars/Base")
+    assert "has no top-level timezone" not in result.stderr
