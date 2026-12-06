@@ -1,6 +1,13 @@
 # Hermes Trading Research Assistant config draft.
 # Verify exact supported keys against the installed Hermes version before release.
 
+# Zone Hermes evaluates cron expressions in (Hermes v0.17.0: HERMES_TIMEZONE,
+# else this key, else the host zone). Must equal schedule_timezone in
+# data/schedule-presets.yaml. `profile update` keeps an existing config.yaml,
+# so installed profiles add it with `<profile> config set timezone
+# America/Los_Angeles` (HERMES-03b).
+timezone: America/Los_Angeles
+
 skills:
   # External-linked mode. The user should set this in .env or shell:
   # CLAUDE_TRADING_SKILLS_REPO=/absolute/path/to/claude-trading-skills
@@ -31,6 +38,8 @@ cron:
   script_timeout_seconds: 300
 
 trading_research:
+  # Report label only (display zone); see display_timezone in
+  # data/schedule-presets.yaml. Never changes when a job fires.
   timezone: America/Los_Angeles
   default_delivery: ${HERMES_CRON_DELIVER}
   report_dir: ${HERMES_TRADING_REPORT_DIR}

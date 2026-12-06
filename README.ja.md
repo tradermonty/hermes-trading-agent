@@ -10,7 +10,7 @@ Hermes Agent上で動作する、米国株個人投資家向けのリサーチ�
 
 - Hermes alias: `trading-research-assistant`
 - 動作確認済み Hermes バージョン: **v0.14.0** (2026.5.16)。cron の同期 (`cron-setup/`) は **v0.17.0** で確認済みで、それ以外の版では明示の指定がない限り書き込みません
-- デフォルトスケジュール timezone: `America/Los_Angeles` ([タイムゾーンの扱い](#タイムゾーンの扱い重要) 参照)
+- デフォルトのスケジュールと表示の timezone: `America/Los_Angeles`。市場の取引日は `America/New_York` で判定 ([タイムゾーンの扱い](#タイムゾーンの扱い重要) 参照)
 
 ---
 
@@ -156,9 +156,9 @@ bash cron-setup/create_cron_jobs.sh
 trading-research-assistant cron list --all
 ```
 
-`data/schedule-presets.yaml` が4つの cron job の **単一の source of truth** です (version + schedule + name + skills + prompt file + 期待 timezone)。シェルスクリプトは `cron-setup/create_cron_jobs.py` の thin wrapper です。YAML と登録済みの job を読み、必要な `cron create` / `cron edit` だけを発行します (HERMES-03a の差分同期)。何度実行しても job は増えず、利用者自身の job には触れず、一時停止の状態と配送先も保ちます。旧版で登録した job は、`--adopt-legacy` を付けたときに、一意に特定できるものだけを引き継ぎます。詳細は `cron-setup/README.md` を参照してください。host の IANA timezone が preset と異なる場合は **stderr に WARNING** を出力します (IANA 名比較のため、UTC offset が一致しても `America/Phoenix` vs `America/Los_Angeles` のような mismatch は検出されます)。`--dry-run` を付けると、実行せずに計画と発行コマンドを表示します。
+`data/schedule-presets.yaml` が4つの cron job の **単一の source of truth** です (version + schedule + name + skills + prompt file + 市場 session の種類、スケジュール用と表示用の timezone)。シェルスクリプトは `cron-setup/create_cron_jobs.py` の thin wrapper です。YAML と登録済みの job を読み、必要な `cron create` / `cron edit` だけを発行します (HERMES-03a の差分同期)。何度実行しても job は増えず、利用者自身の job には触れず、一時停止の状態と配送先も保ちます。旧版で登録した job は、`--adopt-legacy` を付けたときに、一意に特定できるものだけを引き継ぎます。詳細は `cron-setup/README.md` を参照してください。Hermes が cron を解釈する timezone（`HERMES_TIMEZONE`、profile の `timezone`、host の順）が `schedule_timezone` と異なる場合は **stderr に WARNING** を出力します (IANA 名比較のため、UTC offset が一致しても `America/Phoenix` vs `America/Los_Angeles` のような mismatch は検出されます)。`--dry-run` を付けると、実行せずに計画と発行コマンドを表示します。
 
-スケジュール対象 prompt には `{{TIMEZONE}}` テンプレートが含まれていて、cron-create 時に runtime が展開します。優先度は **`HERMES_TRADING_TIMEZONE` shell env → profile `.env` → preset YAML timezone → リテラル `America/Los_Angeles`**。これはラベル専用の override であり、cron 発火時刻は動きません。完全な priority stack は `cron-setup/README.md` を参照。
+スケジュール対象 prompt には `{{TIMEZONE}}` テンプレートが含まれていて、cron-create 時に runtime が展開します。優先度は **`HERMES_TRADING_TIMEZONE` shell env → profile `.env` → preset YAML の `display_timezone` → リテラル `America/Los_Angeles`**。これはラベル専用の override であり、cron 発火時刻は動きません。完全な priority stack は `cron-setup/README.md` を参照。
 
 cron ジョブは `active` として登録されますが、**Hermes gateway が起動していないと自動発火しません**。`cron list` で4ジョブ確認後にどちらかを選択:
 
@@ -185,13 +185,13 @@ ls ~/.hermes/profiles/trading-research-assistant/cron/output/<pre_market_job_id>
 
 ### タイムゾーンの扱い (重要)
 
-Hermes v0.14.0 の `cron create` には **`--tz` フラグが存在しません**。cron expression は **実行ホストのローカル timezone** で解釈されます。`HERMES_TRADING_TIMEZONE` 環境変数はレポート本文用のラベルで、cron の発火時刻には影響しません。
+HERMES-03b から、3つの時刻帯を分けて扱います。
 
-デフォルトスケジュール (PT 想定) を意図通り発火させるには:
-- ホスト OS の timezone を `America/Los_Angeles` に揃える、または
-- `data/schedule-presets.yaml` の cron expression をホスト timezone に再計算する (runtime が直接読み込むため、スクリプトの編集は不要)
+- **スケジュール**: `data/schedule-presets.yaml` の cron expression は `schedule_timezone`（`America/Los_Angeles`）で書いています。Hermes v0.17.0 には job ごとの `--tz` フラグがなく、`HERMES_TIMEZONE`、profile の `config.yaml` のトップレベル `timezone`、ホスト OS の local timezone の順で解釈します。この profile は `timezone: America/Los_Angeles` を同梱しているので、どのホストでもロサンゼルス時刻で発火します。この変更より前に導入した profile は、更新しても既存の `config.yaml` が残ります。一度だけ `trading-research-assistant config set timezone America/Los_Angeles` を実行してください。
+- **表示**: レポートのラベルは `display_timezone`（既定は `America/Los_Angeles`）です。`HERMES_TRADING_TIMEZONE` はラベルだけを変え、cron の発火時刻には影響しません。
+- **市場**: 取引日、休場、半日取引は、市場カレンダーをもとに `America/New_York` で判定します（`hermes-trading market session`）。カレンダーが未設定なら degraded と表示し、平日の cron だけで市場が開いているとは扱いません。
 
-詳細は `cron-setup/README.md` と `docs/03-hermes-compatibility-notes.md`。
+Hermes が使う時刻帯が `schedule_timezone` と違うときは、`cron-setup/create_cron_jobs.sh` と `hermes-trading doctor --profile-root` が警告します。詳細は `cron-setup/README.md` と `docs/03-hermes-compatibility-notes.md`。
 
 ---
 

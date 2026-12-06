@@ -75,6 +75,7 @@ def _run_dry(env_overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env.pop("TZ", None)
     env.pop("HERMES_TRADING_TIMEZONE", None)
+    env.pop("HERMES_TIMEZONE", None)
     env.update(env_overrides)
     env.setdefault("HERMES_PROFILE_CMD", "true")
     return subprocess.run(

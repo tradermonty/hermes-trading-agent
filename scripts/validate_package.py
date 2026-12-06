@@ -102,8 +102,17 @@ def validate_json_files(root: Path) -> None:
 
 def validate_prompts_and_schedules(root: Path) -> None:
     schedules = load_yaml(root / "data" / "schedule-presets.yaml")
-    if not schedules.get("timezone"):
-        fail("schedule-presets.yaml is missing the top-level `timezone:` field")
+    for key in ("schedule_timezone", "display_timezone"):
+        if not schedules.get(key):
+            fail(f"schedule-presets.yaml is missing the top-level `{key}:` field")
+    if "timezone" in schedules:
+        fail("schedule-presets.yaml: `timezone` was split into `schedule_timezone` and `display_timezone`")
+    config = load_yaml(root / "config.yaml")
+    if config.get("timezone") != schedules.get("schedule_timezone"):
+        fail(
+            "config.yaml top-level `timezone` must equal schedule_timezone in "
+            "data/schedule-presets.yaml (Hermes evaluates cron expressions in it)"
+        )
     for slug, preset in (schedules.get("presets") or {}).items():
         prompt_file = root / preset.get("prompt_file", "")
         if not prompt_file.exists():

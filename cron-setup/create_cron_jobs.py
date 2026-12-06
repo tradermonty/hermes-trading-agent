@@ -34,18 +34,22 @@ Diff sync, not create-every-time:
 
 Operator-facing behaviour:
 
-- Warns (stderr) when the host's IANA timezone differs from the preset
-  timezone, since Hermes v0.14.0 has no per-job `--tz` flag and the cron
-  expression fires in the host OS local timezone. The warning is
+- Two zones from data/schedule-presets.yaml, kept apart (HERMES-03b):
+  `schedule_timezone` is the zone the cron expressions are written in;
+  `display_timezone` is the default report label.
+- Warns (stderr) when the zone Hermes will evaluate the cron expressions in
+  differs from `schedule_timezone`. Hermes v0.17.0 has no per-job `--tz`
+  flag; it uses `HERMES_TIMEZONE`, else the top-level `timezone` of the
+  profile config.yaml, else the host OS local timezone. The warning is
   non-interactive — the script continues regardless. See
   docs/03-hermes-compatibility-notes.md.
 - `HERMES_TRADING_TIMEZONE` is intentionally NOT consulted for the
-  scheduler comparison above (per the project docs it is a report-body
-  label only and has no effect on the scheduler). It IS consulted for
-  expanding `{{TIMEZONE}}` in prompt bodies — see
-  `_resolve_report_timezone()`. Override priority for the report label:
-  shell env > `<repo-root>/.env` > `data/schedule-presets.yaml:timezone`
-  > literal `America/Los_Angeles`.
+  scheduler comparison above (it is a report-body label only and has no
+  effect on the scheduler). It IS consulted for expanding `{{TIMEZONE}}`
+  in prompt bodies — see `_resolve_report_timezone()`. Override priority
+  for the report label: shell env > `<repo-root>/.env` >
+  `data/schedule-presets.yaml:display_timezone` > literal
+  `America/Los_Angeles`.
 - `--dry-run` prints the plan and the Hermes CLI invocations and changes
   nothing. `--no-create` only updates existing jobs. `--only <preset>`
   limits the sync.
@@ -162,15 +166,74 @@ def _resolve_host_zone() -> str | None:
     return None
 
 
-def check_host_timezone(expected_zone: str) -> None:
-    """Emit a stderr WARNING when host IANA zone differs from `expected_zone`.
+def _profile_config_timezone(profile_dir: Path | None) -> tuple[str | None, Path | None]:
+    """Top-level `timezone` of the profile config.yaml, if any."""
+    if profile_dir is None:
+        return None, None
+    path = profile_dir / "config.yaml"
+    if not path.is_file():
+        return None, None
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return None, path
+    value = data.get("timezone") if isinstance(data, dict) else None
+    return (value.strip() or None) if isinstance(value, str) else None, path
 
-    Does not raise or exit — operator-visible feedback only.
+
+def check_scheduler_timezone(expected_zone: str, profile_dir: Path | None) -> None:
+    """Warn when Hermes will not evaluate the presets in `expected_zone`.
+
+    Hermes v0.17.0 resolves its scheduler zone as `HERMES_TIMEZONE`, then the
+    top-level `timezone` in the profile config.yaml, then the host zone
+    (verified 2026-12-06 in an isolated HERMES_HOME). Only when neither
+    setting is present does the host zone matter.
     """
     if _zoneinfo_or_none(expected_zone) is None:
         _emit_warning([
-            f"preset timezone '{expected_zone}' is not a recognised IANA zone.",
-            "Cron will still be created using the host's local time.",
+            f"preset schedule_timezone '{expected_zone}' is not a recognised IANA zone.",
+            f"See {COMPAT_DOC} for context.",
+        ])
+        return
+    env_zone = os.environ.get("HERMES_TIMEZONE", "").strip()
+    if env_zone:
+        if env_zone != expected_zone:
+            _emit_warning([
+                f"HERMES_TIMEZONE={env_zone} differs from the preset schedule_timezone "
+                f"'{expected_zone}'.",
+                "Hermes evaluates cron expressions in HERMES_TIMEZONE when it is set, "
+                "so the jobs would fire at other times.",
+                "Unset HERMES_TIMEZONE (here and where the gateway runs) or set it to "
+                f"{expected_zone}. See {COMPAT_DOC}.",
+            ])
+        return
+    profile_zone, config_path = _profile_config_timezone(profile_dir)
+    if profile_zone:
+        if profile_zone != expected_zone:
+            _emit_warning([
+                f"profile timezone '{profile_zone}' ({config_path}) differs from the preset "
+                f"schedule_timezone '{expected_zone}'.",
+                "Hermes evaluates cron expressions in the profile timezone, so the jobs "
+                "would fire at other times.",
+                f"Run `<profile> config set timezone {expected_zone}`. See {COMPAT_DOC}.",
+            ])
+        return
+    check_host_timezone(expected_zone, config_path)
+
+
+def check_host_timezone(expected_zone: str, config_path: Path | None = None) -> None:
+    """Emit a stderr WARNING when host IANA zone differs from `expected_zone`.
+
+    Used when neither HERMES_TIMEZONE nor a profile `timezone` is set, so
+    Hermes falls back to the host zone. Does not raise or exit.
+    """
+    pin = (
+        f"Pin it with `<profile> config set timezone {expected_zone}`"
+        + (f" ({config_path} has no top-level timezone)." if config_path else ".")
+    )
+    if _zoneinfo_or_none(expected_zone) is None:
+        _emit_warning([
+            f"preset schedule_timezone '{expected_zone}' is not a recognised IANA zone.",
             f"See {COMPAT_DOC} for context.",
         ])
         return
@@ -182,6 +245,7 @@ def check_host_timezone(expected_zone: str) -> None:
             f"Preset expects '{expected_zone}'; cron expressions will fire "
             "in whatever local time this host actually uses.",
             "Confirm the host TZ before relying on the schedule.",
+            pin,
             f"See {COMPAT_DOC} for context.",
         ])
         return
@@ -201,12 +265,11 @@ def check_host_timezone(expected_zone: str) -> None:
         else "different UTC offset"
     )
     _emit_warning([
-        f"host timezone '{host_zone}' differs from preset timezone "
+        f"host timezone '{host_zone}' differs from preset schedule_timezone "
         f"'{expected_zone}' ({offset_note}).",
-        "Hermes v0.14.0 has no per-job --tz flag; cron expressions fire "
-        "in the host local timezone.",
-        "Either set the host to the preset timezone, or rewrite the cron "
-        "expressions in data/schedule-presets.yaml for your host.",
+        "No HERMES_TIMEZONE and no profile timezone, so Hermes fires cron "
+        "expressions in the host local timezone.",
+        pin,
         f"See {COMPAT_DOC} for context.",
     ])
 
@@ -257,7 +320,7 @@ def _resolve_report_timezone(
     2. `<repo-root>/.env` HERMES_TRADING_TIMEZONE (non-empty).
        `env_path` is threaded for unit tests; default is module-level
        `ENV_FILE`.
-    3. `preset_timezone` from data/schedule-presets.yaml.
+    3. `preset_timezone`: `display_timezone` from data/schedule-presets.yaml.
     4. Literal fallback `America/Los_Angeles` with a one-shot WARNING.
 
     This routine is INTENTIONALLY separate from `check_host_timezone()`:
@@ -305,16 +368,34 @@ class SyncError(Exception):
         self.code = code
 
 
-def load_presets(path: Path | None = None) -> tuple[str, dict[str, dict]]:
-    """Return (expected_timezone, ordered_presets_dict)."""
+@dataclass(frozen=True)
+class PresetZones:
+    schedule: str  # zone the cron expressions are written in
+    display: str  # default report label
+
+
+MARKET_SESSIONS = ("before_open", "after_close", "none")
+
+
+def load_presets(path: Path | None = None) -> tuple[PresetZones, dict[str, dict]]:
+    """Return (zones, ordered_presets_dict)."""
     path = path or PRESET_FILE
     if not path.exists():
         raise SyncError(f"preset file missing: {path}", EXIT_CONFIG)
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    timezone = data.get("timezone")
     presets = data.get("presets") or {}
-    if not isinstance(timezone, str) or not timezone:
-        raise SyncError(f"top-level 'timezone' missing in {path}", EXIT_CONFIG)
+    if "timezone" in data:
+        raise SyncError(
+            f"{path}: top-level 'timezone' was split into 'schedule_timezone' (the zone the cron "
+            "expressions are written in) and 'display_timezone' (the report label) in HERMES-03b",
+            EXIT_CONFIG,
+        )
+    zones = {}
+    for key in ("schedule_timezone", "display_timezone"):
+        value = data.get(key)
+        if not isinstance(value, str) or not value:
+            raise SyncError(f"top-level '{key}' missing in {path}", EXIT_CONFIG)
+        zones[key] = value
     if not presets:
         raise SyncError(f"no presets defined in {path}", EXIT_CONFIG)
     for slug, preset in presets.items():
@@ -326,7 +407,11 @@ def load_presets(path: Path | None = None) -> tuple[str, dict[str, dict]]:
         version = preset["version"]
         if not isinstance(version, int) or isinstance(version, bool) or version < 1:
             raise SyncError(f"preset {slug}: version must be an integer >= 1", EXIT_CONFIG)
-    return timezone, presets
+        if preset.get("market_session", "none") not in MARKET_SESSIONS:
+            raise SyncError(
+                f"preset {slug}: market_session must be one of {', '.join(MARKET_SESSIONS)}", EXIT_CONFIG
+            )
+    return PresetZones(zones["schedule_timezone"], zones["display_timezone"]), presets
 
 
 def load_cts_revision(path: Path | None = None) -> str:
@@ -770,15 +855,14 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    expected_tz, presets = load_presets(args.presets)
+    zones, presets = load_presets(args.presets)
     all_presets = dict(presets)
     if args.only:
         unknown = sorted(set(args.only) - set(presets))
         if unknown:
             raise SyncError(f"unknown preset(s) for --only: {unknown}; known: {sorted(presets)}", EXIT_CONFIG)
         presets = {slug: p for slug, p in presets.items() if slug in args.only}
-    check_host_timezone(expected_tz)
-    report_timezone = _resolve_report_timezone(expected_tz)
+    report_timezone = _resolve_report_timezone(zones.display)
     cts_revision = load_cts_revision()
 
     profile_cmd = os.environ.get("HERMES_PROFILE_CMD", "trading-research-assistant")
@@ -796,6 +880,7 @@ def _run(args: argparse.Namespace) -> int:
 
     check_hermes_version(profile_cmd, args.dry_run, args.allow_unverified_hermes)
     profile_dir = jobs_file.parent.parent
+    check_scheduler_timezone(zones.schedule, profile_dir)
     if not args.dry_run and (jobs_file.name != "jobs.json" or jobs_file.parent.name != "cron"):
         raise SyncError(f"--jobs-file must be <profile>/cron/jobs.json for an apply run, got {jobs_file}", EXIT_STATE)
     if not args.dry_run and not profile_dir.is_dir():

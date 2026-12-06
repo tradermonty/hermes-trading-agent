@@ -1,0 +1,213 @@
+"""Time and market calendar settings, doctor checks and the CLI (HERMES-03b)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+from hermes_trading_runtime import cli
+from hermes_trading_runtime.broker_config import CONFIG_ENV
+from hermes_trading_runtime.doctor import Status, run_doctor
+from hermes_trading_runtime.market_settings import (
+    DEFAULT_DISPLAY_TIMEZONE,
+    MARKET_TIMEZONE,
+    MarketConfigError,
+    build_calendar_provider,
+    load_market_settings,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "us_equity_calendar_2026.yaml"
+BROKER = {"provider": "alpaca", "environment": "paper", "access": "read"}
+
+
+def _config(env, tmp_path, **sections) -> Path:
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"broker": BROKER, **sections}))
+    env[CONFIG_ENV] = str(path)
+    return path
+
+
+def _by_name(report):
+    return {c.name: c for c in report.checks}
+
+
+# --- settings ---------------------------------------------------------------
+
+
+def test_defaults_without_a_file(env):
+    s = load_market_settings(env)
+    assert s.market_timezone == MARKET_TIMEZONE == "America/New_York"
+    assert s.display_timezone == DEFAULT_DISPLAY_TIMEZONE == "America/Los_Angeles"
+    assert s.calendar_provider == "none"
+    assert build_calendar_provider(s) == (None, "market calendar not configured (market.calendar.provider)")
+
+
+def test_display_timezone_is_independent_of_market(env, tmp_path):
+    _config(env, tmp_path, display={"timezone": "Asia/Tokyo"})
+    s = load_market_settings(env)
+    assert s.display_timezone == "Asia/Tokyo"
+    assert s.market_timezone == "America/New_York"
+
+
+@pytest.mark.parametrize(
+    "sections, message",
+    [
+        ({"market": {"timezone": "America/Chicago"}}, "America/New_York"),
+        ({"display": {"timezone": "Mars/Base"}}, "IANA"),
+        ({"display": {"timezone": "America/Los_Angeles", "format": "24h"}}, "unknown"),
+        ({"market": {"calendar": {"provider": "nyse-website"}}}, "provider"),
+        ({"market": {"calendar": {"provider": "fixture"}}}, "fixture"),
+        ({"market": {"calendar": "alpaca"}}, "mapping"),
+        ({"market": {"session_rules": "weekday"}}, "unknown"),
+    ],
+)
+def test_invalid_settings_are_errors(env, tmp_path, sections, message):
+    _config(env, tmp_path, **sections)
+    with pytest.raises(MarketConfigError, match=message):
+        load_market_settings(env)
+
+
+def test_fixture_provider_from_settings(env, tmp_path):
+    _config(env, tmp_path, market={"calendar": {"provider": "fixture", "fixture": str(FIXTURE)}})
+    provider, reason = build_calendar_provider(load_market_settings(env))
+    assert provider is not None and reason == ""
+    assert provider.name == "fixture:test-fixture:nyse-2026"
+
+
+def test_alpaca_calendar_is_not_available_before_the_adapter(env, tmp_path):
+    _config(env, tmp_path, market={"calendar": {"provider": "alpaca"}})
+    provider, reason = build_calendar_provider(load_market_settings(env))
+    assert provider is None
+    assert "HERMES-04a" in reason
+
+
+# --- doctor -----------------------------------------------------------------
+
+
+def test_doctor_reports_unconfigured_calendar_as_degraded(env):
+    checks = _by_name(run_doctor(env))
+    assert checks["market_calendar"].status is Status.NOT_CONFIGURED
+    assert "degraded" in checks["market_calendar"].detail
+    assert checks["time_zones"].status is Status.OK
+    assert "display America/Los_Angeles" in checks["time_zones"].detail
+    assert "market America/New_York" in checks["time_zones"].detail
+
+
+def test_doctor_marks_a_fixture_calendar_as_not_live(env, tmp_path):
+    _config(env, tmp_path, market={"calendar": {"provider": "fixture", "fixture": str(FIXTURE)}})
+    check = _by_name(run_doctor(env))["market_calendar"]
+    assert check.status is Status.WARN
+    assert "not a live calendar" in check.detail
+    assert "2026-01-01..2027-01-08" in check.detail
+
+
+def test_doctor_reports_a_broken_fixture_as_error(env, tmp_path):
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("source: x\n")
+    _config(env, tmp_path, market={"calendar": {"provider": "fixture", "fixture": str(bad)}})
+    report = run_doctor(env)
+    assert _by_name(report)["market_calendar"].status is Status.ERROR
+    assert report.exit_code == 1
+
+
+def test_doctor_reports_invalid_time_settings(env, tmp_path):
+    _config(env, tmp_path, market={"timezone": "Europe/London"})
+    checks = _by_name(run_doctor(env))
+    assert checks["time_zones"].status is Status.ERROR
+
+
+def _profile_with(tmp_path, profile_factory, config_text: str | None, schedule_tz: str = "America/Los_Angeles"):
+    root = profile_factory()
+    (root / "data" / "schedule-presets.yaml").write_text(
+        yaml.safe_dump({"schedule_timezone": schedule_tz, "display_timezone": "America/Los_Angeles", "presets": {}})
+    )
+    if config_text is not None:
+        (root / "config.yaml").write_text(config_text)
+    return root
+
+
+def test_doctor_schedule_zone_matches_profile(env, tmp_path, profile_factory):
+    root = _profile_with(tmp_path, profile_factory, "timezone: America/Los_Angeles\n")
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert check.status is Status.OK
+
+
+def test_doctor_warns_when_profile_does_not_pin_the_scheduler_zone(env, tmp_path, profile_factory):
+    root = _profile_with(tmp_path, profile_factory, "skills: {}\n")
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert check.status is Status.WARN
+    assert "host" in check.detail
+    assert "config set timezone America/Los_Angeles" in check.detail
+
+
+def test_doctor_warns_on_a_different_scheduler_zone(env, tmp_path, profile_factory):
+    root = _profile_with(tmp_path, profile_factory, "timezone: Asia/Tokyo\n")
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert check.status is Status.WARN
+    assert "Asia/Tokyo" in check.detail
+
+
+def test_doctor_hermes_timezone_env_overrides_profile(env, tmp_path, profile_factory):
+    root = _profile_with(tmp_path, profile_factory, "timezone: America/Los_Angeles\n")
+    env["HERMES_TIMEZONE"] = "UTC"
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert check.status is Status.WARN
+    assert "HERMES_TIMEZONE" in check.detail
+
+
+def test_doctor_schedule_check_without_profile_root(env):
+    assert _by_name(run_doctor(env))["schedule_timezone"].status is Status.NOT_CONFIGURED
+
+
+# --- CLI --------------------------------------------------------------------
+
+
+def test_cli_session_without_calendar_is_degraded(env, monkeypatch, capsys):
+    monkeypatch.setattr("os.environ", env)
+    code = cli.main(["market", "session", "--at", "2026-03-09T06:00:00-08:00", "--target", "before-open", "--json"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert out["session"]["status"] == "degraded"
+    assert out["target"]["status"] == "degraded"
+    assert out["display_timezone"] == "America/Los_Angeles"
+
+
+def test_cli_session_with_fixture(env, tmp_path, monkeypatch, capsys):
+    _config(env, tmp_path, market={"calendar": {"provider": "fixture", "fixture": str(FIXTURE)}})
+    monkeypatch.setattr("os.environ", env)
+    code = cli.main(["market", "session", "--at", "2026-11-26T06:00:00-08:00", "--target", "before-open", "--json"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert out["session"]["phase"] == "closed_day"
+    assert out["target"]["processing_session"] == "2026-11-27"
+    assert out["target"]["posture_basis"] == "2026-11-25"
+    assert out["at_display"].startswith("2026-11-26T06:00:00-08:00")
+
+
+def test_cli_text_output_shows_display_zone(env, tmp_path, monkeypatch, capsys):
+    _config(
+        env,
+        tmp_path,
+        market={"calendar": {"provider": "fixture", "fixture": str(FIXTURE)}},
+        display={"timezone": "Asia/Tokyo"},
+    )
+    monkeypatch.setattr("os.environ", env)
+    assert cli.main(["market", "session", "--at", "2026-11-27T13:15:00-08:00", "--target", "after-close"]) == 0
+    text = capsys.readouterr().out
+    assert "2026-11-28 06:15 JST" in text
+    assert "early close" in text
+
+
+def test_cli_refuses_a_time_without_offset(env, monkeypatch, capsys):
+    monkeypatch.setattr("os.environ", env)
+    assert cli.main(["market", "session", "--at", "2026-03-09T06:00:00"]) == 2
+    assert "offset" in capsys.readouterr().err
+
+
+def test_cli_reports_a_settings_error(env, tmp_path, monkeypatch, capsys):
+    _config(env, tmp_path, market={"timezone": "UTC"})
+    monkeypatch.setattr("os.environ", env)
+    assert cli.main(["market", "session"]) == 2
+    assert "America/New_York" in capsys.readouterr().err
