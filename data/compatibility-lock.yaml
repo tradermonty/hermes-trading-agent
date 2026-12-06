@@ -19,3 +19,14 @@ claude_trading_skills:
   repository: tradermonty/claude-trading-skills
   revision: 2c9bb61c85025dc02046e7c208605ab2264637df
   verified_at: "2026-12-06"
+
+# Runtime package shipped in runtime/ (HERMES-02a). Must match
+# runtime/pyproject.toml and hermes_trading_runtime.__version__
+# (tests/test_runtime_distribution.py). `hermes-trading doctor
+# --profile-root <profile>` compares the installed runtime with this
+# version, so a profile update without a runtime reinstall is reported.
+runtime:
+  package: hermes-trading-runtime
+  version: 0.1.0
+  requires_python: ">=3.11"
+  path: runtime

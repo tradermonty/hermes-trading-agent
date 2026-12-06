@@ -1,4 +1,4 @@
-.PHONY: validate validate-upstream check-upstream-lock validate-all test sync-external sync-external-write sync-external-write-force sync-vendor sync-vendor-write upstream-status
+.PHONY: validate validate-upstream check-upstream-lock validate-all test sync-external sync-external-write sync-external-write-force sync-vendor sync-vendor-write upstream-status runtime-test runtime-wheel-check
 
 PYTHON ?= python3
 SYNC_SCRIPT := scripts/sync_claude_trading_skills.py
@@ -26,6 +26,16 @@ validate-all: validate validate-upstream test
 
 test:
 	$(PYTHON) -m pytest -q
+
+# Runtime package (HERMES-02a). `make test` only collects tests/, so these
+# are separate. runtime-test needs `pip install ./runtime[dev]` (Python 3.11+).
+runtime-test:
+	cd runtime && $(PYTHON) -m pytest -q -ra --import-mode=importlib
+
+# Build the wheel from a distributed copy, install it into a temp venv and run
+# doctor + the synthetic example outside the checkout. Touches only a temp dir.
+runtime-wheel-check:
+	bash scripts/check_runtime_wheel.sh $(PYTHON)
 
 # Diagnostic dry-run. Safe by default — does not touch skill-bundles/*.yaml.
 sync-external:

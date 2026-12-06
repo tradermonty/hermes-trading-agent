@@ -19,6 +19,7 @@ terminal:
     - ALPACA_PAPER
     - HERMES_TRADING_REPORT_DIR
     - HERMES_TRADING_TIMEZONE
+    - HERMES_TRADING_STATE_DIR
 
 cron:
   # Cleaner Telegram/Slack output for routine reports.
