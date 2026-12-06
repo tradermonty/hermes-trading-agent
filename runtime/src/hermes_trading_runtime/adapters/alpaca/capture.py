@@ -17,13 +17,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from ... import __version__
@@ -69,6 +70,8 @@ class CaptureOptions:
     max_attempts: int = 4
 
     def __post_init__(self) -> None:
+        if self.orders_days < 1 or self.activities_days < 1:
+            raise ValueError("orders_days and activities_days must be at least 1")
         unknown = [op for op in self.operations if op not in OBSERVE_OPERATIONS or op == "account"]
         if unknown:
             raise ValueError(f"unknown operation(s): {', '.join(unknown)} (account is always read)")
@@ -120,9 +123,14 @@ def _write_replace(path: Path, payload: object) -> None:
 
 def _read_json(path: Path, default: object) -> object:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return default
+    except ValueError as exc:
+        raise ValueError(f"{path} is not valid JSON; fix or remove it ({exc.__class__.__name__})") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} is not a JSON object; fix or remove it")
+    return data
 
 
 def _op_record() -> dict:
@@ -147,6 +155,7 @@ class _Capture:
         self.dir.mkdir(mode=0o700)
         os.chmod(self.dir, 0o700)
         self.files: list[dict] = []
+        self.finished = False
         self.rows: dict[str, list] = {}
         self.manifest = {
             "schema_version": MANIFEST_SCHEMA_VERSION,
@@ -190,7 +199,10 @@ class _Capture:
     def finish(self, status: str) -> None:
         self.manifest["status"] = status
         self.manifest["finished_at"] = _iso(self.now())
-        _write_new(self.dir / "manifest.json", (json.dumps(self.manifest, indent=2, sort_keys=True) + "\n").encode())
+        # default=str: Decimal / unexpected values from a response never stop the manifest.
+        body = json.dumps(self.manifest, indent=2, sort_keys=True, default=str) + "\n"
+        _write_new(self.dir / "manifest.json", body.encode())
+        self.finished = True
 
 
 def _list_page(page: Page) -> list:
@@ -199,112 +211,146 @@ def _list_page(page: Page) -> list:
     return page.data
 
 
-def _paged(cap: _Capture, op: str, record: dict, fetch: Callable[[object], Page], next_key: Callable[[list], object],
-           page_size: int, identity: Callable[[dict], object]) -> list:
-    """Follow pages until a short page. Raises FetchError with rows kept in ``record``."""
+def _paged(cap: _Capture, label: str, record: dict, fetch: Callable[[object], Page],
+           next_key: Callable[[list], object], page_size: int, merged: dict) -> None:
+    """Follow pages until a short page, merging rows into *merged* by identity.
+
+    A row seen again (page overlap, or a second read of the same order)
+    replaces the earlier copy in place: the later response is the newer
+    state. Raises FetchError; rows read so far stay in *merged*.
+    """
     seen: set = set()
-    rows: list = []
     key = None
     for index in range(1, cap.options.max_pages + 1):
         page = fetch(key)
         record["attempts"] += page.attempts
-        cap.save(op, index, page)
-        record["pages"] = index
+        cap.save(label, index, page)
+        record["pages"] += 1
         record["first_observed_at"] = record["first_observed_at"] or _iso(page.received_at)
         record["last_observed_at"] = _iso(page.received_at)
         batch = _list_page(page)
-        new = [row for row in batch if identity(row) not in seen]
-        for row in new:
-            seen.add(identity(row))
-        rows.extend(new)
-        record["records"] = len(rows)
-        cap.rows[op] = rows
+        new = 0
+        for row in batch:
+            ident = _row_id(row)
+            if ident not in seen:
+                seen.add(ident)
+                new += 1
+            merged[ident] = row
+        record["records"] = len(merged)
         if len(batch) < page_size:
-            return rows
+            return
         if not new:
-            raise FetchError("pagination_stalled", f"page {index} of {op} returned no new records")
+            raise FetchError("pagination_stalled", f"page {index} of {label} returned no new records")
         key = next_key(batch)
-    raise FetchError("pagination_limit", f"stopped after {cap.options.max_pages} pages of {op}")
+    raise FetchError("pagination_limit", f"stopped after {cap.options.max_pages} pages of {label}")
 
 
 def _row_id(row: object) -> object:
-    return row.get("id") if isinstance(row, dict) else json.dumps(row, sort_keys=True, default=str)
+    if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]:
+        return row["id"]
+    # No id: identify the row by its full content, so different rows never collapse.
+    return "sha256:" + hashlib.sha256(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest()
+
+
+_TS = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$")
 
 
 def _parse_ts(value: object) -> datetime:
-    if not isinstance(value, str):
-        raise FetchError("invalid_response", "order without submitted_at; cannot page further")
-    text = value.replace("Z", "+00:00")
-    # Alpaca may send nanoseconds; fromisoformat takes at most microseconds.
-    if "." in text:
-        head, _, tail = text.partition(".")
-        digits = "".join(ch for ch in tail if ch.isdigit())
-        text = f"{head}.{digits[:6].ljust(6, '0')}{tail[len(digits):]}"
-    return datetime.fromisoformat(text)
+    """An Alpaca timestamp (fractions up to nanoseconds) as an aware datetime."""
+    match = _TS.match(value) if isinstance(value, str) else None
+    if match is None:
+        raise FetchError("invalid_response", f"order submitted_at {value!r} is not a timestamp; cannot page further")
+    head, fraction, zone = match.groups()
+    text = f"{head}.{(fraction or '')[:6].ljust(6, '0')}{'+00:00' if zone == 'Z' else zone}"
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        raise FetchError("invalid_response", f"order submitted_at {value!r} is not a valid time") from None
 
 
-def _run_operation(cap: _Capture, observer: AlpacaObserver, op: str, cursor: str | None) -> None:
+def _next_order_key(batch: list) -> datetime:
+    # Page on submitted_at from one microsecond before the last row, so
+    # orders sharing that timestamp are not skipped; the repeat is merged by id.
+    last = batch[-1] if isinstance(batch[-1], dict) else {}
+    return _parse_ts(last.get("submitted_at")) - timedelta(microseconds=1)
+
+
+def _single(cap: _Capture, op: str, record: dict, page: Page) -> None:
+    record["attempts"] += page.attempts
+    cap.save(op, 1, page)
+    record.update(pages=1, first_observed_at=_iso(page.received_at), last_observed_at=_iso(page.received_at))
+
+
+def _run_operation(cap: _Capture, observer: AlpacaObserver, op: str, cursor: dict) -> None:
     record = cap.manifest["operations"][op]
     opts = cap.options
     started = cap.started
     try:
         if op == "positions":
             page = observer.positions()
-            record["attempts"] += page.attempts
-            cap.save(op, 1, page)
-            rows = _list_page(page)
-            cap.rows[op] = rows
-            record.update(pages=1, records=len(rows), first_observed_at=_iso(page.received_at),
-                          last_observed_at=_iso(page.received_at))
+            _single(cap, op, record, page)
+            cap.rows[op] = _list_page(page)
+            record["records"] = len(cap.rows[op])
         elif op == "orders":
             after0 = started - timedelta(days=opts.orders_days)
-            record["params"] = {"status": "all", "direction": "asc", "nested": True,
-                                "after": _iso(after0), "limit": opts.orders_page_size}
-            # Page on submitted_at, starting one microsecond before the last
-            # row so orders sharing that timestamp are not skipped; the
-            # repeated row is dropped by id.
-            _paged(
-                cap, op, record,
-                lambda key: observer.orders(after=key or after0, limit=opts.orders_page_size),
-                lambda batch: _parse_ts(batch[-1].get("submitted_at") if isinstance(batch[-1], dict) else None)
-                - timedelta(microseconds=1),
-                opts.orders_page_size, _row_id,
-            )
+            record["params"] = {
+                "all": {"status": "all", "direction": "asc", "nested": True, "after": _iso(after0),
+                        "limit": opts.orders_page_size},
+                "open": {"status": "open", "direction": "asc", "nested": True, "after": None,
+                         "limit": opts.orders_page_size},
+            }
+            merged: dict = {}
+            cap.rows[op] = merged
+            # 1) every order submitted in the window, 2) every order still open,
+            #    however old (a GTC order from months ago is still live).
+            _paged(cap, "orders", record,
+                   lambda key: observer.orders(after=key or after0, limit=opts.orders_page_size),
+                   _next_order_key, opts.orders_page_size, merged)
+            _paged(cap, "orders-open", record,
+                   lambda key: observer.orders(after=key, limit=opts.orders_page_size, status="open"),
+                   _next_order_key, opts.orders_page_size, merged)
         elif op == "activities":
-            record["cursor_before"] = cursor
-            after = None if cursor else (started - timedelta(days=opts.activities_days)).date()
+            token = cursor.get("activities_page_token")
+            covered = cursor.get("covered_until")
+            record["cursor_before"] = token
+            if token:
+                after = None
+            elif covered:
+                # No activity id yet: continue from the last complete capture
+                # (one day of overlap; ids repeat across captures, not within one).
+                after = date.fromisoformat(covered[:10]) - timedelta(days=1)
+            else:
+                after = (started - timedelta(days=opts.activities_days)).date()
             record["params"] = {"direction": "asc", "page_size": opts.activities_page_size,
-                                "page_token": cursor, "after": after.isoformat() if after else None}
-            _paged(
-                cap, op, record,
-                lambda key: observer.activities(page_size=opts.activities_page_size, page_token=key or cursor,
-                                                after=None if (key or cursor) else after),
-                lambda batch: batch[-1].get("id") if isinstance(batch[-1], dict) else None,
-                opts.activities_page_size, _row_id,
-            )
+                                "page_token": token, "after": after.isoformat() if after else None}
+            merged = {}
+            cap.rows[op] = merged
+            _paged(cap, "activities", record,
+                   lambda key: observer.activities(page_size=opts.activities_page_size, page_token=key or token,
+                                                   after=None if (key or token) else after),
+                   lambda batch: batch[-1].get("id") if isinstance(batch[-1], dict) else None,
+                   opts.activities_page_size, merged)
         elif op == "calendar":
             today = started.astimezone(timezone.utc).date()
             start = today - timedelta(days=opts.calendar_days_back)
             end = today + timedelta(days=opts.calendar_days_ahead)
             record["params"] = {"start": start.isoformat(), "end": end.isoformat()}
             page = observer.calendar(start=start, end=end)
-            record["attempts"] += page.attempts
-            cap.save(op, 1, page)
-            rows = _list_page(page)
-            cap.rows[op] = rows
-            record.update(pages=1, records=len(rows), first_observed_at=_iso(page.received_at),
-                          last_observed_at=_iso(page.received_at))
+            _single(cap, op, record, page)
+            cap.rows[op] = _list_page(page)
+            record["records"] = len(cap.rows[op])
         elif op == "clock":
             page = observer.clock()
-            record["attempts"] += page.attempts
-            cap.save(op, 1, page)
+            _single(cap, op, record, page)
             if not isinstance(page.data, dict):
                 raise FetchError("invalid_response", "expected a JSON object from /v2/clock", status=page.status)
             cap.rows[op] = [page.data]
-            record.update(pages=1, records=1, first_observed_at=_iso(page.received_at),
-                          last_observed_at=_iso(page.received_at))
-    except FetchError as exc:
-        record["attempts"] += exc.attempts if exc.kind not in ("pagination_stalled", "pagination_limit") else 0
+            record["records"] = 1
+    except (FetchError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        if not isinstance(exc, FetchError):
+            exc = FetchError("invalid_response", f"{exc.__class__.__name__}: {str(exc)[:160]}")
+        if exc.kind not in ("pagination_stalled", "pagination_limit", "invalid_response"):
+            record["attempts"] += exc.attempts
         record["error"] = exc.to_dict()
         record["status"] = "partial" if record["pages"] else "failed"
         record["complete"] = False
@@ -313,9 +359,9 @@ def _run_operation(cap: _Capture, observer: AlpacaObserver, op: str, cursor: str
         return
     record.update(status="complete", complete=True, pagination_complete=True, empty=record["records"] == 0)
     if op == "activities":
-        rows = cap.rows.get(op) or []
+        rows = list(cap.rows[op].values())
         last = rows[-1].get("id") if rows and isinstance(rows[-1], dict) else None
-        record["cursor_after"] = last or cursor
+        record["cursor_after"] = last or record["cursor_before"]
 
 
 def _account_fields(page: Page) -> dict:
@@ -331,20 +377,34 @@ def _account_fields(page: Page) -> dict:
     }
 
 
+def _flatten_orders(rows: list) -> list[dict]:
+    """Orders and their nested legs (bracket / OCO children), depth first."""
+    out: list[dict] = []
+    stack = [r for r in reversed(rows) if isinstance(r, dict)]
+    while stack:
+        order = stack.pop()
+        out.append(order)
+        legs = order.get("legs")
+        if isinstance(legs, list):
+            stack.extend(leg for leg in reversed(legs) if isinstance(leg, dict))
+    return out
+
+
 def _summary(cap: _Capture) -> dict:
     summary: dict = {}
     if "positions" in cap.rows:
         summary["positions"] = len(cap.rows["positions"])
     if "orders" in cap.rows:
-        orders = [o for o in cap.rows["orders"] if isinstance(o, dict)]
+        orders = _flatten_orders(list(cap.rows["orders"].values()))
         summary["orders_by_status"] = dict(sorted(Counter(str(o.get("status")) for o in orders).items()))
         summary["unresolved_orders"] = [
-            {k: o.get(k) for k in ("id", "client_order_id", "symbol", "side", "qty", "filled_qty", "status", "submitted_at")}
+            {k: o.get(k) for k in ("id", "client_order_id", "symbol", "side", "qty", "filled_qty", "status",
+                                   "submitted_at", "order_class")}
             for o in orders
             if o.get("status") not in FINAL_ORDER_STATES
         ]
     if "activities" in cap.rows:
-        acts = [a for a in cap.rows["activities"] if isinstance(a, dict)]
+        acts = [a for a in cap.rows["activities"].values() if isinstance(a, dict)]
         summary["activities_by_type"] = dict(sorted(Counter(str(a.get("activity_type")) for a in acts).items()))
         summary["unclassified_activities"] = [
             {"id": a.get("id"), "activity_type": a.get("activity_type")}
@@ -400,6 +460,20 @@ def run_capture(
         return CaptureResult("not_configured", str(exc))
 
     cap = _Capture(settings, state_dir, now, options)
+    try:
+        return _capture(cap, observer, state_dir)
+    except Exception as exc:  # noqa: BLE001 - any failure still ends with a manifest
+        if cap.finished:
+            raise
+        cap.manifest["error"] = {"kind": "internal_error", "detail": f"{exc.__class__.__name__}: {str(exc)[:200]}"}
+        cap.manifest["complete"] = False
+        cap.finish("failed")
+        return CaptureResult("failed", f"capture stopped: {exc.__class__.__name__}; see the manifest",
+                             cap.dir, cap.manifest)
+
+
+def _capture(cap: _Capture, observer: AlpacaObserver, state_dir: Path) -> CaptureResult:
+    settings = cap.settings
     account = cap.manifest["account"]
     try:
         page = observer.account()
@@ -408,7 +482,8 @@ def run_capture(
     except FetchError as exc:
         account["error"] = exc.to_dict()
         cap.finish("failed")
-        return CaptureResult("failed", f"account read failed ({exc.kind})", cap.dir, cap.manifest)
+        return CaptureResult("failed", f"account read failed ({exc.kind}); nothing else was requested",
+                             cap.dir, cap.manifest)
 
     account_id = account["account_id"]
     account["binding"] = _bind(cap, state_dir, account_id)
@@ -421,8 +496,8 @@ def run_capture(
         )
 
     cpath = cursor_path(state_dir, settings, account_id)
-    cursor = (_read_json(cpath, {}) or {}).get("activities_page_token")
-    for op in options.operations:
+    cursor = _read_json(cpath, {}) or {}
+    for op in cap.options.operations:
         _run_operation(cap, observer, op, cursor)
 
     mismatch = False
@@ -442,18 +517,21 @@ def run_capture(
         status, detail = "account_mismatch", "the account changed during the capture; nothing here is attributable"
     elif all(o["complete"] for o in ops) and recheck_ok:
         status, detail = "complete", "every requested operation read all pages"
+    elif all(o["complete"] for o in ops):
+        status, detail = "partial", "every operation read fully, but the account re-read at the end failed; attribution is unconfirmed"
     elif any(o["pages"] for o in ops):
         status, detail = "partial", "some operations failed or stopped early; see the manifest"
     else:
-        status, detail = "failed", "no operation returned data"
+        status, detail = "failed", "the account was read, but no other operation returned data"
     cap.manifest["complete"] = status == "complete"
 
-    cursor_after = None
     acts = cap.manifest["operations"].get("activities")
-    if not mismatch and acts and acts["complete"] and acts.get("cursor_after"):
-        cursor_after = acts["cursor_after"]
-        _write_replace(cpath, {"activities_page_token": cursor_after, "capture_id": cap.capture_id,
-                               "updated_at": _iso(now())})
+    advance = not mismatch and recheck_ok and acts is not None and acts["complete"]
+    cursor_after = acts.get("cursor_after") if advance else None
+    # Manifest first, cursor second: a failure in between only means the next
+    # capture re-reads activities, never that it skips them.
     cap.finish(status)
+    if advance:
+        _write_replace(cpath, {"activities_page_token": cursor_after, "covered_until": cap.manifest["started_at"],
+                               "capture_id": cap.capture_id, "updated_at": _iso(cap.now())})
     return CaptureResult(status, detail, cap.dir, cap.manifest, cursor_after)
-

@@ -72,6 +72,16 @@ PYEOF
 "$VPY" -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["label"].startswith("SYNTHETIC"); print("example ok:", d["saved_to"])' "$WORK/example.json"
 say "doctor (no keys) and synthetic example passed outside the checkout"
 
+# The key-free wheel has no [alpaca] extra: the alpaca commands must say so
+# (exit 2) instead of crashing, and nothing is requested.
+set +e
+"$WORK/venv/bin/hermes-trading" alpaca capture > "$WORK/alpaca.out" 2>&1
+code=$?
+set -e
+[ "$code" -eq 2 ] || { cat "$WORK/alpaca.out"; fail "alpaca capture without the extra exited $code, expected 2"; }
+grep -q "\[alpaca\] extra" "$WORK/alpaca.out" || { cat "$WORK/alpaca.out"; fail "alpaca capture did not name the [alpaca] extra"; }
+say "alpaca capture without the extra: refused with exit 2"
+
 # 4. Upgrade / downgrade / uninstall: state and tickets survive byte-for-byte.
 #    A second wheel with a higher version is built from a copy of runtime/.
 #    This covers the pip side only; what `hermes profile update` does to the

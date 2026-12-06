@@ -140,6 +140,10 @@ class FakeAlpaca(BaseAdapter):
         if isinstance(result, tuple):
             status, body, *rest = result
             return _response(request, status, body, rest[0] if rest else None)
+        if parts.path == "/v2/orders" and query.get("status") == "open" and isinstance(result, list):
+            # Like Alpaca: status=open returns only orders that can still fill.
+            final = {"filled", "canceled", "expired", "rejected", "replaced"}
+            result = [o for o in result if not (isinstance(o, dict) and o.get("status") in final)]
         return _response(request, 200, result, None)
 
     def close(self) -> None:

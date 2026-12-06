@@ -33,6 +33,8 @@ ALLOWED_GET_PATHS = frozenset(
         "/v2/clock",
     }
 )
+# (connect, read) seconds for every request.
+DEFAULT_TIMEOUT = (10, 30)
 # Response headers kept with a capture (no auth material is ever in them).
 KEPT_HEADERS = ("Date", "X-Request-ID", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After")
 
@@ -119,6 +121,10 @@ class ReadOnlySession(requests.Session):
 
     def request(self, method, url, *args, **kwargs):  # noqa: ANN001 - requests signature
         check_request(method, url, self._host)
+        # The SDK passes no timeout; a stalled connection must end as a
+        # network error (and be retried), not hang a scheduled run.
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = DEFAULT_TIMEOUT
         return super().request(method, url, *args, **kwargs)
 
     def send(self, request, **kwargs):  # noqa: ANN001 - requests signature

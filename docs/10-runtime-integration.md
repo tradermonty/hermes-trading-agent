@@ -535,8 +535,8 @@ The public surface is a read allowlist, `OBSERVE_OPERATIONS`:
 |---|---|---|
 | `account` | `GET /v2/account` | single; read first and again last |
 | `positions` | `GET /v2/positions` | single |
-| `orders` | `GET /v2/orders?status=all&direction=asc&nested=true` | by `submitted_at`, from 1 µs before the last row, duplicates dropped by id; default window 30 days |
-| `activities` | `GET /v2/account/activities?direction=asc` | `page_token`; first capture from `after` (30 days), later captures from the saved cursor |
+| `orders` | `GET /v2/orders?status=all&direction=asc&nested=true` (submitted in the last 30 days), then `status=open` with no start date (every order that can still fill, however old) | by `submitted_at`, from 1 µs before the last row; a row read again replaces the earlier copy (the later response is newer). Bracket and OCO legs are counted too |
+| `activities` | `GET /v2/account/activities?direction=asc` | `page_token`; later captures continue from the saved cursor, or, when no activity has been seen yet, from one day before the last complete capture; the very first capture starts 30 days back |
 | `calendar` | `GET /v2/calendar` | single; 7 days back, 30 ahead |
 | `clock` | `GET /v2/clock` | single |
 
@@ -558,6 +558,7 @@ session or arbitrary HTTP. This is enforced twice:
   watchlist methods and raw `post` / `delete` / `patch` through the private
   SDK client and check that nothing reaches the transport.
 
+Every request gets a (10 s connect, 30 s read) timeout; the SDK sets none.
 The SDK's own 429 retry is switched off. Reads are retried here (429 with
 `Retry-After`, 500/502/503/504, connection errors; 4 attempts by default).
 401/403 and other 4xx are not retried. `broker.access` must be `read` and
@@ -603,13 +604,13 @@ between.
 |---|---|---|
 | `complete` | every requested operation read every page; the account read at the end is the same account | true |
 | `partial` | some operations succeeded, others failed or stopped part way (`error.kind`: `rate_limited`, `server_error`, `network`, `http_error`, `invalid_response`, `pagination_stalled`, `pagination_limit`) | false |
-| `failed` | the account could not be read (for example `auth_failed` on 401/403); nothing else was requested | false |
+| `failed` | the account could not be read (for example `auth_failed` on 401/403; nothing else is requested), no other operation returned data, or the capture stopped on an unexpected error (`error.kind: internal_error`, for example an unreadable `bindings.json`) | false |
 | `account_mismatch` | the alias is bound to another account, or the account changed during the capture; after a binding mismatch nothing else is requested | false |
-| `not_configured` | no credentials available to this process, or `alpaca-py` missing; nothing is requested and nothing is written | — |
+| `not_configured` | no credentials available to this process, or `alpaca-py` missing; nothing is requested and no capture is written (the CLI still creates the state layout) | — |
 
 An empty account is `complete` with `records: 0` and `empty: true`, never an
 error. An operation that stopped part way keeps the pages it read and is
-`partial`, never `complete`. Unknown activity types are kept in the raw file
+`partial`, never `complete`; so is a capture whose operations all finished but whose final account re-read failed. Unknown activity types are kept in the raw file
 and listed under `summary.unclassified_activities`. Orders placed elsewhere
 (the Alpaca web UI, another tool) and partial fills appear under
 `summary.unresolved_orders`; the adapter only reports them.
@@ -627,7 +628,15 @@ is `unaliased` and positions cannot be handed to CTS.
 
 The activities cursor is stored per provider, environment and account id,
 so switching accounts or Paper/Live never reuses it. It moves only after a
-`complete` activities read with no account mismatch.
+`complete` activities read, an unchanged account at the end, and after the
+manifest is written, so a failure can make the next capture re-read
+activities but never skip them. With the one-day overlap, an activity can
+appear in two captures; it never appears twice in one.
+
+Do not run two captures for the same state dir at the same time: bindings
+and cursors are not locked. If Alpaca rejects a saved cursor (activities
+read fails with `http_error` every time), delete that cursor file; the next
+capture starts from 30 days back.
 
 ### Positions through CTS
 

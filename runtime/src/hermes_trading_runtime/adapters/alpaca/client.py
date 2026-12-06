@@ -71,6 +71,8 @@ def load_credentials(path: Path) -> AlpacaCredentials:
         name, value = match.group(1), match.group(2)
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]
+        elif " #" in value or "\t#" in value:
+            value = re.split(r"\s#", value, maxsplit=1)[0].rstrip()  # unquoted inline comment
         if name in KEY_ID_NAMES + SECRET_NAMES and value:
             if name in values and values[name] != value:
                 raise CredentialsError(f"{path}: {name} is assigned twice with different values")
@@ -193,12 +195,13 @@ class AlpacaObserver:
     def positions(self) -> Page:
         return self._fetch(lambda: self._client.get_all_positions())
 
-    def orders(self, *, after: datetime, limit: int) -> Page:
+    def orders(self, *, after: datetime | None, limit: int, status: str = "all") -> Page:
         from alpaca.common.enums import Sort
         from alpaca.trading.enums import QueryOrderStatus
         from alpaca.trading.requests import GetOrdersRequest
 
-        request = GetOrdersRequest(status=QueryOrderStatus.ALL, limit=limit, direction=Sort.ASC, after=after, nested=True)
+        query_status = {"all": QueryOrderStatus.ALL, "open": QueryOrderStatus.OPEN}[status]
+        request = GetOrdersRequest(status=query_status, limit=limit, direction=Sort.ASC, after=after, nested=True)
         return self._fetch(lambda: self._client.get_orders(request))
 
     def activities(self, *, page_size: int, page_token: str | None = None, after: date | None = None) -> Page:

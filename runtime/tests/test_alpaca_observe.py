@@ -133,6 +133,8 @@ def test_multiple_pages_are_followed_and_deduplicated(state):
         def ts(text):
             return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
+        if query.get("status") == "open":
+            return []  # every row here is filled
         remaining = [r for r in rows if after is None or ts(r["submitted_at"]) > ts(after)]
         return remaining[: int(query["limit"])]
 
@@ -148,8 +150,9 @@ def test_multiple_pages_are_followed_and_deduplicated(state):
     assert result.status == "complete"
     ops = result.manifest["operations"]
     # Orders page on submitted_at starting 1 microsecond before the last row,
-    # so each full page repeats one row (dropped by id): 5 rows, size 2 -> 5 pages.
-    assert ops["orders"]["records"] == 5 and ops["orders"]["pages"] == 5
+    # so each full page repeats one row (merged by id): 5 rows, size 2 -> 5 pages,
+    # plus one page for the separate status=open read.
+    assert ops["orders"]["records"] == 5 and ops["orders"]["pages"] == 6
     ids = [o["id"] for o in json.loads((result.capture_dir / "orders-001.json").read_text())]
     assert ids == ["o0", "o1"]
     assert ops["activities"]["records"] == 5 and ops["activities"]["pages"] == 3
