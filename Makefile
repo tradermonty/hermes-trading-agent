@@ -1,4 +1,4 @@
-.PHONY: validate validate-upstream validate-all test sync-external sync-external-write sync-external-write-force sync-vendor sync-vendor-write upstream-status
+.PHONY: validate validate-upstream check-upstream-lock validate-all test sync-external sync-external-write sync-external-write-force sync-vendor sync-vendor-write upstream-status
 
 PYTHON ?= python3
 SYNC_SCRIPT := scripts/sync_claude_trading_skills.py
@@ -13,6 +13,13 @@ validate-upstream:
 	@test -n "$${CLAUDE_TRADING_SKILLS_REPO}" || \
 	  (echo "CLAUDE_TRADING_SKILLS_REPO is required for validate-upstream" >&2; exit 2)
 	$(PYTHON) $(UPSTREAM_VALIDATOR) --source "$${CLAUDE_TRADING_SKILLS_REPO}" --profile-root .
+
+# Is the upstream checkout at the revision pinned in data/compatibility-lock.yaml?
+# CI runs this before the release gate. Requires CLAUDE_TRADING_SKILLS_REPO.
+check-upstream-lock:
+	@test -n "$${CLAUDE_TRADING_SKILLS_REPO}" || \
+	  (echo "CLAUDE_TRADING_SKILLS_REPO is required for check-upstream-lock" >&2; exit 2)
+	$(PYTHON) scripts/check_compatibility_lock.py --source "$${CLAUDE_TRADING_SKILLS_REPO}"
 
 # Full release-gate: structural + upstream + tests. Requires CLAUDE_TRADING_SKILLS_REPO.
 validate-all: validate validate-upstream test

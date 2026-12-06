@@ -97,13 +97,17 @@ workflows:
     canonical_source: claude-trading-skills-workflow
     skills:
       - exposure-coach
+      - drawdown-circuit-breaker
       - vcp-screener
+      - stockbee-momentum-burst-screener
+      - stockbee-exhaustion-hammer-screener
       - canslim-screener
       - theme-detector
       - technical-analyst
       - position-sizer
       - breakout-trade-planner
       - trader-memory-core
+      - pre-trade-discipline-gate
     required_outputs:
       - risk_gate_status
       - candidate_table

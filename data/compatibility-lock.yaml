@@ -1,0 +1,21 @@
+# Tested upstream revisions (HERMES-01).
+#
+# The release CI job checks out claude-trading-skills at exactly this
+# revision and runs the upstream-gated tests against it. A separate,
+# non-blocking CI job runs the same checks against the latest upstream main
+# to show drift early.
+#
+# To move the pin (all in one PR):
+# 1. Point CLAUDE_TRADING_SKILLS_REPO at a clean checkout of the candidate
+#    revision and run `make validate-all` with HERMES_REQUIRE_UPSTREAM=1.
+#    Fix any drift in this repo.
+# 2. Update `revision` and `verified_at` below.
+# 3. Run `make check-upstream-lock` and the release tests again. The lock
+#    check compares the checkout HEAD with `revision`, so it fails until
+#    step 2 is done.
+# Do not move the pin backwards to dodge a known incompatibility.
+schema_version: 1
+claude_trading_skills:
+  repository: tradermonty/claude-trading-skills
+  revision: 2c9bb61c85025dc02046e7c208605ab2264637df
+  verified_at: "2026-12-06"

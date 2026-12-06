@@ -5,22 +5,32 @@ x-generated: false
 skills:
 - trading-research-orchestrator
 - exposure-coach
+- drawdown-circuit-breaker
 - vcp-screener
+- stockbee-momentum-burst-screener
+- stockbee-exhaustion-hammer-screener
 - canslim-screener
 - theme-detector
 - technical-analyst
 - position-sizer
 - breakout-trade-planner
 - trader-memory-core
+- pre-trade-discipline-gate
 instruction: |
   Search for disciplined swing-trading research candidates only if the risk gate allows new entries.
 
+  Risk gate order:
+  1. Check the account-level drawdown circuit breaker with drawdown-circuit-breaker before screening. If it blocks new risk, treat the risk gate as blocked. Report its `data_quality` with the result: `EMPTY_STATE` means there is no trade history to evaluate, so an allowed result is not a verified one. Any recommendation other than `TRADING_ALLOWED` blocks new risk. Show `PARTIAL` data-quality warnings as they are reported.
+  2. Check market exposure with exposure-coach.
+  3. Only then run the screeners. The Stockbee momentum burst and exhaustion hammer screeners are optional; skip them when data or the skill is unavailable and say so.
+  4. For a candidate the human wants to take further, run pre-trade-discipline-gate as the manual execution discipline check after position sizing and the trader-memory-core thesis entry exist. Read the `pre_trade_discipline_decision` it reports. Only `GO` passes; `NO_GO` or `REVIEW_REQUIRED` stops the candidate at research. A successful run of the script is not a `GO`.
+
   Required output:
-  - Risk gate status first.
-  - Candidate table with setup, thesis, invalidation, position-sizing assumptions, and chart-review requirements.
+  - Risk gate status first, naming the circuit-breaker result with its data_quality and the exposure result separately.
+  - Candidate table with setup, thesis, invalidation, position-sizing assumptions, chart-review requirements, and the discipline gate decision or `not run`.
   - If risk gate is blocked, provide only education/review tasks and do not generate new trade candidates.
 
-  Candidates ready for confirmation can be escalated to `/trade-ticket`. Include `source_bundle: swing-opportunity-daily` and a stable `source_candidate_ref` (e.g. `<TICKER>-<YYYY-MM-DD>-<setup>`) so the ticket can populate its provenance field.
+  Only candidates whose discipline gate decision is `GO` can be escalated to `/trade-ticket`; include that decision in the hand-off. Include `source_bundle: swing-opportunity-daily` and a stable `source_candidate_ref` (e.g. `<TICKER>-<YYYY-MM-DD>-<setup>`) so the ticket can populate its provenance field. A `GO` and a ticket are research states; the human still makes the entry decision.
 
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)
