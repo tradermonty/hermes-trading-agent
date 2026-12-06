@@ -338,6 +338,10 @@ class Store:
         return int(self.conn.execute("PRAGMA user_version").fetchone()[0])
 
     def _migrate(self) -> None:
+        # Only a store that needs a migration takes the write lock on open,
+        # so readers (trace, unassigned) do not queue behind an ingest.
+        if self.schema_version() == STORE_SCHEMA_VERSION:
+            return
         with self.tx() as db:
             current = int(db.execute("PRAGMA user_version").fetchone()[0])
             if current > STORE_SCHEMA_VERSION:
@@ -457,7 +461,9 @@ class Store:
                         "research_status": ticket["status"]}
             version = db.execute("SELECT COALESCE(MAX(version), 0) + 1 FROM tickets WHERE ticket_id = ?",
                                  (ticket_id,)).fetchone()[0]
-            name = f"v{version:03d}-{digest[:12]}.ticket"
+            # Named by the raw bytes: a copy left by a stop before COMMIT never
+            # blocks a later, differently formatted save of the same ticket.
+            name = f"v{version:03d}-{sha256_bytes(raw)[:12]}.ticket"
             path = self.keep_original("ticket", ticket_id, name, raw)
             self.record_original(db, "ticket", ticket_id, name, path, sha256_bytes(raw), len(raw))
             candidate = ticket["candidate"]
@@ -573,7 +579,7 @@ class Store:
     # -- reports ---------------------------------------------------------
 
     def fill_gaps(self, provider: str | None = None, environment: str | None = None,
-                  account_id: str | None = None) -> list[dict]:
+                  account_id: str | None = None, *, capture_id: str | None = None) -> list[dict]:
         """Orders whose reported filled_qty differs from the sum of fills the store has.
 
         A gap is reported, never filled in: the missing fills may predate the
@@ -584,6 +590,11 @@ class Store:
             if val is not None:
                 where.append(f"o.{col} = ?")
                 args.append(val)
+        if capture_id is not None:
+            # Only orders this capture observed.
+            where.append("EXISTS (SELECT 1 FROM order_observations w WHERE w.capture_id = ? AND w.provider = o.provider "
+                         "AND w.environment = o.environment AND w.account_id = o.account_id AND w.order_id = o.order_id)")
+            args.append(capture_id)
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         out = []
         for row in self.conn.execute(f"SELECT * FROM orders o {clause} ORDER BY submitted_at, order_id", args):  # noqa: S608

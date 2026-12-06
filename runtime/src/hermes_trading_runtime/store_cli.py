@@ -5,7 +5,7 @@ directory written by ``hermes-trading alpaca capture``; the user running it
 must be able to read that directory.
 
 Exit codes: 0 done, 1 done but worth a look (capture not complete or not
-attributable, fill gaps, conflicts, skipped rows), 2 refused (nothing written).
+attributable, fill gaps, conflicts, skipped rows), 2 refused or stopped (rerun it).
 """
 from __future__ import annotations
 

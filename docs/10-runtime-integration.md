@@ -715,8 +715,12 @@ of them belong together. It needs no keys and makes no broker request.
 `<state>` is `HERMES_TRADING_STATE_DIR` (outside the profile; the command
 refuses a state dir inside the profile or the Hermes home). SQLite was
 chosen as the single-host transactional store: every write is one
-transaction (`BEGIN IMMEDIATE`, `synchronous=FULL`), so two commands for the
-same state dir wait for each other instead of interleaving.
+transaction (`BEGIN IMMEDIATE`, `synchronous=FULL`). Two commands for the same
+state dir wait for each other per transaction (up to 10 seconds, then
+"database is locked"); an ingest stage only moves forward, so a second ingest
+of the same capture never repeats or undoes a committed stage. Opening the
+store takes the write lock only when a migration is needed, so `trace` and
+`unassigned` do not queue behind an ingest.
 
 ### Originals and processing state are separate
 
@@ -742,38 +746,63 @@ hermes-trading store event record --key <stable key> --kind <kind> [--run-id ID]
 
 `ingest-capture` exits 0 when the capture is complete and attributable with
 nothing to look at, 1 when it is partial, not attributable, or reports a
-fill gap, conflict or skipped row, and 2 when it refuses (nothing written).
+fill gap, conflict or skipped row, and 2 when it refuses or stops on an
+error. After exit 2 no store row of an unfinished stage is written; files
+already copied under `originals/` may remain, and the same command can be
+run again.
 
 ### Capture ingestion
 
-1. Every file the manifest lists is checked against its SHA-256; one
-   difference refuses the whole capture. The manifest's `capture_id` must
-   match the directory name.
+1. Every file the manifest lists (plain file names only) is checked against
+   its SHA-256; one difference refuses the whole capture. The manifest's
+   `capture_id` must match the directory name. A `--run-id` must name an
+   existing run before anything is copied.
 2. The files and the manifest are copied under `originals/` (write-once; an
    existing copy must be byte-identical) and the capture is registered.
 3. Orders (bracket legs keep their parent id) are recorded as observations
    of this capture; the latest known state of an order moves forward only
    when this capture saw it later than the store had, so ingesting an older
    capture never rolls an order back.
+   A bracket leg keeps the parent seen when it was nested, even if a later
+   read returns it at top level; a different parent is logged as a conflict.
+   Times are compared as instants, not as text.
 4. `FILL` activities become fills keyed by provider, environment, account id
-   and the activity id. A fill already known is not counted again. The same
-   id with different content keeps the first copy and logs a conflict.
-   Quantities and prices are exact decimal text.
+   and the activity id. A fill already known is not counted again. Identity
+   is `id`, `order_id`, `symbol`, `side`, `qty`, `price` and
+   `transaction_time`; fields describing the order at read time (such as
+   `order_status`) may differ between captures. The same id with a
+   different identity keeps the first copy and logs a conflict. Quantities
+   and prices are exact decimal text (JSON numbers are read as decimals, not
+   binary floats).
 
 Each of steps 2-4 is one transaction and moves `ingestions.stage`
 (`registered` → `orders` → `fills` → `done`). A stop between steps leaves
-the stage; running the same command again continues from it (`resumed`). A
-stop inside a step rolls that step back. Running it on a finished capture
-changes nothing (`already_ingested`). A manifest that changed since the
-first ingest is refused.
+the stage; running the same command again continues from it (`resumed`),
+working from the store's own copies (each re-checked against its recorded
+hash), so the source directory is no longer needed once the capture is
+registered. A stop inside a step rolls that step back. Running it on a
+finished capture changes nothing (`already_ingested`). A source manifest that
+differs from the one first ingested is refused. A `--run-id` given only
+after the first ingest is recorded as a `run`-`capture` link (the capture row
+does not change); a capture already tied to another run is refused.
 
 Fills are never derived from an order's cumulative `filled_qty`. When an
 order's `filled_qty` differs from the sum of the fills the store has (the
 missing fills may predate the activities window), the difference is
-reported as a fill gap and nothing is invented.
+reported as a fill gap and nothing is invented. The ingest report (and its
+exit code) lists gaps only for orders that capture observed; `store
+unassigned` lists them for every order.
 
-Captures with `status: account_mismatch` or no account id keep their
-originals and capture row, but no orders or fills are taken from them.
+Ingest every capture. The HERMES-04a activities cursor moves after each
+complete capture whether or not it is ingested, so the fills of a capture
+that is never ingested, or that the ingest refuses, are not read again by
+later captures; they show up only as a fill gap.
+
+A capture is attributable only when its account was read at the start,
+re-read at the end as the same account (`account.recheck.account_id`), and
+it is not an account mismatch. Other captures (including a `partial` one
+whose final re-read failed) keep their originals and capture row, but no
+orders or fills are taken from them.
 Orders and fills are scoped by provider, environment and account id: the
 same id in two accounts are two records, and a bare id that exists in more
 than one account must be written `provider/environment/account_id/id`.
@@ -785,7 +814,11 @@ the store keys on (`ticket_id` pattern, status, `approval.required`, approved
 exactly when `APPROVED`, required top-level blocks); a test keeps these equal
 to `schemas/trade-ticket.schema.json`. Full schema validation stays with the
 profile. The same content twice is one version; a status change is a new
-version and the old one is kept. Only the file name is stored, not the path.
+version and the old one is kept. Content is compared after loading, so
+re-saving the same ticket with other formatting is the same version; saving
+an earlier content again returns that earlier version and records nothing
+new (the latest version stays the one with the highest number). Only the
+file name is stored, not the path.
 
 The ticket schema is unchanged: run, capture, order and fill IDs live in the
 store, not in the ticket, so existing tickets need no migration. `APPROVED`
@@ -806,7 +839,10 @@ its fills count as linked when the parent order is), tickets with no broker
 link, and fill gaps. `store trace` shows, for one ID, its links (retracted
 ones included) and, for a capture, every copied original with a fresh hash
 check (`ok`, `modified`, `missing`), the orders it observed and the fills
-first seen in it, each with the original file it came from.
+first seen in it, each with the original file it came from; a ticket trace
+re-checks the ticket's originals the same way. Order, fill and run traces
+name the capture and original file without re-hashing it; trace that
+capture to check the file.
 
 ### Events
 

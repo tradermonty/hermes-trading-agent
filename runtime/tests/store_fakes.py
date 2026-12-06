@@ -33,7 +33,7 @@ DIVIDEND = {"id": "20261202000000000::d1", "activity_type": "DIV", "symbol": "FI
 def make_capture(root: Path, capture_id: str, *, orders: list | None = None, activities: list | None = None,
                  open_orders: list | None = None, account_id: str | None = ACCOUNT_ID, status: str = "complete",
                  environment: str = "paper", received_at: str = "2026-12-06T16:00:01Z",
-                 extra_files: dict[str, tuple[str, object]] | None = None) -> Path:
+                 extra_files: dict[str, tuple[str, object]] | None = None, recheck: object = "same") -> Path:
     """Write a capture directory (raw pages + manifest) like run_capture does."""
     folder = root / capture_id
     folder.mkdir(parents=True)
@@ -60,7 +60,8 @@ def make_capture(root: Path, capture_id: str, *, orders: list | None = None, act
         "endpoint": "https://paper-api.alpaca.markets", "access": "read",
         "started_at": received_at, "finished_at": received_at, "atomic_snapshot": False,
         "account": {"account_id": account_id, "account_number": "PA3TEST00001", "alias": "alpaca-paper-main",
-                    "binding": "verified" if status != "account_mismatch" else "mismatch"},
+                    "binding": "verified" if status != "account_mismatch" else "mismatch",
+                    "recheck": {"account_id": account_id} if recheck == "same" else recheck},
         "operations": {}, "files": files, "complete": status == "complete", "status": status, "summary": {},
     }
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

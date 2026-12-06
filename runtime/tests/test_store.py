@@ -40,6 +40,21 @@ def caps(tmp_path: Path) -> Path:
     return path
 
 
+VOLATILE = {"registered_at", "recorded_at", "updated_at", "created_at", "stored_path"}
+
+
+def contents(store: Store) -> dict:
+    """Every row of every table, without wall-clock columns, for comparing two stores."""
+    out = {}
+    for (table,) in store.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"):
+        rows = [
+            tuple(sorted((k, row[k]) for k in row.keys() if k not in VOLATILE))
+            for row in store.conn.execute(f"SELECT * FROM {table}")  # noqa: S608
+        ]
+        out[table] = sorted(rows)
+    return out
+
+
 def counts(store: Store) -> dict:
     tables = ("captures", "originals", "order_observations", "orders", "fills", "tickets", "links", "events", "conflicts")
     return {t: store.conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}  # noqa: S608
@@ -189,13 +204,16 @@ def test_fill_quantities_are_exact_decimal_text(state, caps):
 def test_malformed_fill_rows_are_skipped_and_reported(state, caps):
     bad = fill("f-bad")
     del bad["price"]
-    float_qty = fill("f-float")
-    float_qty["qty"] = 1.5
-    cap = make_capture(caps, "cap-1", activities=[bad, float_qty, fill("f-ok")])
+    text_qty = fill("f-text")
+    text_qty["qty"] = "abc"
+    number_qty = fill("f-number")
+    number_qty["qty"] = 0.1  # a JSON number is read exactly, not through a binary float
+    cap = make_capture(caps, "cap-1", activities=[bad, text_qty, number_qty, fill("f-ok")])
     with Store(state) as s:
         report = ingest_capture(s, cap)
-        assert [r["id"] for r in report.skipped_fill_rows] == ["f-bad", "f-float"]
-        assert counts(s)["fills"] == 1
+        assert [r["id"] for r in report.skipped_fill_rows] == ["f-bad", "f-text"]
+        assert counts(s)["fills"] == 2
+        assert s.conn.execute("SELECT qty FROM fills WHERE fill_id = 'f-number'").fetchone()[0] == "0.1"
 
 
 def test_bracket_legs_are_kept_with_their_parent(state, caps):
@@ -274,7 +292,7 @@ def test_stop_inside_a_stage_resumes_to_the_same_result(state, caps, tmp_path, m
     clean_state = tmp_path / "clean"
     with Store(clean_state) as s:
         ingest_capture(s, cap)
-        expected = counts(s)
+        expected = contents(s)
 
     real = getattr(ingest_mod, fail_in)
 
@@ -292,9 +310,9 @@ def test_stop_inside_a_stage_resumes_to_the_same_result(state, caps, tmp_path, m
         assert stage == ("registered" if fail_in == "_ingest_orders" else "orders")
         report = ingest_capture(s, cap)
         assert report.outcome == "resumed"
-        assert counts(s) == expected
+        assert contents(s) == expected
         assert ingest_capture(s, cap).outcome == "already_ingested"
-        assert counts(s) == expected
+        assert contents(s) == expected
 
 
 def test_stop_after_copying_originals_before_registering_resumes(state, caps, monkeypatch):
@@ -515,3 +533,161 @@ def test_same_event_twice_is_kept_once_and_a_changed_one_conflicts(state):
             s.record_event("delivery:run-evt:local", "delivery", {"target": "telegram"}, run_id=run_id)
         assert counts(s)["events"] == 1
         assert [e["event_key"] for e in s.trace("run", run_id)["events"]] == ["delivery:run-evt:local"]
+
+
+# -- review fixes ----------------------------------------------------------------
+
+
+def test_leg_seen_later_at_top_level_keeps_its_parent(state, caps):
+    child = order(ORDER_B, filled="0", status="held", client="leg")
+    a = make_capture(caps, "cap-1", orders=[order(legs=[child])], activities=[])
+    b = make_capture(caps, "cap-2", orders=[], open_orders=[dict(child, status="new")], activities=[],
+                     received_at="2026-12-06T17:00:00Z")
+    with Store(state) as s:
+        ingest_capture(s, a)
+        ingest_capture(s, b)
+        row = s.conn.execute("SELECT parent_order_id, status FROM orders WHERE order_id = ?", (ORDER_B,)).fetchone()
+        assert tuple(row) == (ORDER_A, "new")
+
+
+def test_resume_uses_the_stored_copies_when_the_source_is_gone(state, caps, monkeypatch):
+    import shutil
+
+    cap = first_capture(caps)
+    real = ingest_mod._ingest_orders
+
+    def boom(*args, **kwargs):
+        raise KeyboardInterrupt("simulated stop")
+
+    monkeypatch.setattr(ingest_mod, "_ingest_orders", boom)
+    with Store(state) as s, pytest.raises(KeyboardInterrupt):
+        ingest_capture(s, cap)
+    monkeypatch.setattr(ingest_mod, "_ingest_orders", real)
+    shutil.rmtree(cap)
+    with Store(state) as s:
+        report = ingest_capture(s, cap)
+        assert report.outcome == "resumed" and report.fills_new == 1
+
+
+def test_resume_refuses_a_modified_stored_copy(state, caps, monkeypatch):
+    cap = first_capture(caps)
+    monkeypatch.setattr(ingest_mod, "_ingest_orders", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with Store(state) as s, pytest.raises(KeyboardInterrupt):
+        ingest_capture(s, cap)
+    monkeypatch.undo()
+    stored = state / "runs" / "originals" / "alpaca_capture" / "cap-1" / "activities-001.json"
+    stored.write_text("[]")
+    with Store(state) as s, pytest.raises(StoreError, match="was modified"):
+        ingest_capture(s, cap)
+
+
+def test_run_given_after_the_first_ingest_is_linked_not_dropped(state, caps):
+    cap = first_capture(caps)
+    with Store(state) as s:
+        ingest_capture(s, cap)
+        run_id = s.start_run("alpaca-capture", run_id="run-late")
+        report = ingest_capture(s, cap, run_id=run_id)
+        assert report.outcome == "already_ingested" and report.run_linked
+        assert [(link["kind"], link["id"]) for link in s.links_of("run", run_id)] == [("capture", "cap-1")]
+        assert not ingest_capture(s, cap, run_id=run_id).run_linked
+        other = s.start_run("alpaca-capture", run_id="run-other")
+        with pytest.raises(ConflictError, match="already linked to run run-late"):
+            ingest_capture(s, cap, run_id=other)
+
+
+def test_capture_attached_to_a_run_refuses_another_run(state, caps):
+    cap = first_capture(caps)
+    with Store(state) as s:
+        s.start_run("alpaca-capture", run_id="run-a")
+        s.start_run("alpaca-capture", run_id="run-b")
+        ingest_capture(s, cap, run_id="run-a")
+        with pytest.raises(ConflictError, match="already attached"):
+            ingest_capture(s, cap, run_id="run-b")
+
+
+def test_unknown_run_is_refused_before_anything_is_copied(state, caps):
+    with Store(state) as s, pytest.raises(StoreError, match="no run"):
+        ingest_capture(s, first_capture(caps), run_id="run-missing")
+    assert not (state / "runs" / "originals").exists()
+
+
+@pytest.mark.parametrize("recheck", [None, {"error": {"kind": "network"}}, {"account_id": OTHER_ACCOUNT_ID}])
+def test_capture_without_a_confirming_account_reread_is_not_attributable(state, caps, recheck):
+    cap = make_capture(caps, "cap-1", orders=[order()], activities=[fill("f1")], status="partial", recheck=recheck)
+    with Store(state) as s:
+        report = ingest_capture(s, cap)
+        assert not report.attributable
+        assert counts(s)["fills"] == 0 and counts(s)["orders"] == 0
+
+
+def test_fill_gaps_in_the_report_are_only_for_orders_this_capture_saw(state, caps):
+    old = make_capture(caps, "cap-1", orders=[order(filled="10", status="filled")], activities=[])
+    new = make_capture(caps, "cap-2", orders=[order(ORDER_B, filled="1", status="filled", symbol="FICTB")],
+                       activities=[fill("f9", order_id=ORDER_B, qty="1", symbol="FICTB")],
+                       received_at="2026-12-06T17:00:00Z")
+    with Store(state) as s:
+        assert len(ingest_capture(s, old).fill_gaps) == 1
+        assert ingest_capture(s, new).fill_gaps == []
+        assert len(ingest_capture(s, old).fill_gaps) == 1  # the same answer when repeated
+        assert len(s.fill_gaps()) == 1
+
+
+def test_changing_order_status_on_a_fill_activity_is_not_a_conflict(state, caps):
+    a = make_capture(caps, "cap-1", activities=[dict(fill("f1"), order_status="partially_filled")])
+    b = make_capture(caps, "cap-2", activities=[dict(fill("f1"), order_status="filled")],
+                     received_at="2026-12-06T17:00:00Z")
+    with Store(state) as s:
+        ingest_capture(s, a)
+        report = ingest_capture(s, b)
+        assert report.fill_conflicts == 0 and report.fills_known == 1
+
+
+def test_order_state_uses_time_order_not_text_order(state, caps):
+    # "...:01Z" sorts after "...:01.500000Z" as text, but is earlier in time.
+    later = make_capture(caps, "cap-a", orders=[order(filled="10", status="filled")], activities=[],
+                         received_at="2026-12-06T16:00:01.500000Z")
+    earlier = make_capture(caps, "cap-b", orders=[order()], activities=[], received_at="2026-12-06T16:00:01Z")
+    with Store(state) as s:
+        ingest_capture(s, later)
+        ingest_capture(s, earlier)
+        assert s.conn.execute("SELECT last_capture_id FROM orders").fetchone()[0] == "cap-a"
+
+
+@pytest.mark.parametrize("name", ["", "a\x00b", "../x", ".hidden", "sub/page.json"])
+def test_unsafe_file_names_in_the_manifest_are_refused(state, caps, name):
+    cap = first_capture(caps)
+    manifest = json.loads((cap / "manifest.json").read_text())
+    manifest["files"][0]["path"] = name
+    (cap / "manifest.json").write_text(json.dumps(manifest))
+    with Store(state) as s, pytest.raises(StoreError, match="unexpected file"):
+        ingest_capture(s, cap)
+
+
+def test_ticket_copy_left_by_a_stop_does_not_block_a_reformatted_save(state, monkeypatch):
+    real_tx = Store.tx
+    with Store(state) as s:
+        def failing_tx(self):
+            raise KeyboardInterrupt("simulated stop")
+
+        raw = ticket()
+        # Simulate a stop after the original was written but before COMMIT.
+        monkeypatch.setattr(Store, "tx", failing_tx)
+        with pytest.raises(KeyboardInterrupt):
+            s.add_ticket(raw)
+        monkeypatch.setattr(Store, "tx", real_tx)
+        s.keep_original("ticket", "TKT-20261206-abc123", "v001-" + store_mod.sha256_bytes(raw)[:12] + ".ticket", raw)
+        result = s.add_ticket(b"# saved again with a comment\n" + raw)
+        assert result["created"] and result["version"] == 1
+
+
+def test_readers_do_not_take_the_write_lock(state):
+    with Store(state):
+        pass
+    holder = sqlite3.connect(state / "runs" / "store.sqlite3", isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        with Store(state) as s:  # would wait and fail if opening took the write lock
+            assert s.unassigned()["orders"] == []
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()

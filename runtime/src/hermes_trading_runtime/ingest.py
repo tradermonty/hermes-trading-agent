@@ -25,14 +25,31 @@ taken from them.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
-from .store import ConflictError, Store, StoreError, canonical_json, check_id, decimal_text, iso, sha256_bytes
+from .store import (
+    INGEST_STAGES,
+    ConflictError,
+    Store,
+    StoreError,
+    canonical_json,
+    check_id,
+    decimal_text,
+    iso,
+    sha256_bytes,
+)
 
 SOURCE = "alpaca_capture"
 ORDER_LABELS = ("orders", "orders-open")
 ACTIVITY_LABEL = "activities"
+# A fill is the same fill when these agree; other activity fields
+# (order_status, leaves_qty, ...) may describe the order at read time.
+FILL_IDENTITY_FIELDS = ("id", "order_id", "symbol", "side", "qty", "price", "transaction_time")
+_PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 @dataclass
@@ -51,6 +68,7 @@ class IngestReport:
     fill_conflicts: int = 0
     skipped_fill_rows: list[dict] = field(default_factory=list)
     fill_gaps: list[dict] = field(default_factory=list)
+    run_linked: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -82,7 +100,7 @@ def _read_pages(capture_dir: Path, manifest: dict) -> dict[str, bytes]:
     pages: dict[str, bytes] = {}
     for entry in manifest["files"]:
         name = entry.get("path") if isinstance(entry, dict) else None
-        if not isinstance(name, str) or "/" in name or name.startswith(".") or name == "manifest.json":
+        if not isinstance(name, str) or not _PLAIN_NAME.match(name) or name == "manifest.json":
             raise StoreError(f"manifest lists an unexpected file {name!r}")
         try:
             data = (capture_dir / name).read_bytes()
@@ -94,68 +112,112 @@ def _read_pages(capture_dir: Path, manifest: dict) -> dict[str, bytes]:
     return pages
 
 
-def ingest_capture(store: Store, capture_dir: Path, *, run_id: str | None = None) -> IngestReport:
-    capture_dir = Path(capture_dir)
-    manifest, manifest_raw = _load_manifest(capture_dir)
-    capture_id = manifest["capture_id"]
-    manifest_sha = sha256_bytes(manifest_raw)
+def is_attributable(manifest: dict) -> bool:
+    """Orders and fills can be filed under the account only when the capture proves it.
+
+    The account must have been read at the start, re-read at the end as the
+    same account, and the capture must not be an account mismatch. A capture
+    whose final re-read failed is ``partial`` with attribution unconfirmed
+    (HERMES-04a), so nothing from it is filed under an account.
+    """
     account = manifest.get("account") or {}
     account_id = account.get("account_id")
-    attributable = bool(account_id) and manifest["status"] != "account_mismatch"
-    report = IngestReport(capture_id=capture_id, outcome="ingested", attributable=attributable,
-                          capture_status=manifest["status"], complete=bool(manifest.get("complete")))
+    recheck = account.get("recheck") or {}
+    return (bool(account_id) and manifest.get("status") != "account_mismatch"
+            and account.get("binding") != "mismatch" and recheck.get("account_id") == account_id)
 
+
+def _load_stored(store: Store, capture_id: str) -> tuple[dict, bytes, dict[str, bytes]]:
+    """Manifest and pages from the store's own copies, each checked against its recorded hash."""
+    stored: dict[str, bytes] = {}
+    for row in store.conn.execute("SELECT name, stored_path, sha256 FROM originals WHERE source = ? AND source_ref = ?",
+                                  (SOURCE, capture_id)):
+        try:
+            data = (store.state_dir / row["stored_path"]).read_bytes()
+        except FileNotFoundError:
+            raise StoreError(f"stored original {row['stored_path']} is missing; cannot resume capture {capture_id}") from None
+        if sha256_bytes(data) != row["sha256"]:
+            raise StoreError(f"stored original {row['stored_path']} was modified; cannot resume capture {capture_id}")
+        stored[row["name"]] = data
+    manifest_raw = stored.pop("manifest.json")
+    return json.loads(manifest_raw), manifest_raw, stored
+
+
+def ingest_capture(store: Store, capture_dir: Path, *, run_id: str | None = None) -> IngestReport:
+    capture_dir = Path(capture_dir)
+    capture_id = check_id(capture_dir.name, "capture directory name")
     row = store.conn.execute(
         "SELECT c.manifest_sha256, c.run_id, i.stage FROM captures c JOIN ingestions i USING (capture_id) "
         "WHERE capture_id = ?", (capture_id,)).fetchone()
-    if row is not None:
-        if row["manifest_sha256"] != manifest_sha:
+    run_linked = False
+    if row is None:
+        manifest, manifest_raw = _load_manifest(capture_dir)
+        if run_id is not None and store.conn.execute("SELECT 1 FROM runs WHERE run_id = ?", (run_id,)).fetchone() is None:
+            raise StoreError(f"no run {run_id}; start it first (hermes-trading store run start)")
+        pages = _read_pages(capture_dir, manifest)
+    else:
+        # Registered before: work from the store's verified copies, so a
+        # resume does not need the source directory any more.
+        source_manifest = capture_dir / "manifest.json"
+        if source_manifest.exists() and sha256_bytes(source_manifest.read_bytes()) != row["manifest_sha256"]:
             raise ConflictError(f"capture {capture_id} was ingested from a different manifest; refusing")
-        if run_id is not None and row["run_id"] not in (None, run_id):
-            raise ConflictError(f"capture {capture_id} is already attached to run {row['run_id']}")
+        manifest, manifest_raw, pages = _load_stored(store, capture_id)
+        if run_id is not None and row["run_id"] != run_id:
+            if row["run_id"] is not None:
+                raise ConflictError(f"capture {capture_id} is already attached to run {row['run_id']}")
+            linked = [link["id"] for link in store.links_of("capture", capture_id) if link["kind"] == "run"]
+            if any(r != run_id for r in linked):
+                raise ConflictError(f"capture {capture_id} is already linked to run {linked[0]}")
+            # captures rows are immutable: record the late association as a link.
+            run_linked = store.link(("run", run_id), ("capture", capture_id), created_by="ingest-capture --run-id",
+                                    note="run given after the capture was first ingested")["created"]
+    manifest_sha = sha256_bytes(manifest_raw)
+    attributable = is_attributable(manifest)
+    account_id = (manifest.get("account") or {}).get("account_id")
+    report = IngestReport(capture_id=capture_id, outcome="ingested", attributable=attributable,
+                          capture_status=manifest["status"], complete=bool(manifest.get("complete")),
+                          run_linked=run_linked)
+    if row is not None:
         report.stage = row["stage"]
         report.outcome = "already_ingested" if row["stage"] == "done" else "resumed"
-    if report.stage == "done":
-        report.originals = len(store.verify_originals(SOURCE, capture_id))
-        _count_existing(store, report)
-        return report
-
-    pages = _read_pages(capture_dir, manifest)
     pages_meta = {e["path"]: e for e in manifest["files"]}
+    scope = (manifest["provider"], manifest["environment"], account_id)
 
-    if row is None:
-        _register(store, capture_dir, manifest, manifest_raw, manifest_sha, pages, run_id, attributable)
+    if report.stage != "done":
+        if row is None:
+            _register(store, manifest, manifest_raw, manifest_sha, pages, run_id, attributable)
+        if attributable:
+            with store.tx() as db:
+                if _advance(store, db, capture_id, "orders"):
+                    _ingest_orders(store, db, capture_id, scope, pages, pages_meta, report)
+            with store.tx() as db:
+                if _advance(store, db, capture_id, "fills"):
+                    _ingest_fills(store, db, capture_id, scope, pages, pages_meta, report)
+        with store.tx() as db:
+            _advance(store, db, capture_id, "done")
+        report.stage = "done"
     report.originals = len(pages) + 1
-
     if attributable:
-        scope = (manifest["provider"], manifest["environment"], account_id)
-        if _stage(store, capture_id) == "registered":
-            with store.tx() as db:
-                _ingest_orders(store, db, capture_id, scope, pages, pages_meta, report)
-                _set_stage(store, db, capture_id, "orders")
-        if _stage(store, capture_id) == "orders":
-            with store.tx() as db:
-                _ingest_fills(store, db, capture_id, scope, pages, pages_meta, report)
-                _set_stage(store, db, capture_id, "fills")
-    with store.tx() as db:
-        _set_stage(store, db, capture_id, "done")
-    report.stage = "done"
-    _count_existing(store, report)
-    if attributable:
-        report.fill_gaps = store.fill_gaps(*scope)
+        report.fill_gaps = store.fill_gaps(*scope, capture_id=capture_id)
     return report
 
 
-def _stage(store: Store, capture_id: str) -> str:
-    return store.conn.execute("SELECT stage FROM ingestions WHERE capture_id = ?", (capture_id,)).fetchone()[0]
+def _advance(store: Store, db, capture_id: str, stage: str) -> bool:  # noqa: ANN001
+    """Move the stage forward to *stage*; False when it is already there or past it.
 
-
-def _set_stage(store: Store, db, capture_id: str, stage: str) -> None:  # noqa: ANN001
+    Called inside the transaction that does the stage's work, so the work
+    and the stage commit together and a second process sees either both or
+    neither.
+    """
+    current = db.execute("SELECT stage FROM ingestions WHERE capture_id = ?", (capture_id,)).fetchone()[0]
+    if INGEST_STAGES.index(current) >= INGEST_STAGES.index(stage):
+        return False
     db.execute("UPDATE ingestions SET stage = ?, updated_at = ? WHERE capture_id = ?",
                (stage, iso(store.now()), capture_id))
+    return True
 
 
-def _register(store: Store, capture_dir: Path, manifest: dict, manifest_raw: bytes, manifest_sha: str,
+def _register(store: Store, manifest: dict, manifest_raw: bytes, manifest_sha: str,
               pages: dict[str, bytes], run_id: str | None, attributable: bool) -> None:
     capture_id = manifest["capture_id"]
     stored = {name: store.keep_original(SOURCE, capture_id, name, data) for name, data in pages.items()}
@@ -179,21 +241,31 @@ def _register(store: Store, capture_dir: Path, manifest: dict, manifest_raw: byt
                    (capture_id, iso(store.now())))
 
 
-def _pages_for(pages: dict[str, bytes], meta: dict[str, dict], labels: tuple[str, ...]) -> list[tuple[str, dict, list]]:
+def _pages_for(pages: dict[str, bytes], meta: dict[str, dict], labels: tuple[str, ...],
+               parse_float=float) -> list[tuple[str, dict, list]]:  # noqa: ANN001
     out = []
     for name, data in pages.items():
         entry = meta[name]
         if entry.get("operation") not in labels:
             continue
         try:
-            rows = json.loads(data)
+            rows = json.loads(data, parse_float=parse_float)
         except ValueError:
             continue  # kept as an original; nothing to take from it
         if isinstance(rows, list):
             out.append((name, entry, rows))
     # Oldest response first, so a later read of the same order wins.
-    out.sort(key=lambda item: (str(item[1].get("received_at")), item[0]))
+    out.sort(key=lambda item: (_instant(item[1].get("received_at")), item[0]))
     return out
+
+
+def _instant(value: object) -> datetime:
+    """An ISO 8601 time as an aware datetime; unparseable values sort first."""
+    try:
+        when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
 def _flatten(rows: list) -> list[tuple[dict, str | None]]:
@@ -225,7 +297,9 @@ def _ingest_orders(store: Store, db, capture_id: str, scope: tuple[str, str, str
         for order, parent in _flatten(rows):
             oid = order.get("id")
             if isinstance(oid, str) and oid:
-                latest[oid] = (order, parent, entry.get("received_at") or "", name)
+                # A leg read again at top level keeps the parent seen nested.
+                known_parent = latest[oid][1] if oid in latest else None
+                latest[oid] = (order, parent or known_parent, entry.get("received_at") or "", name)
     for oid, (order, parent, observed_at, name) in latest.items():
         values = {
             "parent_order_id": parent, "client_order_id": order.get("client_order_id"),
@@ -241,8 +315,15 @@ def _ingest_orders(store: Store, db, capture_id: str, scope: tuple[str, str, str
         )
         report.orders_observed += 1
         current = db.execute(
-            "SELECT last_observed_at FROM orders WHERE provider = ? AND environment = ? AND account_id = ? AND order_id = ?",
+            "SELECT last_observed_at, parent_order_id FROM orders "
+            "WHERE provider = ? AND environment = ? AND account_id = ? AND order_id = ?",
             (provider, environment, account_id, oid)).fetchone()
+        if current is not None and current["parent_order_id"]:
+            if parent and parent != current["parent_order_id"]:
+                store.record_conflict(db, "order_parent", f"{provider}/{environment}/{account_id}/{oid}",
+                                      sha256_bytes(current["parent_order_id"].encode()), sha256_bytes(parent.encode()),
+                                      capture_id)
+            values["parent_order_id"] = current["parent_order_id"]
         if current is None:
             db.execute(
                 "INSERT INTO orders (provider, environment, account_id, order_id, " + ", ".join(cols)
@@ -251,7 +332,7 @@ def _ingest_orders(store: Store, db, capture_id: str, scope: tuple[str, str, str
                 (provider, environment, account_id, oid, *values.values(), capture_id, capture_id, observed_at),
             )
             report.orders_advanced += 1
-        elif observed_at > current["last_observed_at"]:
+        elif _instant(observed_at) > _instant(current["last_observed_at"]):
             db.execute(
                 "UPDATE orders SET " + ", ".join(f"{c} = ?" for c in cols)
                 + ", last_capture_id = ?, last_observed_at = ? "
@@ -267,7 +348,7 @@ _FILL_REQUIRED = ("id", "order_id", "symbol", "side", "qty", "price", "transacti
 def _ingest_fills(store: Store, db, capture_id: str, scope: tuple[str, str, str], pages: dict,  # noqa: ANN001
                   meta: dict, report: IngestReport) -> None:
     provider, environment, account_id = scope
-    for name, _entry, rows in _pages_for(pages, meta, (ACTIVITY_LABEL,)):
+    for name, _entry, rows in _pages_for(pages, meta, (ACTIVITY_LABEL,), parse_float=Decimal):
         for row in rows:
             if not isinstance(row, dict) or row.get("activity_type") != "FILL":
                 continue
@@ -280,7 +361,9 @@ def _ingest_fills(store: Store, db, capture_id: str, scope: tuple[str, str, str]
             except ValueError as exc:
                 report.skipped_fill_rows.append({"original": name, "id": row.get("id"), "reason": str(exc)})
                 continue
-            digest = sha256_bytes(canonical_json(row).encode())
+            identity = {k: row.get(k) for k in FILL_IDENTITY_FIELDS}
+            identity.update(qty=qty, price=price)
+            digest = sha256_bytes(canonical_json(identity).encode())
             fid = str(row["id"])
             existing = db.execute(
                 "SELECT content_sha256 FROM fills WHERE provider = ? AND environment = ? AND account_id = ? AND fill_id = ?",
@@ -302,14 +385,3 @@ def _ingest_fills(store: Store, db, capture_id: str, scope: tuple[str, str, str]
                  _opt_decimal(row.get("leaves_qty")), digest, capture_id, name),
             )
             report.fills_new += 1
-
-
-def _count_existing(store: Store, report: IngestReport) -> None:
-    """For a capture already done: what the store holds from it, without re-counting."""
-    if report.outcome != "already_ingested":
-        return
-    db = store.conn
-    report.orders_observed = db.execute("SELECT COUNT(*) FROM order_observations WHERE capture_id = ?",
-                                        (report.capture_id,)).fetchone()[0]
-    report.fills_new = 0
-    report.fills_known = 0
