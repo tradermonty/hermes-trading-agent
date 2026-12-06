@@ -113,10 +113,15 @@ fixture テストで、bundle や preset からの脱落、bundle の欠落を�
   skip で消えない。release job は `validate_upstream_index.py --strict` も実行する。
 - CI の `upstream-latest` job は、最新の上流 main に対して同じ drift 検査を
   行う。失敗しても merge は止めない早期警告で、pin の更新は別 PR で行う。
-- pin を動かすときは、新しい revision で `make validate-all` と
-  `make check-upstream-lock` を通し、この repo 側の drift を直してから、
-  `revision` と `verified_at` を同じ PR で更新する。既知の不整合を避ける
-  ために古い revision へ戻さない。
+- pin を動かすときは、次の順に同じ PR で行う。既知の不整合を避けるために
+  古い revision へ戻さない。
+  1. 候補の revision の clean な checkout を `CLAUDE_TRADING_SKILLS_REPO` に
+     指定し、`HERMES_REQUIRE_UPSTREAM=1` で `make validate-all` を実行して、
+     この repo 側の drift を直す。
+  2. `data/compatibility-lock.yaml` の `revision` と `verified_at` を更新する。
+  3. `make check-upstream-lock` と、upstream 必須のリリース用テストを実行する。
+     lock の検査は checkout の HEAD と `revision` を比べるので、2 の前に
+     実行すると必ず不一致になる。
 
 ## Initial adapter strategy
 

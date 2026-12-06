@@ -5,9 +5,14 @@
 # non-blocking CI job runs the same checks against the latest upstream main
 # to show drift early.
 #
-# To move the pin: point CLAUDE_TRADING_SKILLS_REPO at a checkout of the new
-# revision, run `make validate-all` and `make check-upstream-lock`, fix any
-# drift in this repo, then update `revision` and `verified_at` in the same PR.
+# To move the pin (all in one PR):
+# 1. Point CLAUDE_TRADING_SKILLS_REPO at a clean checkout of the candidate
+#    revision and run `make validate-all` with HERMES_REQUIRE_UPSTREAM=1.
+#    Fix any drift in this repo.
+# 2. Update `revision` and `verified_at` below.
+# 3. Run `make check-upstream-lock` and the release tests again. The lock
+#    check compares the checkout HEAD with `revision`, so it fails until
+#    step 2 is done.
 # Do not move the pin backwards to dodge a known incompatibility.
 schema_version: 1
 claude_trading_skills:
