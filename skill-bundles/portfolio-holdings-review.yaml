@@ -18,7 +18,7 @@ instruction: |
     for the timestamp if it is missing.
 
   Run portfolio-manager's `review_csv.py --input PATH --as-of TIMESTAMP
-  --output-dir ~/trading-research/reports/<new-run-name>` (a new directory,
+  --output-dir "$HOME/trading-research/reports/<new-run-name>"` (a new directory,
   outside the profile and the claude-trading-skills checkout), adding
   `--input-format alpaca-json` only for saved Alpaca data. Read the JSON and Markdown limitations before
   summarizing.

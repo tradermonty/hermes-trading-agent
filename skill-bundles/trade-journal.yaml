@@ -27,6 +27,7 @@ instruction: |
   the user keeps, offer the fields of `hermes-trading review template` so
   the user can save it with `hermes-trading review record`; do not run
   that command or write files without the user's confirmation.
+  If you draft a rule candidate, label it `--proposed-by llm`.
 
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)

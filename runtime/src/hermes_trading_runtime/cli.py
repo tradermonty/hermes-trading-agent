@@ -140,14 +140,14 @@ def _cmd_review_rules_propose(args: argparse.Namespace) -> int:
 def _confirm_on_terminal(rule_id: str, status: str, decided_by: str) -> None:
     """Ask the person at the terminal to type the rule id back.
 
-    A model or a scheduled job runs commands without a terminal on stdin, so
-    it cannot pass this step. This is a guard against unattended changes,
-    not authentication of the person.
+    Refuses unattended runs where stdin is not a terminal (a scheduled job,
+    most tool calls). A process that drives a pseudo-terminal can still pass
+    it: this is a guard against unattended changes, not authentication.
     """
     if not sys.stdin.isatty():
         raise review.ReviewError(
             "review rules set needs a person at a terminal: stdin is not a terminal. "
-            "Run it yourself in a shell; agents and scheduled jobs cannot change rule states."
+            "Run it yourself in a shell."
         )
     print(f"{decided_by} sets {rule_id} to {status}. Type the rule id to confirm:", file=sys.stderr)
     try:

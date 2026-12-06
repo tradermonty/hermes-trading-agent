@@ -498,7 +498,7 @@ A review refuses a record whose content no longer matches its `content_sha256`, 
 
 ### Rule candidates
 
-A review registers its next experiment as a rule candidate with status `proposed`. Statuses are `proposed`, `trial`, `adopted` and `rejected`; `trial` can still become `adopted` or `rejected`, and `adopted` and `rejected` are final here. Only `review rules set` changes a status. It needs `--decided-by` with a person's name (names of models, agents and automation such as `llm`, `Claude`, `gpt-5`, `hermes-agent` or `cron` are refused) and then asks you to type the rule id back on a terminal. When stdin is not a terminal, as for a model's tool call or a scheduled job, it refuses. `decided_by` is attested, not authenticated: these checks stop a model or a job from changing a rule unattended, but anyone at your terminal can type a name. `review run` needs `--proposed-by human` or `--proposed-by llm`, so a model's draft is labelled as such.
+A review registers its next experiment as a rule candidate with status `proposed`. Statuses are `proposed`, `trial`, `adopted` and `rejected`; `trial` can still become `adopted` or `rejected`, and `adopted` and `rejected` are final here. Only `review rules set` changes a status. It needs `--decided-by` with a person's name (names of models, agents and automation such as `llm`, `Claude`, `gpt-5`, `hermes-agent` or `cron` are refused) and then asks you to type the rule id back on a terminal. It refuses unattended runs where stdin is not a terminal, such as a scheduled job. These are guards, not authentication: `decided_by` is attested, and a process that drives a pseudo-terminal, or that edits `rules.jsonl` directly, can still record a change. That is acceptable because a Hermes state changes no trading behaviour: only the CTS approved-rule ledger does, through its own activation step. The name check also refuses people whose name contains a model or product name such as Claude or Hermes; write your name another way (surname, initials). `review run` needs `--proposed-by human` or `--proposed-by llm`. That is a label the caller declares, not a control. The bundles tell the model to label its drafts `llm` and never to run `rules set`.
 
 `adopted` records your decision in Hermes. It does not change the pre-trade discipline gate. To enforce a rule there, activate it in the CTS approved-rule ledger (`manage_approved_rules.py activate`) and use `review_rule_experiment.py` for the two-week adherence count, as the CTS rule experiment reference describes.
 
@@ -508,7 +508,7 @@ The review lists `trader-memory-core`, `signal-postmortem`, `trade-performance-c
 
 ### Offline holdings review
 
-The `/portfolio-holdings-review` bundle (CTS workflow `portfolio-holdings-review`) reviews a local holdings CSV, or a positions JSON you saved from Alpaca earlier, with portfolio-manager's `review_csv.py`. You supply the file and a source timestamp with a UTC offset; no credentials are used. Reports go under `~/trading-research/reports/`, outside the profile and the CTS checkout.
+The `/portfolio-holdings-review` bundle (CTS workflow `portfolio-holdings-review`) reviews a local holdings CSV, or a positions JSON you saved from Alpaca earlier, with portfolio-manager's `review_csv.py`. You supply the file and a source timestamp with a UTC offset; no credentials are used. Reports go under `$HOME/trading-research/reports/`, outside the profile and the CTS checkout.
 
 ### Migration and rollback
 

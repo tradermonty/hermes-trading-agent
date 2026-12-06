@@ -447,6 +447,8 @@ def load_rules(state_dir: Path) -> dict[str, Rule]:
         # Replay re-checks every event with the same rules as the writer, so
         # a hand-edited log cannot introduce a state the CLI would refuse.
         if kind == "proposed":
+            if not isinstance(rule_id, str) or not _RULE_ID.match(rule_id):
+                raise ReviewError(f"{where}: not a rule id: {rule_id!r}")
             if rule_id in rules:
                 raise ReviewError(f"{where}: rule {rule_id} proposed twice")
             text = event.get("text")
@@ -459,7 +461,10 @@ def load_rules(state_dir: Path) -> dict[str, Rule]:
             target = event.get("to")
             if target not in RULE_TRANSITIONS[rule.status] or event.get("from") != rule.status:
                 raise ReviewError(f"{where}: {rule_id} cannot move from {rule.status} to {target!r}")
-            if _non_human(event.get("decided_by")):
+            # The name list applies when a change is written, not on replay, so a
+            # later addition to the list cannot make an existing log unreadable.
+            decided = event.get("decided_by")
+            if not isinstance(decided, str) or not decided.strip():
                 raise ReviewError(f"{where}: {rule_id} change has no human decided_by")
             rule.status = target
             rule.history.append(event)
@@ -637,12 +642,15 @@ def run_review(
     md_path = reviews_dir / f"{review_id}.md"
     # Write the review first and register the rule last, so a failure never
     # leaves a rule candidate pointing at a review that does not exist.
+    # A path is listed before its write so a partly written file is removed too.
+    # Not covered: the rule line reaching the log and fsync then failing; the
+    # review is removed and the rule stays, pointing at a missing review.
     written: list[Path] = []
     try:
-        _write_new(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         written.append(path)
-        _write_new(md_path, render_review_markdown(data))
+        _write_new(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         written.append(md_path)
+        _write_new(md_path, render_review_markdown(data))
         propose_rule(state_dir, text=rule_text, proposed_by=proposed_by, source_review=review_id,
                      rule_id=rule_id)
     except BaseException:

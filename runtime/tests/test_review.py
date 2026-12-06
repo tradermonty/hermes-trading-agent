@@ -409,7 +409,8 @@ def test_a_failed_review_leaves_no_rule_and_no_review(state: Path, monkeypatch):
     [
         '{"event": "proposed", "rule_id": "rule-1"}',
         '{"event": "status", "rule_id": "R", "from": "proposed", "to": "active", "decided_by": "Pat"}',
-        '{"event": "status", "rule_id": "R", "from": "proposed", "to": "adopted", "decided_by": "llm"}',
+        '{"event": "status", "rule_id": "R", "from": "proposed", "to": "adopted", "decided_by": " "}',
+        '{"event": "proposed", "rule_id": "x", "text": "t", "proposed_by": "human"}',
         '{"event": "status", "rule_id": "R", "from": "trial", "to": "adopted", "decided_by": "Pat"}',
         "not json",
     ],
@@ -546,3 +547,27 @@ def test_cli_rules_set_handles_end_of_input(cli_env: Path, capsys, monkeypatch):
     assert main(["review", "rules", "set", rid, "trial", "--decided-by", "Pat"]) == 2
     assert "no confirmation" in capsys.readouterr().err
     assert review.load_rules(cli_env)[rid].status == "proposed"
+
+
+def test_a_partly_written_review_file_is_removed(state: Path, monkeypatch):
+    saved = review.save_record(state, review.validate_record(_record(), source="manual"))
+    real = review._write_new
+
+    def half(path, text):
+        if path.suffix == ".md":
+            path.write_text(text[:10])
+            raise OSError("disk full")
+        real(path, text)
+
+    monkeypatch.setattr(review, "_write_new", half)
+    with pytest.raises(OSError):
+        _review(state, saved.record_id)
+    assert list((state / "reviews" / "reviews").iterdir()) == []
+    assert review.load_rules(state) == {}
+
+
+def test_replay_accepts_past_decisions_whatever_the_current_name_list(state: Path, monkeypatch):
+    rid = _proposed(state)
+    review.set_rule_status(state, rid, "trial", decided_by="Pat", note="")
+    monkeypatch.setattr(review, "NON_HUMAN_DECIDERS", review.NON_HUMAN_DECIDERS | {"pat"})
+    assert review.load_rules(state)[rid].status == "trial"
