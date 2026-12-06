@@ -489,7 +489,7 @@ def test_legacy_job_is_not_taken_over_without_adopt_legacy(env):
     legacy = legacy_job("dddddddddddd", "Pre-market routine", old)
     write_jobs(env, [legacy])
     result = run(env)
-    assert result.returncode == 0, result.stdout
+    assert result.returncode == 3, result.stdout  # the preset is not synced
     assert "ACTION: skip-adopt" in result.stdout and "--adopt-legacy" in result.stdout
     assert next(j for j in jobs(env) if j["id"] == "dddddddddddd") == legacy
     assert sum(1 for j in jobs(env) if j["name"] == "Pre-market routine") == 1
@@ -574,3 +574,69 @@ def test_profile_name_with_spaces_is_rejected(env):
         [sys.executable, str(SCRIPT), "--profile", "my profile", "--jobs-file", str(env["jobs"]), "--dry-run"],
         env=env["env"], capture_output=True, text=True, check=False)
     assert result.returncode == 1
+
+
+# --- review round 3 (HERMES-03a) ------------------------------------------------
+
+
+def test_job_without_a_prompt_means_an_unknown_format_and_aborts(env):
+    data = _marked(env)
+    for job in data:
+        job["instructions"] = job.pop("prompt")
+    write_jobs(env, data)
+    reset_calls(env)
+    result = run(env)
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert writes(env) == []
+
+
+def test_renamed_job_with_a_damaged_marker_blocks_creation(env):
+    data = _marked(env)
+    weekly = next(j for j in data if j["name"] == "Weekly portfolio review")
+    weekly["name"] = "My weekly"
+    weekly["prompt"] = "Something else entirely.\n\n" + weekly["prompt"].splitlines()[-1] + "\nNOTE: mine"
+    write_jobs(env, data)
+    reset_calls(env)
+    result = run(env)
+    assert result.returncode == 3, result.stdout
+    assert writes(env) == []
+    assert len(jobs(env)) == 4
+
+
+def test_trailing_space_after_the_marker_is_tolerated(env):
+    data = _marked(env)
+    for job in data:
+        job["prompt"] += " "
+    write_jobs(env, data)
+    reset_calls(env)
+    result = run(env)
+    assert result.returncode == 0, result.stdout
+    assert result.stdout.count("ACTION: update") == 4  # prompt differs by the space; re-synced, not a conflict
+    assert len(jobs(env)) == 4
+
+
+def test_apply_refuses_a_jobs_file_outside_a_profile_cron_dir(env, tmp_path):
+    stray = tmp_path / "jobs.json"
+    stray.write_text(json.dumps({"jobs": [], "updated_at": None}))
+    result = run(dict(env, jobs=stray))
+    assert result.returncode == 4
+    assert "<profile>/cron/jobs.json" in result.stderr
+    assert not (tmp_path.parent / ".hermes-trading-agent-cron-sync.lock").exists()
+
+
+def test_dot_profile_names_are_rejected(env):
+    for name in (".", "..", "a\n"):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--profile", name, "--jobs-file", str(env["jobs"]), "--dry-run"],
+            env=env["env"], capture_output=True, text=True, check=False)
+        assert result.returncode == 1, name
+
+
+def test_cts_revision_must_be_a_commit_id(tmp_path):
+    mod = load_module()
+    lock = tmp_path / "lock.yaml"
+    lock.write_text("claude_trading_skills:\n  revision: 'a b'\n")
+    with pytest.raises(mod.SyncError):
+        mod.load_cts_revision(lock)
+    lock.write_text("claude_trading_skills:\n  revision: 2c9bb61c\n")
+    assert mod.load_cts_revision(lock) == "2c9bb61c"

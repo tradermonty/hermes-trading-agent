@@ -56,7 +56,8 @@ Exits:
   `$HERMES_PROFILE_CMD` not on PATH, Hermes version not verified).
 - 2 if PyYAML is not installed.
 - 3 when at least one preset was left unsynced because its jobs are
-  ambiguous (the other presets were still synced). Look-alike jobs next to
+  ambiguous, or an old job was not taken over (`skip-adopt`, no
+  `--adopt-legacy`). The other presets were still synced. Look-alike jobs next to
   a managed one are a stderr WARNING with exit 0.
 - 4 when jobs.json is unreadable, has an unexpected shape, or does not
   match `cron list --all`, or (apply) the profile directory is missing or
@@ -317,7 +318,7 @@ def load_presets(path: Path | None = None) -> tuple[str, dict[str, dict]]:
     if not presets:
         raise SyncError(f"no presets defined in {path}", EXIT_CONFIG)
     for slug, preset in presets.items():
-        if not isinstance(slug, str) or not re.match(r"^[a-z0-9][a-z0-9-]*$", slug):
+        if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
             raise SyncError(f"preset slug {slug!r} must be lowercase letters, digits and hyphens", EXIT_CONFIG)
         missing = [k for k in REQUIRED_PRESET_FIELDS if k not in preset]
         if missing:
@@ -335,8 +336,8 @@ def load_cts_revision(path: Path | None = None) -> str:
         revision = data["claude_trading_skills"]["revision"]
     except (OSError, KeyError, TypeError) as exc:
         raise SyncError(f"cannot read the CTS revision from {path}: {exc}", EXIT_CONFIG) from exc
-    if not isinstance(revision, str) or not revision:
-        raise SyncError(f"empty CTS revision in {path}", EXIT_CONFIG)
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{7,64}", revision):
+        raise SyncError(f"CTS revision in {path} must be a hex commit id, got {revision!r}", EXIT_CONFIG)
     return revision
 
 
@@ -363,6 +364,7 @@ def _split_marker(prompt: str) -> tuple[str, str]:
 def parse_marker(prompt: str) -> dict[str, str] | None:
     """Return the ownership fields from the prompt's last line, or None."""
     _, last = _split_marker(prompt)
+    last = last.rstrip()
     if not last.startswith(MARKER_PREFIX):
         return None
     fields: dict[str, str] = {}
@@ -435,6 +437,10 @@ class Job:
     # The marker prefix appears somewhere in the prompt even though the last
     # line is not a valid marker: a hand edit moved or damaged it.
     damaged_marker: bool = False
+    damaged_preset: str | None = None
+
+
+_DAMAGED_PRESET = re.compile(re.escape(MARKER_PREFIX) + r".*?\bpreset=([a-z0-9][a-z0-9-]*)")
 
 
 def default_jobs_file(profile: str) -> Path:
@@ -463,9 +469,14 @@ def read_jobs_file(path: Path) -> list[Job]:
     for index, raw in enumerate(raw_jobs):
         if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not raw["id"]:
             raise SyncError(f"{path}: job #{index} has no string id", EXIT_STATE)
+        name, prompt, skills, enabled = raw.get("name"), raw.get("prompt"), raw.get("skills"), raw.get("enabled")
+        if not isinstance(name, str) or not isinstance(prompt, str):
+            # Every job has a name and a prompt in the verified format. If
+            # they are missing, the file format changed: planning on it
+            # would miss every managed job and create duplicates.
+            raise SyncError(f"{path}: job {raw['id']} has no string name/prompt; unsupported jobs.json format", EXIT_STATE)
         schedule = raw.get("schedule")
         expr = schedule.get("expr") if isinstance(schedule, dict) else None
-        name, prompt, skills, enabled = raw.get("name"), raw.get("prompt"), raw.get("skills"), raw.get("enabled")
         complete = (
             isinstance(name, str) and isinstance(prompt, str) and isinstance(expr, str)
             and isinstance(skills, list) and all(isinstance(s, str) for s in skills)
@@ -486,6 +497,7 @@ def read_jobs_file(path: Path) -> list[Job]:
             marker=marker,
             complete=complete,
             damaged_marker=marker is None and MARKER_PREFIX in prompt_text,
+            damaged_preset=(m.group(1) if marker is None and (m := _DAMAGED_PRESET.search(prompt_text)) else None),
         ))
     return jobs
 
@@ -506,21 +518,29 @@ def cli_job_ids(profile_cmd: str) -> set[str]:
     return {m.group(1) for line in result.stdout.splitlines() if (m := _LIST_ID.match(line))}
 
 
-_SAFE_TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_TOKEN = re.compile(r"[A-Za-z0-9._-]+")
 LOCK_NAME = ".hermes-trading-agent-cron-sync.lock"
 
 
 def _acquire_lock(profile_dir: Path):
     """Hold an exclusive lock for the apply run, so two syncs cannot both
     plan `create` from the same jobs.json snapshot."""
-    import fcntl
-
-    handle = open(profile_dir / LOCK_NAME, "a+", encoding="utf-8")
+    # The lock file is left in place on purpose: removing it would race with
+    # a second run that already opened it.
+    try:
+        import fcntl
+    except ImportError as exc:  # pragma: no cover - non-POSIX
+        raise SyncError("file locking (fcntl) is unavailable on this platform", EXIT_STATE) from exc
+    path = profile_dir / LOCK_NAME
+    try:
+        handle = open(path, "a+", encoding="utf-8")
+    except OSError as exc:
+        raise SyncError(f"cannot open the sync lock {path}: {exc}", EXIT_STATE) from exc
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
         handle.close()
-        raise SyncError(f"another cron sync holds {profile_dir / LOCK_NAME}; wait for it and re-run", EXIT_STATE) from exc
+        raise SyncError(f"another cron sync holds {path}; wait for it and re-run", EXIT_STATE) from exc
     return handle
 
 
@@ -643,7 +663,8 @@ def plan(
         strays = [
             j for j in jobs
             if (j.marker is None or j.marker["preset"] not in known)
-            and (j.name == want.name or _first_line(j.prompt) == want.first_line)
+            and (j.name == want.name or _first_line(j.prompt) == want.first_line
+                 or (j.damaged_marker and j.damaged_preset == want.slug))
         ]
         if len(owned) > 1:
             ids = ", ".join(j.id for j in owned)
@@ -763,7 +784,7 @@ def _run(args: argparse.Namespace) -> int:
     profile_cmd = os.environ.get("HERMES_PROFILE_CMD", "trading-research-assistant")
     deliver = os.environ.get("HERMES_CRON_DELIVER") or "local"
     profile = args.profile or Path(profile_cmd).name
-    if not _SAFE_TOKEN.match(profile):
+    if not _SAFE_TOKEN.fullmatch(profile) or profile in (".", ".."):
         raise SyncError(f"profile name {profile!r} must match {_SAFE_TOKEN.pattern} (it is written into the marker)", EXIT_CONFIG)
     jobs_file = args.jobs_file or default_jobs_file(profile)
 
@@ -775,6 +796,8 @@ def _run(args: argparse.Namespace) -> int:
 
     check_hermes_version(profile_cmd, args.dry_run, args.allow_unverified_hermes)
     profile_dir = jobs_file.parent.parent
+    if not args.dry_run and (jobs_file.name != "jobs.json" or jobs_file.parent.name != "cron"):
+        raise SyncError(f"--jobs-file must be <profile>/cron/jobs.json for an apply run, got {jobs_file}", EXIT_STATE)
     if not args.dry_run and not profile_dir.is_dir():
         raise SyncError(
             f"profile directory {profile_dir} (from {jobs_file}) does not exist. Pass --profile / "
@@ -782,6 +805,15 @@ def _run(args: argparse.Namespace) -> int:
             EXIT_STATE,
         )
     lock = None if args.dry_run else _acquire_lock(profile_dir)
+    try:
+        return _sync(args, presets, all_presets, profile, profile_cmd, deliver, jobs_file,
+                     report_timezone, cts_revision)
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+def _sync(args, presets, all_presets, profile, profile_cmd, deliver, jobs_file, report_timezone, cts_revision) -> int:
     jobs = read_jobs_file(jobs_file)
     listed = cli_job_ids(profile_cmd)
     on_file = {j.id for j in jobs}
@@ -836,7 +868,8 @@ def _run(args: argparse.Namespace) -> int:
         # whether the look-alike jobs are leftovers.
         sys.stderr.write("WARNING: other jobs look like managed presets; see # WARNING lines.\n")
     if counts["skip-adopt"]:
-        sys.stderr.write("NOTE: jobs from before HERMES-03a were not taken over; see # REASON lines (--adopt-legacy).\n")
+        sys.stderr.write("NOTE: jobs from before HERMES-03a were not taken over, so those presets are not synced; see # REASON lines (--adopt-legacy).\n")
+        return EXIT_CONFLICT
     if not args.dry_run:
         print(f"Done. Run: {profile_cmd} cron list --all")
     return EXIT_OK
