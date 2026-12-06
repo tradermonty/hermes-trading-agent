@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Reconcile PR #3 input-freshness rules with the merged morning/evening provenance contract: shared table and status vocabulary, timestamp/calendar semantics, current-format acceptance audit, and exact-source snapshots for historical inference evidence.
 
+### Project name and scope
+
+- Repository renamed to `tradermonty/hermes-trading-agent` (from `hermes-trading-research-agent-work-package`). Display name: "TradeMonty Trading Agent for Hermes". GitHub redirects the old repository URL; the old GitHub Pages URL no longer resolves, and the landing page moves to https://tradermonty.github.io/hermes-trading-agent/.
+- README (EN/JA) states the purpose and a staged scope: research and review (current release), monitoring and order drafts (planned), optional execution by a separate controlled component (planned). The current release still places no orders, and brokerage access stays paper/read-only.
+- Install and clone instructions, landing page links, `PACKAGE_MANIFEST.md` and the release playbook use the new URL. Historical verification records keep the URL that was used at the time.
+- Unchanged: Hermes profile name `trading-research-assistant`, `SOUL.md`, safety tests, and the Python distribution name in `pyproject.toml`.
+
 ### Fixed
 
 - Operational follow-up: preserve the human-owned buy/sell decision boundary while making SOUL load under Hermes v0.17 context scanning; require screen status/date inside affected sections; correct acceptance audits for nested macro headings, explicit negative claims and run_cutoff spelling. Fresh generation, isolated scheduled runs and pre-cutover provider evidence are recorded under `docs/verification/2026-11-19-operational.md`; production model compatibility remains unresolved.

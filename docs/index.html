@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Turn Hermes Agent into a disciplined US equity trading research assistant powered by Claude Trading Skills.">
-  <title>Hermes Trading Research Agent</title>
+  <meta name="description" content="A personal trading agent for Hermes powered by Claude Trading Skills. The current release covers research, journaling and review, and does not place orders.">
+  <title>TradeMonty Trading Agent for Hermes</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@300;400;500;600&family=Source+Code+Pro:wght@400;500;700&display=swap" rel="stylesheet">
@@ -169,7 +169,7 @@
 <body>
   <header class="nav">
     <div class="container nav-inner">
-      <a class="brand" href="#top" aria-label="Hermes Trading Research Agent home"><span class="brand-mark">HT</span><span>Hermes Trading Research Agent</span></a>
+      <a class="brand" href="#top" aria-label="TradeMonty Trading Agent for Hermes home"><span class="brand-mark">HT</span><span>TradeMonty Trading Agent for Hermes</span></a>
       <nav class="nav-links" aria-label="Primary navigation">
         <a href="#why">Why it helps</a>
         <a href="#commands">Routines</a>
@@ -178,7 +178,7 @@
       </nav>
       <div class="nav-actions">
         <div class="lang-switch" aria-label="Language links"><a href="#en">EN</a><a href="#ja">日本語</a></div>
-        <a class="button primary" href="https://github.com/tradermonty/hermes-trading-research-agent-work-package">GitHub</a>
+        <a class="button primary" href="https://github.com/tradermonty/hermes-trading-agent">GitHub</a>
       </div>
     </div>
   </header>
@@ -196,7 +196,7 @@
           </div>
           <div class="trust-row" aria-label="Key properties">
             <span class="pill">Human decision gate</span>
-            <span class="pill">No auto-trading</span>
+            <span class="pill">No order placement in the current release</span>
             <span class="pill">Degraded mode without optional keys</span>
             <span class="pill">Cron-ready routines</span>
           </div>
@@ -239,7 +239,7 @@
         <div class="grid-3">
           <div class="dark-card"><h3>Canonical skills stay upstream</h3><p>Skill names and workflows are resolved from tradermonty/claude-trading-skills wherever possible.</p></div>
           <div class="dark-card"><h3>Hermes adds the operating layer</h3><p>Profiles, slash commands, scheduled briefs, tool routing, provider choice, and gateway delivery become part of your personal assistant.</p></div>
-          <div class="dark-card"><h3>Safety is product design</h3><p>The profile is a research/process assistant: no hidden jobs, no order placement, no profit promises, and no signal-service UX.</p></div>
+          <div class="dark-card"><h3>Safety is product design</h3><p>The profile is a research/process assistant: no hidden jobs, and no order placement in the current release, no profit promises, and no signal-service UX.</p></div>
         </div>
       </div>
     </section>
@@ -287,8 +287,8 @@ hermes setup
 hermes
 
 # Then paste this into Hermes:
-Please install the Hermes Trading Research Agent profile from
-https://github.com/tradermonty/hermes-trading-research-agent-work-package
+Please install the TradeMonty Trading Agent for Hermes profile from
+https://github.com/tradermonty/hermes-trading-agent
 using the upstream skills repo
 https://github.com/tradermonty/claude-trading-skills
 
@@ -309,8 +309,8 @@ hermes setup
 
 # 2. Clone the trading skills and this profile
 git clone https://github.com/tradermonty/claude-trading-skills.git
-git clone https://github.com/tradermonty/hermes-trading-research-agent-work-package.git
-cd hermes-trading-research-agent-work-package
+git clone https://github.com/tradermonty/hermes-trading-agent.git
+cd hermes-trading-agent
 
 # 3. Link upstream skills and install the profile
 export CLAUDE_TRADING_SKILLS_REPO="$(realpath ../claude-trading-skills)"
@@ -397,8 +397,8 @@ hermes setup
 hermes
 
 # 次に、Hermesへこの依頼文を貼り付け:
-以下のHermes Trading Research Agent profileを導入してください。
-https://github.com/tradermonty/hermes-trading-research-agent-work-package
+以下のTradeMonty Trading Agent for Hermes profileを導入してください。
+https://github.com/tradermonty/hermes-trading-agent
 
 上流スキルリポジトリはこちらです。
 https://github.com/tradermonty/claude-trading-skills
@@ -414,8 +414,8 @@ hermes setup
 
 # 2. 上流スキルとこのプロファイルをclone
 git clone https://github.com/tradermonty/claude-trading-skills.git
-git clone https://github.com/tradermonty/hermes-trading-research-agent-work-package.git
-cd hermes-trading-research-agent-work-package
+git clone https://github.com/tradermonty/hermes-trading-agent.git
+cd hermes-trading-agent
 
 # 3. 上流スキルの場所を指定してprofile install
 export CLAUDE_TRADING_SKILLS_REPO="$(realpath ../claude-trading-skills)"
@@ -429,15 +429,15 @@ cp ~/.hermes/profiles/trading-research-assistant/.env.EXAMPLE \
 # 5. 起動して寄り付き前ルーチンを実行
 trading-research-assistant chat
 # チャット内で: /pre-market-routine</code></pre></div>
-        <div class="hero-actions"><a class="button primary" href="https://github.com/tradermonty/hermes-trading-research-agent-work-package">GitHubで見る</a><a class="button secondary" href="https://github.com/tradermonty/claude-trading-skills">上流のClaude Trading Skillsを見る</a></div>
+        <div class="hero-actions"><a class="button primary" href="https://github.com/tradermonty/hermes-trading-agent">GitHubで見る</a><a class="button secondary" href="https://github.com/tradermonty/claude-trading-skills">上流のClaude Trading Skillsを見る</a></div>
       </div>
     </section>
   </main>
 
   <footer class="footer">
     <div class="container footer-grid">
-      <div><strong>Hermes Trading Research Agent</strong><br>Research, journaling, and risk-review workflows for human traders.</div>
-      <div><a href="https://github.com/tradermonty/hermes-trading-research-agent-work-package">Repository</a> · <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent GitHub</a> · <a href="https://hermes-agent.nousresearch.com/docs">Hermes Docs</a> · <a href="https://github.com/tradermonty/claude-trading-skills">Claude Trading Skills</a></div>
+      <div><strong>TradeMonty Trading Agent for Hermes</strong><br>Research, journaling, and risk-review workflows for human traders.</div>
+      <div><a href="https://github.com/tradermonty/hermes-trading-agent">Repository</a> · <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent GitHub</a> · <a href="https://hermes-agent.nousresearch.com/docs">Hermes Docs</a> · <a href="https://github.com/tradermonty/claude-trading-skills">Claude Trading Skills</a></div>
     </div>
   </footer>
 </body>

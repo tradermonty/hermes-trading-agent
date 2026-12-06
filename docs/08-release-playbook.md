@@ -68,7 +68,7 @@ trap '
 ' EXIT
 
 # Public install path
-hermes profile install github.com/tradermonty/hermes-trading-research-agent-work-package \
+hermes profile install github.com/tradermonty/hermes-trading-agent \
   --name "$TEST_PROFILE_NAME" --alias -y
 "$TEST_PROFILE_NAME" config set model    claude-opus-4-7
 "$TEST_PROFILE_NAME" config set provider anthropic
