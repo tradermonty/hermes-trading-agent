@@ -116,6 +116,7 @@ trading-research-assistant chat
   - `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY` (`config set provider` で指定した値と一致させる)。
 - **任意**:
   - Alpaca — 初期値は paper / read-only です。Alpaca のキーは profile の `.env` に書きません。Alpaca のキーはどれも発注できるため、別の OS ユーザーが所有する broker adapter の資格情報ファイルに置きます。モードは `HERMES_TRADING_CONFIG` の `broker.environment` と `broker.access` で指定します。これは `ALPACA_PAPER` に代わる設定です。設定と移行の手順は [docs/10-runtime-integration.md](docs/10-runtime-integration.md#broker-settings-and-the-credential-boundary-hermes-02b) を参照してください。
+  - Alpaca の参照取得は runtime の `[alpaca]` extra で使えます。broker adapter の OS ユーザーで `hermes-trading alpaca capture` を実行すると、口座、保有、注文、Activities、カレンダー、時計を取得し、取得原本と capture manifest を保存します。adapter が送れるのは許可した GET だけです。実際の Paper 口座での確認はまだ行っていません。詳しくは [docs/10-runtime-integration.md](docs/10-runtime-integration.md#alpaca-account-observation-hermes-04a) を参照してください。
 
 ---
 
@@ -190,7 +191,7 @@ HERMES-03b から、3つの時刻帯を分けて扱います。
 
 - **スケジュール**: `data/schedule-presets.yaml` の cron expression は `schedule_timezone`（`America/Los_Angeles`）で書いています。Hermes v0.17.0 には job ごとの `--tz` フラグがありません。job を発火させる gateway は、profile の `config.yaml` のトップレベル `timezone`、`HERMES_TIMEZONE`、ホスト OS の local timezone の順で解釈します。`cron create` と `cron edit` が次回実行時刻を保存するときは、`HERMES_TIMEZONE` が先に使われます。この profile は `timezone: America/Los_Angeles` を同梱しているので、どのホストでもロサンゼルス時刻で発火します。この設定は Hermes の時計そのものなので、チャットで agent に伝わる日付や cron 出力のファイル名もこの時刻帯になります。この変更より前に導入した profile は、更新しても既存の `config.yaml` が残ります。一度だけ `trading-research-assistant config set timezone America/Los_Angeles` を実行し、gateway を再起動してください。Hermes は時刻帯をプロセスごとに一度だけ読みます。
 - **表示**: レポートのラベルは `display_timezone`（既定は `America/Los_Angeles`）です。`HERMES_TRADING_TIMEZONE` はラベルだけを変え、cron の発火時刻には影響しません。
-- **市場**: runtime の `hermes-trading market session` が、市場カレンダーをもとに取引日、休場、半日取引を `America/New_York` で判定します。カレンダーが未設定なら degraded を返し、平日というだけで市場が開いているとは扱いません。定時の prompt はまだこのコマンドを呼んでおらず、取引日の判断はレポート側が行っています。prompt への接続と Alpaca の実カレンダー（HERMES-04a）は後続の作業です。
+- **市場**: runtime の `hermes-trading market session` が、市場カレンダーをもとに取引日、休場、半日取引を `America/New_York` で判定します。カレンダーが未設定なら degraded を返し、平日というだけで市場が開いているとは扱いません。定時の prompt はまだこのコマンドを呼んでおらず、取引日の判断はレポート側が行っています。prompt への接続と、Alpaca の取得結果を読むカレンダー provider は後続の作業です。
 
 Hermes が使う時刻帯が `schedule_timezone` と違うときは、`cron-setup/create_cron_jobs.sh` と `hermes-trading doctor --profile-root` が警告します。gateway が発火させる時刻帯と、`cron create` が次回実行時刻を保存する時刻帯の両方を確認します。どちらも設定ファイルを見ており、動いている gateway は見ていません。変更したら gateway を再起動してください。詳細は `cron-setup/README.md` と `docs/03-hermes-compatibility-notes.md`。
 

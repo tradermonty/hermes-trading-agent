@@ -136,7 +136,10 @@ def build_calendar_provider(settings: MarketSettings) -> tuple[CalendarProvider 
     if settings.calendar_provider == "fixture":
         return FixtureCalendarProvider(settings.calendar_fixture), ""
     if settings.calendar_provider == "alpaca":
-        return None, "Alpaca calendar needs the broker adapter, which arrives in HERMES-04a"
+        return None, (
+            "Alpaca calendar provider is not wired yet: HERMES-04a captures GET /v2/calendar "
+            "(`hermes-trading alpaca capture`), but reading those captures as a provider is a follow-up"
+        )
     return None, "market calendar not configured (market.calendar.provider)"
 
 

@@ -82,10 +82,28 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
+      # [alpaca] brings alpaca-py for the HERMES-04a adapter tests. Every
+      # adapter test uses a fake transport; CI never contacts Alpaca.
       - name: Install runtime with test extras (non-editable)
         run: |
           python -m pip install -U pip
-          python -m pip install "./runtime[dev]"
+          python -m pip install "./runtime[dev,alpaca]"
+
+      - name: Read pinned claude-trading-skills revision
+        id: lock
+        run: |
+          set -euo pipefail
+          revision="$(python scripts/check_compatibility_lock.py --print-revision)"
+          echo "revision=${revision}" >> "$GITHUB_OUTPUT"
+
+      # The adapter hands positions to the CTS normalizer and comparator
+      # (portfolio-manager scripts); their contract tests run against the pin.
+      - name: Checkout claude-trading-skills (pinned revision)
+        uses: actions/checkout@v6
+        with:
+          repository: tradermonty/claude-trading-skills
+          ref: ${{ steps.lock.outputs.revision }}
+          path: claude-trading-skills
 
       # HERMES-02b credential boundary, checked with real users and modes:
       # a file owned by a separate system user, mode 0600, in a 0700 dir.
@@ -115,6 +133,9 @@ jobs:
           HERMES_BOUNDARY_TEST_READABLE_FILE: /srv/hermes-broker-open/alpaca.env
           HERMES_BOUNDARY_TEST_TRAVERSABLE_FILE: /srv/hermes-broker-traversable/alpaca.env
           HERMES_REQUIRE_BOUNDARY_TEST: "1"
+          HERMES_REQUIRE_ALPACA: "1"
+          CLAUDE_TRADING_SKILLS_REPO: ${{ github.workspace }}/claude-trading-skills
+          HERMES_REQUIRE_UPSTREAM: "1"
         run: python -m pytest -q -ra --import-mode=importlib
 
       - name: Build wheel and run it outside the checkout

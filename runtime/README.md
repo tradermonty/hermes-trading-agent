@@ -10,6 +10,9 @@ hermes-trading doctor            # key-free diagnosis
 hermes-trading example           # synthetic example, no API keys
 hermes-trading state init        # create the profile-external state layout
 hermes-trading market session    # New York market state; degraded without a calendar
+# with the [alpaca] extra, as the broker adapter's user (read-only, no orders):
+hermes-trading alpaca capture    # account, positions, orders, activities, calendar, clock
+hermes-trading alpaca normalize --capture <id>   # CTS normalizer on a complete capture
 ```
 
 Design, settings and the upgrade/rollback procedure are in

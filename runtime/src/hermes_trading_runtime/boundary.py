@@ -195,7 +195,7 @@ def check_credentials_file(path: Path | None) -> BoundaryResult:
         return BoundaryResult(
             Status.NOT_CONFIGURED,
             "broker.credentials_file is not set; no broker credentials are configured "
-            "(the broker adapter arrives in HERMES-04a)",
+            "(the read-only Alpaca adapter reads it when `hermes-trading alpaca capture` runs as the broker user)",
         )
     uid = os.geteuid()
     if uid == 0:

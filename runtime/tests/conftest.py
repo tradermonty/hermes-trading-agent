@@ -6,10 +6,27 @@ shell or profile .env can never leak into a test or be written to.
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
+
+# Test helpers (alpaca_fakes) live next to the tests; importlib import mode
+# does not put this directory on sys.path by itself.
+sys.path.insert(0, str(Path(__file__).parent))
+
+
+def require_alpaca() -> None:
+    """Skip without alpaca-py, unless HERMES_REQUIRE_ALPACA=1 (CI), where it fails."""
+    import os
+
+    try:
+        import alpaca  # noqa: F401
+    except ImportError:
+        if os.environ.get("HERMES_REQUIRE_ALPACA") == "1":
+            pytest.fail("HERMES_REQUIRE_ALPACA=1 but alpaca-py is not installed")
+        pytest.skip("alpaca-py is the [alpaca] extra (HERMES_REQUIRE_ALPACA=1 makes this fail)")
 
 
 @pytest.fixture

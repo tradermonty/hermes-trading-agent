@@ -1,0 +1,126 @@
+"""Read-only HTTP transport for the Alpaca Trading API.
+
+The SDK client's ``requests`` session is replaced by ``ReadOnlySession``.
+It lets a request through only when it is a GET over HTTPS to the configured
+trading host and to one of the allowlisted paths. Everything else (orders,
+cancels, liquidation, account configuration, watchlists, any other path or
+host) raises ``MutationRefused`` before a byte leaves the process. The check
+runs twice: in ``Session.request`` and again in the mounted transport
+adapter's ``send``, so a prepared request sent with ``Session.send`` is
+checked too. The session refuses to mount another adapter.
+
+Every response that passes is handed to a recorder with its raw body bytes,
+so captures keep exactly what Alpaca returned.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+
+import requests
+from requests.adapters import BaseAdapter, HTTPAdapter
+
+# Personal Trading API paths this adapter may read (HERMES-04a scope).
+ALLOWED_GET_PATHS = frozenset(
+    {
+        "/v2/account",
+        "/v2/positions",
+        "/v2/orders",
+        "/v2/account/activities",
+        "/v2/calendar",
+        "/v2/clock",
+    }
+)
+# Response headers kept with a capture (no auth material is ever in them).
+KEPT_HEADERS = ("Date", "X-Request-ID", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After")
+
+
+class MutationRefused(RuntimeError):
+    """A request outside the read allowlist was attempted and not sent."""
+
+
+@dataclass
+class RecordedResponse:
+    status: int
+    body: bytes
+    headers: dict[str, str]
+    path: str
+    query: str
+    received_at: datetime
+
+
+def check_request(method: str | None, url: str | None, host: str) -> None:
+    method = (method or "").upper()
+    if method != "GET":
+        raise MutationRefused(f"{method or '?'} refused: the Alpaca adapter is read-only (GET only)")
+    parts = urlsplit(url or "")
+    if parts.scheme != "https" or parts.hostname != host or parts.port not in (None, 443):
+        raise MutationRefused(f"GET {parts.scheme}://{parts.netloc} refused: only https://{host} is allowed")
+    if parts.username or parts.password:
+        raise MutationRefused("credentials in the URL are refused")
+    if parts.path not in ALLOWED_GET_PATHS:
+        raise MutationRefused(f"GET {parts.path} refused: not in the read allowlist")
+
+
+class _GuardedAdapter(BaseAdapter):
+    def __init__(self, inner: BaseAdapter, host: str, recorder: Callable[[RecordedResponse], None],
+                 clock: Callable[[], datetime]):
+        super().__init__()
+        self._clock = clock
+        self._inner = inner
+        self._host = host
+        self._recorder = recorder
+
+    def send(self, request, **kwargs):  # noqa: ANN001 - requests adapter signature
+        check_request(request.method, request.url, self._host)
+        response = self._inner.send(request, **kwargs)
+        body = response.content  # read once; requests caches it for the caller
+        parts = urlsplit(request.url)
+        self._recorder(
+            RecordedResponse(
+                status=response.status_code,
+                body=body or b"",
+                headers={k: response.headers[k] for k in KEPT_HEADERS if k in response.headers},
+                path=parts.path,
+                query=parts.query,
+                received_at=self._clock(),
+            )
+        )
+        return response
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+class ReadOnlySession(requests.Session):
+    """A ``requests`` session that can only perform allowlisted GETs."""
+
+    def __init__(
+        self,
+        host: str,
+        recorder: Callable[[RecordedResponse], None],
+        inner: BaseAdapter | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ):
+        super().__init__()
+        self._host = host
+        self.adapters.clear()
+        guarded = _GuardedAdapter(inner or HTTPAdapter(), host, recorder, clock)
+        super().mount("https://", guarded)
+        super().mount("http://", guarded)  # so plain http reaches the guard and is refused
+        self._sealed = True
+
+    def mount(self, prefix, adapter):  # noqa: ANN001 - requests signature
+        if getattr(self, "_sealed", False):
+            raise MutationRefused("the read-only session does not accept another transport adapter")
+        super().mount(prefix, adapter)
+
+    def request(self, method, url, *args, **kwargs):  # noqa: ANN001 - requests signature
+        check_request(method, url, self._host)
+        return super().request(method, url, *args, **kwargs)
+
+    def send(self, request, **kwargs):  # noqa: ANN001 - requests signature
+        check_request(request.method, request.url, self._host)
+        return super().send(request, **kwargs)
