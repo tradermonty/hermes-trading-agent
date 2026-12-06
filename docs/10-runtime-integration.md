@@ -263,14 +263,17 @@ The boundary is an operating-system one:
    placeholder Alpaca MCP entry that passed them to a child process. The
    working connection path arrives with the adapter in HERMES-04a.
 2. The keys sit in `broker.credentials_file`, owned by a separate OS user
-   (the broker adapter's user), mode `0600`, in a directory the research
-   user cannot traverse.
+   (the broker adapter's user), mode `0600`. A directory the research user
+   cannot traverse is recommended, not required.
 3. `hermes-trading doctor`, run as the research user, checks it with the real
-   uid and real permissions: it fails if the process runs as root, if the
-   path is not a regular file, if the research user owns the file (it could
-   `chmod` it back), if the research user owns the directory that blocks
-   access to it, or if `open()` succeeds. A separate process is not accepted
-   as isolation.
+   uid and real permissions: it fails if the process runs as root, if any
+   component of the path is a symlink, if any directory on the path is owned
+   by the research user or writable by it without the sticky bit (it could
+   swap the file), if the path is not a regular file, if the research user
+   owns the file (it could `chmod` it back), or if `open()` succeeds. When a
+   directory owned by another user blocks access, the file's existence cannot
+   be verified from the research side and doctor says so. A separate process
+   is not accepted as isolation.
 
 Setup on Linux (NOT_RUN on a real host in HERMES-02b; CI runs the same steps
 in a throwaway runner):
@@ -302,8 +305,8 @@ Doctor checks added in runtime 0.2.0:
 | Check | OK | ERROR |
 |---|---|---|
 | `broker_config` | settings valid (`WARN` while a legacy `ALPACA_PAPER` is in use) | invalid or contradicting settings |
-| `credential_exposure` | no broker key names in the environment or the Hermes home `.env`; with `--profile-root` also none in the profile `.env`, `terminal.env_passthrough` or any `env` mapping of `config.yaml` (for example `mcp_servers.<name>.env`) | names of the variables found; values are only tested for emptiness and never reported. `WARN` when the profile `config.yaml` cannot be parsed |
-| `credential_boundary` | regular file, other owner, not readable; or not inspectable because a directory owned by another user blocks it (`NOT_CONFIGURED` when unset or missing) | root, not a regular file, owned by the research user (file or blocking directory), or readable |
+| `credential_exposure` | no broker key names in the environment or `$HERMES_HOME/.env` (default `~/.hermes/.env`); only with `--profile-root` also none in the profile `.env`, `terminal.env_passthrough` or any `env` mapping of `config.yaml` (for example `mcp_servers.<name>.env`) | names of the variables found; values are only tested for emptiness and never reported. `WARN` when the profile `config.yaml` cannot be parsed |
+| `credential_boundary` | regular file, other owner, not readable; or not inspectable because a directory owned by another user blocks it (`NOT_CONFIGURED` when unset or missing) | root, symlink on the path, a directory on the path owned by or writable by the research user, not a regular file, owned by the research user, or readable. `NOT_CONFIGURED` with "skipped" when `broker_config` is invalid |
 
 ### Migration from 0.1.x
 

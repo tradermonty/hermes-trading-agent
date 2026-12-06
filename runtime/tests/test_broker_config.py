@@ -307,3 +307,16 @@ def test_shell_and_profile_env_disagreeing_is_rejected(env, tmp_path):
     env["ALPACA_PAPER"] = "false"
     with pytest.raises(BrokerConfigError, match="contradicts"):
         load_broker_settings(env, root)
+
+
+def test_complex_yaml_key_is_a_config_error_not_a_crash(env, tmp_path):
+    path = _write(tmp_path / "c.yaml", "? [a]\n: 1\n")
+    env[CONFIG_ENV] = str(path)
+    with pytest.raises(BrokerConfigError):
+        load_broker_settings(env)
+
+
+def test_v2_suffix_gets_a_hint(env):
+    env["APCA_API_BASE_URL"] = "https://paper-api.alpaca.markets/v2"
+    with pytest.raises(BrokerConfigError, match="drop the /v2 suffix"):
+        load_broker_settings(env)

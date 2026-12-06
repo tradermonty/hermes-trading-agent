@@ -292,6 +292,10 @@ def _broker_checks(env: Mapping[str, str], root: Path | None) -> list[Check]:
     if settings is not None:
         result = boundary.check_credentials_file(settings.credentials_file)
         checks.append(Check("credential_boundary", result.status, result.detail))
+    else:
+        checks.append(
+            Check("credential_boundary", Status.NOT_CONFIGURED, "skipped: broker_config is invalid")
+        )
     return checks
 
 

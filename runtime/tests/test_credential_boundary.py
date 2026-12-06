@@ -26,6 +26,7 @@ from hermes_trading_runtime.doctor import Status, render_text, run_doctor
 
 CROSS_USER_FILE_ENV = "HERMES_BOUNDARY_TEST_FILE"
 CROSS_USER_READABLE_ENV = "HERMES_BOUNDARY_TEST_READABLE_FILE"
+CROSS_USER_TRAVERSABLE_ENV = "HERMES_BOUNDARY_TEST_TRAVERSABLE_FILE"
 REQUIRE_CROSS_USER_ENV = "HERMES_REQUIRE_BOUNDARY_TEST"
 not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root can read every file; run as a normal user")
 
@@ -255,7 +256,58 @@ def test_research_owned_directory_blocking_access_is_rejected(tmp_path):
 def test_non_regular_file_is_rejected(tmp_path):
     result = check_credentials_file(tmp_path)
     assert result.status is Status.ERROR
-    assert "regular file" in result.detail
+
+
+def test_parent_that_is_a_file_is_reported_not_raised(tmp_path):
+    (tmp_path / "plain").write_text("x")
+    result = check_credentials_file(tmp_path / "plain" / "alpaca.env")
+    assert result.status in (Status.ERROR, Status.NOT_CONFIGURED)
+
+
+@not_root
+def test_writable_or_symlinked_directory_chain_is_rejected(tmp_path, monkeypatch):
+    # Pretend another user owns everything, so only writability and links decide.
+    real_lstat = os.lstat
+
+    class _Other:
+        def __init__(self, info):
+            self._info = info
+
+        def __getattr__(self, name):
+            return getattr(self._info, name)
+
+        st_uid = 54321
+
+    monkeypatch.setattr(os, "lstat", lambda p: _Other(real_lstat(p)))
+    target = tmp_path / "creds"
+    target.mkdir()
+    (target / "alpaca.env").write_text("x")
+    target.chmod(0o777)
+    # Only the target directory counts as writable; tmp_path's own parents
+    # belong to the test user and would otherwise be reported first.
+    real_access = os.access
+    monkeypatch.setattr(
+        os, "access", lambda p, mode, **kw: Path(p) == target if mode == os.W_OK else real_access(p, mode, **kw)
+    )
+    result = check_credentials_file(target / "alpaca.env")
+    assert result.status is Status.ERROR
+    assert "writable" in result.detail
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    target.chmod(0o755)
+    result = check_credentials_file(link / "alpaca.env")
+    assert result.status is Status.ERROR
+    assert "symlink" in result.detail
+
+
+def test_cross_user_file_in_a_traversable_directory_is_unreadable():
+    """CI: dir 0755 and file 0600, both another user's: the open() refusal path."""
+    path = _cross_user_path(CROSS_USER_TRAVERSABLE_ENV)
+    with pytest.raises(PermissionError):
+        path.read_bytes()
+    result = check_credentials_file(path)
+    assert result.status is Status.OK, result.detail
+    assert "not readable by uid" in result.detail
 
 
 def test_mcp_server_env_with_broker_keys_is_found(tmp_path):

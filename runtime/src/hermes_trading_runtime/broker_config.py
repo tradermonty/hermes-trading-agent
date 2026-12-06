@@ -18,6 +18,7 @@ Settings never hold secret values. Credentials stay with the broker adapter
 """
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -103,8 +104,11 @@ def _reject_unknown(section: Mapping, allowed: set[str], where: str) -> None:
 def _normalise_endpoint(value: object, environment: str, where: str) -> str:
     expected = EXPECTED_TRADING_ENDPOINTS[environment]
     if not isinstance(value, str) or value.rstrip("/") != expected:
+        hint = ""
+        if isinstance(value, str) and value.rstrip("/") == expected + "/v2":
+            hint = "; drop the /v2 suffix"
         raise BrokerConfigError(
-            f"{where}={value!r} is not the {environment} trading endpoint {expected}"
+            f"{where}={value!r} is not the {environment} trading endpoint {expected}{hint}"
         )
     return expected
 
@@ -143,6 +147,8 @@ def _construct_mapping(loader: _StrictLoader, node: yaml.MappingNode, deep: bool
     seen = set()
     for key_node, _ in node.value:
         key = loader.construct_object(key_node, deep=deep)
+        if not isinstance(key, (str, int, float, bool, type(None))):
+            raise BrokerConfigError(f"unsupported key type {type(key).__name__} (line {key_node.start_mark.line + 1})")
         if key in seen:
             raise BrokerConfigError(f"duplicate key {key!r} (line {key_node.start_mark.line + 1})")
         seen.add(key)
@@ -171,6 +177,9 @@ def _merge_profile_env(env: Mapping[str, str], profile_root: Path | None) -> Map
     from .boundary import read_env_file  # local import: boundary imports doctor_status only
 
     names = (LEGACY_PAPER_ENV, *ENDPOINT_ENV_NAMES)
+    dotenv = profile_root / ".env"
+    if dotenv.exists() and not os.access(dotenv, os.R_OK):
+        raise BrokerConfigError(f"{dotenv} exists but cannot be read; cannot check {LEGACY_PAPER_ENV}")
     from_file = {k: v for k, v in read_env_file(profile_root / ".env", names).items() if v != ""}
     merged = dict(env)
     for name, value in from_file.items():

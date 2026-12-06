@@ -151,12 +151,45 @@ def _blocking_ancestor(path: Path) -> tuple[Path, os.stat_result] | None:
     return None
 
 
+def _chain_problem(path: Path, uid: int, *, include_self: bool) -> str | None:
+    """Why the research user could replace *path* or one of its directories.
+
+    Walks from ``/`` down with ``lstat``: any symlink, or any directory the
+    research user owns or can write without the sticky bit, lets it swap the
+    file (or the directory holding it) for one of its own. Components it
+    cannot reach are skipped: it cannot touch those either.
+    """
+    parts = [*reversed(path.parents)] + ([path] if include_self else [])
+    for part in parts:
+        try:
+            info = os.lstat(part)
+        except PermissionError:
+            break
+        except OSError as exc:
+            return f"{part}: cannot check ({exc.strerror})"
+        if stat.S_ISLNK(info.st_mode):
+            return f"{part} is a symlink; use the real path so it cannot be redirected"
+        if part == path or not stat.S_ISDIR(info.st_mode):
+            continue
+        if info.st_uid == uid:
+            return (
+                f"{part} is owned by uid {uid}, the user running the research side; "
+                "it can rename or replace what is inside"
+            )
+        if os.access(part, os.W_OK) and not info.st_mode & stat.S_ISVTX:
+            return f"{part} is writable by uid {uid} without the sticky bit; it can replace what is inside"
+    return None
+
+
 def check_credentials_file(path: Path | None) -> BoundaryResult:
     """Can the user running this process read *path*, or take control of it?
 
-    OK only when this user is not root, does not own the file (or, when the
-    file cannot be looked at, the directory that blocks it), the file is a
-    regular file, and the open attempt is refused by the operating system.
+    OK only when this user is not root; no component of the path is a
+    symlink; no directory on the path is owned by, or (without the sticky
+    bit) writable by, this user; the file is a regular file owned by another
+    user; and the open attempt is refused by the operating system. When the
+    file cannot even be looked at, the same holds for the directory that
+    blocks it.
     """
     if path is None:
         return BoundaryResult(
@@ -171,7 +204,14 @@ def check_credentials_file(path: Path | None) -> BoundaryResult:
             "the research side runs as root, which can read any file; run it as an unprivileged user",
         )
     try:
-        info = path.stat()
+        return _check_file(path, uid)
+    except OSError as exc:  # NotADirectoryError, ELOOP, ...: report, never abort doctor
+        return BoundaryResult(Status.ERROR, f"{path}: cannot check ({exc.strerror or exc})")
+
+
+def _check_file(path: Path, uid: int) -> BoundaryResult:
+    try:
+        info = os.lstat(path)
     except FileNotFoundError:
         return BoundaryResult(Status.NOT_CONFIGURED, f"{path} does not exist")
     except PermissionError:
@@ -186,11 +226,17 @@ def check_credentials_file(path: Path | None) -> BoundaryResult:
                 "the research side; it can change the mode and read the file. "
                 "Give the directory to the broker adapter's user",
             )
+        problem = _chain_problem(directory, uid, include_self=True)
+        if problem:
+            return BoundaryResult(Status.ERROR, problem)
         return BoundaryResult(
             Status.OK,
             f"{path} cannot be inspected by uid {uid}: {directory} (owned by uid {dir_info.st_uid}) "
             "blocks access; existence not verified from this side",
         )
+    problem = _chain_problem(path, uid, include_self=True)
+    if problem:
+        return BoundaryResult(Status.ERROR, problem)
     if not stat.S_ISREG(info.st_mode):
         return BoundaryResult(Status.ERROR, f"{path} is not a regular file")
     if info.st_uid == uid:
@@ -206,8 +252,6 @@ def check_credentials_file(path: Path | None) -> BoundaryResult:
         return BoundaryResult(
             Status.OK, f"{path} is owned by uid {info.st_uid} and not readable by uid {uid}"
         )
-    except OSError as exc:
-        return BoundaryResult(Status.ERROR, f"{path}: cannot check ({exc.strerror})")
     return BoundaryResult(
         Status.ERROR,
         f"{path} is readable by uid {uid}, the user running the research side; "
