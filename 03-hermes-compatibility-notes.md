@@ -113,6 +113,13 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Restore `HOME`/`PATH` from saved originals in cleanup (otherwise subsequent phases run against a deleted HOME).
 
+### `profile update` replaces every shipped top-level directory (v0.17.0)
+
+`hermes_cli/profile_distribution.py::_copy_dist_payload` copies **every** top-level entry of the staged repo into the profile, not only `distribution_owned`, skipping only Hermes' user-owned names (`.env`, `auth.json`, `memories/`, `sessions/`, `state.db`, `logs/`, …). An existing directory of the same name is removed with `shutil.rmtree` before the copy. Consequences:
+
+- Anything written inside a shipped directory at runtime is lost on update. Hermes writes `cron/jobs.json` and `cron/output/`, and this repo ships `cron/`, so an update deletes registered jobs and run output. Reproduced on 2026-12-06 in an isolated `HOME`/`HERMES_HOME` (install from a local directory, write `cron/jobs.json`, `profile update` → file gone, `.env` kept). Workaround and fix plan: `docs/10-runtime-integration.md`; fix in HERMES-03a.
+- Runtime state therefore lives outside the profile (`HERMES_TRADING_STATE_DIR`, HERMES-02a), and the runtime venv must not be created inside `runtime/`.
+
 ### `model` / `provider` are root-level config keys
 
 `hermes config set inference.model claude-opus-4-7` does **not** affect the `Model:` field shown by `hermes config show`. The correct keys are `model` and `provider`:
