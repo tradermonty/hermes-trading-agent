@@ -69,6 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: new `runtime` job (3.11, 3.13) installs the package non-editable, runs `runtime/tests`, and runs `scripts/check_runtime_wheel.sh`. The script builds the wheel from a distributed copy of the tracked tree and runs import, doctor and the synthetic example outside any checkout. It then upgrades to a higher-version wheel, downgrades, uninstalls and reinstalls, checking that the run DB, job registry and tickets stay byte-identical. Profile-side behavior of `hermes profile update` was checked by hand in an isolated Hermes v0.17.0 home (docs/10).
 - Found and documented (not fixed here): Hermes v0.17.0 `profile update` replaces the profile's `cron/` directory, deleting `cron/jobs.json` and `cron/output/`. Back them up before updating (`docs/10-runtime-integration.md`); tracked as a strict xfail for HERMES-03a.
 
+### Project name and scope
+
+- Repository renamed to `tradermonty/hermes-trading-agent` (from `hermes-trading-research-agent-work-package`). Display name: "TradeMonty Trading Agent for Hermes". GitHub redirects the old repository URL; the old GitHub Pages URL no longer resolves, and the landing page moves to https://tradermonty.github.io/hermes-trading-agent/.
+- README (EN/JA) states the purpose and a staged scope: research and review (current release), monitoring and order drafts (planned), optional execution by a separate controlled component (planned). The current release still places no orders, and brokerage access stays paper/read-only.
+- Install and clone instructions, landing page links, `PACKAGE_MANIFEST.md` and the release playbook use the new URL. Historical verification records keep the URL that was used at the time.
+- Unchanged: Hermes profile name `trading-research-assistant`, `SOUL.md`, safety tests, and the Python distribution name in `pyproject.toml`.
+
 ### HERMES-01: monthly coach, required upstream checks in CI, workflow classification
 
 - `/monthly-performance-review` now runs `trade-performance-coach`. The skill was declared in `data/skill-mapping.yaml` but missing from the bundle, the cron preset and the prompt. Rule candidates are marked accept / modify / defer / journal-only. The human's approval records that decision; activating a rule stays a separate `pre-trade-discipline-gate` step.

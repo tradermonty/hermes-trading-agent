@@ -1,4 +1,4 @@
-# Hermes Trading Research Assistant 日本語README下書き
+# TradeMonty Trading Agent for Hermes 日本語README下書き
 
 このリポジトリは、Hermes Agent上で動くトレード用リサーチアシスタントのプロファイル配布パッケージです。
 
@@ -24,7 +24,7 @@
 ## インストール例
 
 ```bash
-hermes profile install github.com/tradermonty/hermes-trading-research-agent-work-package --name trading-research-assistant --alias -y
+hermes profile install github.com/tradermonty/hermes-trading-agent --name trading-research-assistant --alias -y
 trading-research-assistant chat
 ```
 
