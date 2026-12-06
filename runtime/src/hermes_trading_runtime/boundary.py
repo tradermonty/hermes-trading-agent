@@ -6,15 +6,16 @@ boundary is an operating-system one: the credentials file belongs to a
 different user and is not readable by the user running the research side.
 
 These checks look at real state only: the running user's effective uid, the
-file's owner, and whether ``open()`` succeeds. They report variable *names*
-and never return or print a value. A separate process is not treated as
-isolation.
+owners of the file and of the directory that blocks access, and whether
+``open()`` succeeds. They report variable *names* and never return or print
+a value. A separate process is not treated as isolation.
 """
 from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+import stat
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,57 +39,124 @@ class BoundaryResult:
     detail: str
 
 
+@dataclass(frozen=True)
+class ConfigScan:
+    """Broker secret names a profile ``config.yaml`` hands to the agent."""
+
+    names: tuple[str, ...]
+    problem: str | None = None  # set when the file could not be checked
+
+
 def exposed_secret_env_names(env: Mapping[str, str]) -> list[str]:
     """Broker secret variables set to a non-empty value in *env*."""
     return [name for name in BROKER_SECRET_ENV_NAMES if env.get(name)]
 
 
-def profile_passthrough_secret_names(profile_root: Path) -> list[str]:
-    """Broker secret names listed in the profile's ``terminal.env_passthrough``."""
-    config = profile_root / "config.yaml"
-    if not config.is_file():
-        return []
-    try:
-        data = yaml.safe_load(config.read_text()) or {}
-    except (OSError, yaml.YAMLError):
-        return []
-    terminal = data.get("terminal") if isinstance(data, Mapping) else None
-    passthrough = terminal.get("env_passthrough") if isinstance(terminal, Mapping) else None
-    if not isinstance(passthrough, list):
-        return []
-    listed = {str(item).strip() for item in passthrough}
-    return [name for name in BROKER_SECRET_ENV_NAMES if name in listed]
+def _walk_mapping_keys(node: object) -> Iterable[str]:
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            yield str(key)
+            yield from _walk_mapping_keys(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _walk_mapping_keys(item)
 
 
-def profile_env_secret_names(profile_root: Path) -> list[str]:
-    """Broker secret names assigned a non-empty value in the profile ``.env``.
+def scan_profile_config(profile_root: Path) -> ConfigScan:
+    """Broker secret names in ``terminal.env_passthrough`` or any ``env`` mapping.
 
-    The value is only tested for emptiness; it is not kept or returned.
+    ``hermes mcp add --env KEY=VALUE`` writes literal values under
+    ``mcp_servers.<name>.env``; any mapping key equal to a secret name counts.
+    A config that cannot be read or parsed is reported, not passed as clean.
     """
-    path = profile_root / ".env"
-    if not path.is_file():
-        return []
+    config = profile_root / "config.yaml"
+    if not config.exists():
+        return ConfigScan(())
+    try:
+        data = yaml.safe_load(config.read_text())
+    except OSError as exc:
+        return ConfigScan((), f"{config}: cannot read ({exc.strerror})")
+    except yaml.YAMLError as exc:
+        return ConfigScan((), f"{config}: not valid YAML ({exc.__class__.__name__})")
+    if data is None:
+        return ConfigScan(())
+    if not isinstance(data, Mapping):
+        return ConfigScan((), f"{config}: top level is not a mapping")
     found: set[str] = set()
+    terminal = data.get("terminal")
+    passthrough = terminal.get("env_passthrough") if isinstance(terminal, Mapping) else None
+    if passthrough is not None and not isinstance(passthrough, list):
+        return ConfigScan((), f"{config}: terminal.env_passthrough is not a list")
+    for item in passthrough or []:
+        if str(item).strip() in BROKER_SECRET_ENV_NAMES:
+            found.add(str(item).strip())
+    for key in _walk_mapping_keys(data):
+        if key in BROKER_SECRET_ENV_NAMES:
+            found.add(key)
+    return ConfigScan(tuple(n for n in BROKER_SECRET_ENV_NAMES if n in found))
+
+
+def profile_passthrough_secret_names(profile_root: Path) -> list[str]:
+    """Broker secret names the profile ``config.yaml`` hands to the agent."""
+    return list(scan_profile_config(profile_root).names)
+
+
+def read_env_file(path: Path, names: Iterable[str]) -> dict[str, str]:
+    """Values of *names* assigned in a dotenv file (quotes stripped).
+
+    Only call this for non-secret names (mode flags, endpoints).
+    """
+    wanted = set(names)
+    values: dict[str, str] = {}
     try:
         lines = path.read_text(errors="replace").splitlines()
     except OSError:
-        return []
+        return values
     for line in lines:
         if line.lstrip().startswith("#"):
             continue
         match = _ENV_LINE.match(line)
-        if not match or match.group(1) not in BROKER_SECRET_ENV_NAMES:
+        if match and match.group(1) in wanted:
+            value = match.group(2)
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            values[match.group(1)] = value
+    return values
+
+
+def env_file_secret_names(path: Path) -> list[str]:
+    """Broker secret names assigned a non-empty value in a dotenv file.
+
+    The value is only tested for emptiness; it is not kept or returned.
+    """
+    if not path.is_file():
+        return []
+    assigned = read_env_file(path, BROKER_SECRET_ENV_NAMES)
+    return [name for name in BROKER_SECRET_ENV_NAMES if assigned.get(name, "").strip("'\"")]
+
+
+def profile_env_secret_names(profile_root: Path) -> list[str]:
+    return env_file_secret_names(profile_root / ".env")
+
+
+def _blocking_ancestor(path: Path) -> tuple[Path, os.stat_result] | None:
+    """The deepest ancestor of *path* this user can stat (the one blocking access)."""
+    for parent in path.parents:
+        try:
+            return parent, parent.stat()
+        except PermissionError:
             continue
-        if match.group(2).strip("'\""):
-            found.add(match.group(1))
-    return [name for name in BROKER_SECRET_ENV_NAMES if name in found]
+        except OSError:
+            return None
+    return None
 
 
 def check_credentials_file(path: Path | None) -> BoundaryResult:
     """Can the user running this process read *path*, or take control of it?
 
-    OK only when this user is not root, does not own the file, and the open
-    attempt is refused by the operating system.
+    OK only when this user is not root, does not own the file (or, when the
+    file cannot be looked at, the directory that blocks it), the file is a
+    regular file, and the open attempt is refused by the operating system.
     """
     if path is None:
         return BoundaryResult(
@@ -107,8 +175,25 @@ def check_credentials_file(path: Path | None) -> BoundaryResult:
     except FileNotFoundError:
         return BoundaryResult(Status.NOT_CONFIGURED, f"{path} does not exist")
     except PermissionError:
-        info = None  # cannot even look at it: a parent directory blocks this user
-    if info is not None and info.st_uid == uid:
+        blocker = _blocking_ancestor(path)
+        if blocker is None:
+            return BoundaryResult(Status.ERROR, f"{path}: cannot find the directory that blocks access")
+        directory, dir_info = blocker
+        if dir_info.st_uid == uid:
+            return BoundaryResult(
+                Status.ERROR,
+                f"{directory} blocks access to {path} but is owned by uid {uid}, the user running "
+                "the research side; it can change the mode and read the file. "
+                "Give the directory to the broker adapter's user",
+            )
+        return BoundaryResult(
+            Status.OK,
+            f"{path} cannot be inspected by uid {uid}: {directory} (owned by uid {dir_info.st_uid}) "
+            "blocks access; existence not verified from this side",
+        )
+    if not stat.S_ISREG(info.st_mode):
+        return BoundaryResult(Status.ERROR, f"{path} is not a regular file")
+    if info.st_uid == uid:
         return BoundaryResult(
             Status.ERROR,
             f"{path} is owned by uid {uid}, the user running the research side; "
@@ -118,9 +203,8 @@ def check_credentials_file(path: Path | None) -> BoundaryResult:
         with path.open("rb"):
             pass
     except PermissionError:
-        owner = f"uid {info.st_uid}" if info is not None else "another user (parent not traversable)"
         return BoundaryResult(
-            Status.OK, f"{path} is owned by {owner} and not readable by uid {uid}"
+            Status.OK, f"{path} is owned by uid {info.st_uid} and not readable by uid {uid}"
         )
     except OSError as exc:
         return BoundaryResult(Status.ERROR, f"{path}: cannot check ({exc.strerror})")

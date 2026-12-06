@@ -9,6 +9,10 @@ The legacy ``ALPACA_PAPER`` flag is read strictly (``true`` / ``false``, any
 case) and only to migrate: it maps to ``environment`` and is refused when it
 contradicts the settings file.
 
+With a profile root, ``ALPACA_PAPER`` and the endpoint variables are also
+read from the profile ``.env`` (they are not secrets): the shipped profile no
+longer passes them through, so a value there would otherwise be ignored.
+
 Settings never hold secret values. Credentials stay with the broker adapter
 (``broker.credentials_file``, owned by another OS user); see ``boundary``.
 """
@@ -35,9 +39,14 @@ EXPECTED_TRADING_ENDPOINTS = {
 }
 # Environment variables Alpaca SDKs and older setups use to point at a
 # trading endpoint. Any of them that disagrees with the settings is refused.
-ENDPOINT_ENV_NAMES = ("APCA_API_BASE_URL", "ALPACA_BASE_URL", "ALPACA_ENDPOINT")
+# APCA_API_BASE_URL: alpaca-trade-api / alpaca-py convention. ALPACA_BASE_URL:
+# used by community MCP servers and older setups.
+ENDPOINT_ENV_NAMES = ("APCA_API_BASE_URL", "ALPACA_BASE_URL")
 
 _TOP_KEYS = {"broker", "execution"}
+# Sections of the same file planned by later work (work order section 8).
+# Accepted so one file serves every runtime version; not validated here.
+RESERVED_TOP_KEYS = {"strategies", "market_data", "delivery", "market", "display"}
 _BROKER_KEYS = {"provider", "environment", "access", "account_alias", "endpoint", "credentials_file"}
 _EXECUTION_KEYS = {"enabled"}
 
@@ -126,9 +135,28 @@ def _config_path(env: Mapping[str, str]) -> tuple[Path | None, bool]:
         raise BrokerConfigError(str(exc)) from exc
 
 
+class _StrictLoader(yaml.SafeLoader):
+    """SafeLoader that refuses duplicate keys (the last one would win silently)."""
+
+
+def _construct_mapping(loader: _StrictLoader, node: yaml.MappingNode, deep: bool = False):
+    seen = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in seen:
+            raise BrokerConfigError(f"duplicate key {key!r} (line {key_node.start_mark.line + 1})")
+        seen.add(key)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+
+
+_StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+
+
 def _read_file(path: Path) -> Mapping:
     try:
-        data = yaml.safe_load(path.read_text())
+        data = yaml.load(path.read_text(), Loader=_StrictLoader)  # noqa: S506 - SafeLoader subclass
+    except BrokerConfigError as exc:
+        raise BrokerConfigError(f"{path}: {exc}") from exc
     except yaml.YAMLError as exc:
         raise BrokerConfigError(f"{path}: not valid YAML ({exc.__class__.__name__})") from exc
     except OSError as exc:
@@ -136,14 +164,41 @@ def _read_file(path: Path) -> Mapping:
     return _mapping(data, str(path))
 
 
-def load_broker_settings(env: Mapping[str, str]) -> BrokerSettings:
+def _merge_profile_env(env: Mapping[str, str], profile_root: Path | None) -> Mapping[str, str]:
+    """Overlay non-secret broker flags from the profile ``.env``; refuse disagreement."""
+    if profile_root is None:
+        return env
+    from .boundary import read_env_file  # local import: boundary imports doctor_status only
+
+    names = (LEGACY_PAPER_ENV, *ENDPOINT_ENV_NAMES)
+    from_file = {k: v for k, v in read_env_file(profile_root / ".env", names).items() if v != ""}
+    merged = dict(env)
+    for name, value in from_file.items():
+        current = env.get(name)
+        if current not in (None, "") and current != value:
+            raise BrokerConfigError(
+                f"{name}={current!r} in this environment contradicts {name}={value!r} in {profile_root / '.env'}"
+            )
+        merged[name] = value
+    return merged
+
+
+def load_broker_settings(env: Mapping[str, str], profile_root: Path | None = None) -> BrokerSettings:
+    env = _merge_profile_env(env, profile_root)
     path, explicit = _config_path(env)
     legacy = _legacy_environment(env)
     warnings: list[str] = []
+    try:
+        exists = path is not None and path.exists()
+        is_file = exists and path.is_file()
+    except OSError as exc:
+        raise BrokerConfigError(f"{path}: cannot check ({exc.strerror})") from exc
+    if exists and not is_file:
+        raise BrokerConfigError(f"{path} exists but is not a regular file")
 
-    if path is not None and path.is_file():
+    if is_file:
         data = _read_file(path)
-        _reject_unknown(data, _TOP_KEYS, str(path))
+        _reject_unknown(data, _TOP_KEYS | RESERVED_TOP_KEYS, str(path))
         broker = _mapping(data.get("broker"), "broker")
         if "broker" not in data:
             raise BrokerConfigError(f"{path}: broker section is required")

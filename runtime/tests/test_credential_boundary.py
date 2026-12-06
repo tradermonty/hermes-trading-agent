@@ -25,8 +25,24 @@ from hermes_trading_runtime.boundary import (
 from hermes_trading_runtime.doctor import Status, render_text, run_doctor
 
 CROSS_USER_FILE_ENV = "HERMES_BOUNDARY_TEST_FILE"
+CROSS_USER_READABLE_ENV = "HERMES_BOUNDARY_TEST_READABLE_FILE"
 REQUIRE_CROSS_USER_ENV = "HERMES_REQUIRE_BOUNDARY_TEST"
 not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root can read every file; run as a normal user")
+
+
+def _cross_user_path(var: str) -> Path:
+    """A path CI prepared under another OS user; skip locally, fail in CI if missing."""
+    required = os.environ.get(REQUIRE_CROSS_USER_ENV) == "1"
+    if os.geteuid() == 0:
+        if required:
+            pytest.fail("cross-user boundary tests must run as an unprivileged user, not root")
+        pytest.skip("root can read every file")
+    raw = os.environ.get(var, "").strip()
+    if not raw:
+        if required:
+            pytest.fail(f"{REQUIRE_CROSS_USER_ENV}=1 but {var} is not set")
+        pytest.skip(f"set {var} to a file owned by another user (CI does this)")
+    return Path(raw)
 
 
 def _by_name(report):
@@ -125,15 +141,9 @@ def test_root_is_never_a_valid_research_user(tmp_path, monkeypatch):
     assert "root" in result.detail
 
 
-@not_root
 def test_cross_user_credentials_file_is_unreadable_by_the_research_user():
-    """Run in CI against a file that another OS user owns (mode 0600)."""
-    raw = os.environ.get(CROSS_USER_FILE_ENV, "").strip()
-    if not raw:
-        if os.environ.get(REQUIRE_CROSS_USER_ENV) == "1":
-            pytest.fail(f"{REQUIRE_CROSS_USER_ENV}=1 but {CROSS_USER_FILE_ENV} is not set")
-        pytest.skip(f"set {CROSS_USER_FILE_ENV} to a file owned by another user (CI does this)")
-    path = Path(raw)
+    """Run in CI against a file that another OS user owns (mode 0600, dir 0700)."""
+    path = _cross_user_path(CROSS_USER_FILE_ENV)
     # The real test: this process, as the research user, cannot read it.
     with pytest.raises(PermissionError):
         path.read_bytes()
@@ -197,3 +207,84 @@ def test_doctor_warns_about_legacy_alpaca_paper(env):
     report = run_doctor(env)
     assert _by_name(report)["broker_config"].status is Status.WARN
     assert report.exit_code == 0
+
+
+def test_cross_user_but_world_readable_file_is_rejected():
+    """CI: owned by another user, but mode 0644 in a 0755 dir. Other owner alone is not enough."""
+    path = _cross_user_path(CROSS_USER_READABLE_ENV)
+    path.read_bytes()  # really readable by this user
+    result = check_credentials_file(path)
+    assert result.status is Status.ERROR
+    assert "readable" in result.detail
+
+
+def test_cross_user_file_end_to_end_through_config_and_doctor(env, tmp_path):
+    path = _cross_user_path(CROSS_USER_FILE_ENV)
+    cfg = tmp_path / "runtime.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {"broker": {"provider": "alpaca", "environment": "paper", "access": "read", "credentials_file": str(path)}}
+        )
+    )
+    env["HERMES_TRADING_CONFIG"] = str(cfg)
+    checks = _by_name(run_doctor(env))
+    assert checks["credential_boundary"].status is Status.OK, checks["credential_boundary"].detail
+    assert checks["broker_config"].status is Status.OK
+
+
+# --- review fixes -------------------------------------------------------------------
+
+
+@not_root
+def test_research_owned_directory_blocking_access_is_rejected(tmp_path):
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "alpaca.env").write_text("ALPACA_API_KEY=test-only\n")
+    secrets.chmod(0)
+    try:
+        result = check_credentials_file(secrets / "alpaca.env")
+        missing = check_credentials_file(secrets / "nope.env")
+    finally:
+        secrets.chmod(0o700)
+    assert result.status is Status.ERROR
+    assert "owned by uid" in result.detail
+    assert missing.status is Status.ERROR
+
+
+@not_root
+def test_non_regular_file_is_rejected(tmp_path):
+    result = check_credentials_file(tmp_path)
+    assert result.status is Status.ERROR
+    assert "regular file" in result.detail
+
+
+def test_mcp_server_env_with_broker_keys_is_found(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        yaml.safe_dump({"mcp_servers": {"alpaca": {"command": "x", "env": {"APCA_API_KEY_ID": "literal"}}}})
+    )
+    assert profile_passthrough_secret_names(tmp_path) == ["APCA_API_KEY_ID"]
+
+
+@pytest.mark.parametrize("text", ["terminal: [\n", "terminal:\n  env_passthrough: ALPACA_API_KEY\n", "- a\n"])
+def test_unparseable_profile_config_is_not_reported_clean(env, profile_factory, text):
+    root = profile_factory()
+    (root / "config.yaml").write_text(text)
+    check = _by_name(run_doctor(env, profile_root=root))["credential_exposure"]
+    assert check.status is Status.WARN
+
+
+def test_hermes_global_env_with_broker_keys_is_found(env, home):
+    (home / ".hermes").mkdir()
+    (home / ".hermes" / ".env").write_text("ALPACA_SECRET_KEY=SECRETSECRETSECRET\n")
+    report = run_doctor(env)
+    check = _by_name(report)["credential_exposure"]
+    assert check.status is Status.ERROR
+    assert "SECRETSECRETSECRET" not in json.dumps(report.to_dict())
+
+
+def test_doctor_applies_the_profile_env_legacy_flag(env, profile_factory):
+    root = profile_factory()
+    (root / ".env").write_text("ALPACA_PAPER=false\n")
+    check = _by_name(run_doctor(env, profile_root=root))["broker_config"]
+    assert check.status is Status.WARN
+    assert "live/read" in check.detail

@@ -14,7 +14,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import MIN_PYTHON, PACKAGE_NAME, __version__, cts
+from . import MIN_PYTHON, PACKAGE_NAME, __version__, boundary, cts
+from .broker_config import BrokerConfigError, load_broker_settings
+from .doctor_status import Status  # re-exported: doctor.Status stays the public name
 from .paths import (
     PROFILE_ROOT_ENV,
     PathConfigError,
@@ -24,13 +26,8 @@ from .paths import (
     state_dir_conflict,
 )
 from .state import probe_writable
-from .doctor_status import Status  # re-exported: doctor.Status stays the public name
-from . import boundary
-from .broker_config import BrokerConfigError, load_broker_settings
 
 CTS_ENV = "CLAUDE_TRADING_SKILLS_REPO"
-
-
 
 
 STATUS_LEGEND = {
@@ -238,7 +235,7 @@ def _broker_checks(env: Mapping[str, str], root: Path | None) -> list[Check]:
     checks: list[Check] = []
     settings = None
     try:
-        settings = load_broker_settings(env)
+        settings = load_broker_settings(env, root)
     except BrokerConfigError as exc:
         checks.append(Check("broker_config", Status.ERROR, str(exc)))
     else:
@@ -252,13 +249,27 @@ def _broker_checks(env: Mapping[str, str], root: Path | None) -> list[Check]:
     names = boundary.exposed_secret_env_names(env)
     if names:
         exposures.append(f"set in this environment: {', '.join(names)}")
+    unchecked = []
     if root is not None:
-        passed = boundary.profile_passthrough_secret_names(root)
-        if passed:
-            exposures.append(f"{root / 'config.yaml'} terminal.env_passthrough lists {', '.join(passed)}")
+        scan = boundary.scan_profile_config(root)
+        if scan.problem:
+            unchecked.append(scan.problem)
+        if scan.names:
+            exposures.append(
+                f"{root / 'config.yaml'} passes or sets {', '.join(scan.names)} "
+                "(terminal.env_passthrough or an mcp_servers env)"
+            )
         in_env = boundary.profile_env_secret_names(root)
         if in_env:
             exposures.append(f"{root / '.env'} assigns {', '.join(in_env)}")
+    try:
+        hermes_home = protected_roots(env, None)
+    except PathConfigError:
+        hermes_home = []
+    for home_dir in hermes_home:
+        in_global = boundary.env_file_secret_names(home_dir / ".env")
+        if in_global:
+            exposures.append(f"{home_dir / '.env'} assigns {', '.join(in_global)}")
     if exposures:
         checks.append(
             Check(
@@ -268,8 +279,14 @@ def _broker_checks(env: Mapping[str, str], root: Path | None) -> list[Check]:
                 "move them to broker.credentials_file (see docs/10-runtime-integration.md)",
             )
         )
+    elif unchecked:
+        checks.append(Check("credential_exposure", Status.WARN, "could not check: " + "; ".join(unchecked)))
     else:
-        scope = "environment and profile files" if root is not None else "environment (no profile root given)"
+        scope = (
+            "environment, Hermes .env and profile files"
+            if root is not None
+            else "environment and Hermes .env (no profile root given)"
+        )
         checks.append(Check("credential_exposure", Status.OK, f"no broker keys in the research {scope}"))
 
     if settings is not None:

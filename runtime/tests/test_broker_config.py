@@ -207,7 +207,7 @@ def test_unexpected_endpoint_in_config_is_rejected(env, tmp_path, environment, e
         load_broker_settings(env)
 
 
-@pytest.mark.parametrize("var", ["APCA_API_BASE_URL", "ALPACA_BASE_URL", "ALPACA_ENDPOINT"])
+@pytest.mark.parametrize("var", ["APCA_API_BASE_URL", "ALPACA_BASE_URL"])
 def test_unexpected_endpoint_from_environment_is_rejected(env, var):
     env[var] = "https://api.alpaca.markets"  # live endpoint while settings say paper
     with pytest.raises(BrokerConfigError, match=var):
@@ -231,3 +231,79 @@ def test_settings_carry_no_secret_values(env, tmp_path):
     s = load_broker_settings(env)
     assert "AKSECRETVALUE123" not in repr(s)
     assert s.credentials_file == Path("/srv/hermes-broker/alpaca.env")
+
+
+# --- review fixes: duplicates, reserved sections, profile .env, odd paths ----------
+
+
+def test_duplicate_keys_are_rejected(env, tmp_path):
+    path = _write(
+        tmp_path / "dup.yaml",
+        "broker:\n  provider: alpaca\n  environment: live\n  access: read\n  environment: paper\n",
+    )
+    env[CONFIG_ENV] = str(path)
+    with pytest.raises(BrokerConfigError, match="duplicate key 'environment'"):
+        load_broker_settings(env)
+
+
+def test_work_order_sections_are_accepted_in_the_same_file(env, tmp_path):
+    _config(
+        env,
+        tmp_path,
+        FULL,
+        execution={"enabled": False},
+        strategies={"vcp_intraday": {"enabled": False, "mode": "shadow"}},
+        market_data={"feed": None},
+        delivery={"default": "local"},
+        market={"timezone": "America/New_York"},
+        display={"timezone": "America/Los_Angeles"},
+    )
+    assert load_broker_settings(env).environment == "paper"
+
+
+def test_explicit_config_that_is_a_directory_is_not_reported_as_missing(env, tmp_path):
+    (tmp_path / "cfgdir").mkdir()
+    env[CONFIG_ENV] = str(tmp_path / "cfgdir")
+    with pytest.raises(BrokerConfigError, match="not a regular file"):
+        load_broker_settings(env)
+
+
+def test_default_config_path_that_is_a_directory_is_an_error(env, home):
+    (home / "trading-research" / "config.yaml").mkdir(parents=True)
+    with pytest.raises(BrokerConfigError, match="not a regular file"):
+        load_broker_settings(env)
+
+
+def test_legacy_flag_in_the_profile_env_is_migrated(env, tmp_path):
+    root = tmp_path / "profile"
+    root.mkdir()
+    (root / ".env").write_text("ALPACA_PAPER=false\n")
+    s = load_broker_settings(env, root)
+    assert s.environment == "live"
+    assert s.source == "legacy:ALPACA_PAPER"
+
+
+def test_legacy_flag_in_the_profile_env_contradicting_the_config_is_rejected(env, tmp_path):
+    root = tmp_path / "profile"
+    root.mkdir()
+    (root / ".env").write_text('ALPACA_PAPER="false"\n')
+    _config(env, tmp_path, FULL)
+    with pytest.raises(BrokerConfigError, match="contradicts"):
+        load_broker_settings(env, root)
+
+
+def test_endpoint_in_the_profile_env_is_checked(env, tmp_path):
+    root = tmp_path / "profile"
+    root.mkdir()
+    (root / ".env").write_text("APCA_API_BASE_URL=https://api.alpaca.markets\n")
+    with pytest.raises(BrokerConfigError, match="APCA_API_BASE_URL"):
+        load_broker_settings(env, root)
+
+
+def test_shell_and_profile_env_disagreeing_is_rejected(env, tmp_path):
+    root = tmp_path / "profile"
+    root.mkdir()
+    (root / ".env").write_text("ALPACA_PAPER=true\n")
+    env["ALPACA_PAPER"] = "false"
+    with pytest.raises(BrokerConfigError, match="contradicts"):
+        load_broker_settings(env, root)

@@ -222,8 +222,11 @@ Rules (`runtime/src/hermes_trading_runtime/broker_config.py`):
 | `HERMES_TRADING_CONFIG` set but the file is missing | error |
 | File present without `provider`, `environment` or `access` | error (explicit values are required once you write a file) |
 | Value not exactly one of the allowed words (`Paper`, `pape`, `true`, empty) | error |
-| Unknown key anywhere (`enviroment:`) | error |
-| `endpoint`, or `APCA_API_BASE_URL` / `ALPACA_BASE_URL` / `ALPACA_ENDPOINT` in the environment, not equal to the trading endpoint of `environment` | error |
+| Unknown key inside `broker` / `execution` (`enviroment:`), or an unknown top-level section | error |
+| The same key twice in one mapping | error (YAML would keep the last one silently) |
+| Top-level `strategies`, `market_data`, `delivery`, `market`, `display` | accepted and not validated here; reserved for later runtime versions so one file serves every version (work order section 8) |
+| The config path exists but is a directory or other non-file | error |
+| `endpoint`, or `APCA_API_BASE_URL` / `ALPACA_BASE_URL` in the environment or the profile `.env`, not equal to the trading endpoint of `environment` | error |
 | `access: execute` with execution disabled | error (contradiction) |
 | `execution.enabled: true` | error: no execution component in this runtime (HERMES-09) |
 | `environment: live`, `access: read` | accepted; read-only live observation is a separate decision from execution |
@@ -235,6 +238,16 @@ Legacy `ALPACA_PAPER` is read only to migrate. `true` / `false` (any case)
 map to `paper` / `live`; any other value is an error. Without a config file it
 is used with a `WARN`. With a config file it must agree with
 `broker.environment` (then `WARN`: remove it) or the settings are refused.
+With `--profile-root`, `ALPACA_PAPER` and the endpoint variables are also read
+from the profile `.env`, because the shipped profile no longer passes them
+through; a value in the shell that disagrees with the profile `.env` is
+refused.
+
+The runtime config is owned by the research user, so the agent can edit it.
+Treat it as the research side's statement of intent, not as an authority:
+doctor's `credential_boundary` checks the file named there, not the file the
+adapter will use. From HERMES-04a the adapter keeps its own config under the
+broker user, and doctor compares the two.
 
 ### Credential boundary
 
@@ -254,8 +267,10 @@ The boundary is an operating-system one:
    user cannot traverse.
 3. `hermes-trading doctor`, run as the research user, checks it with the real
    uid and real permissions: it fails if the process runs as root, if the
-   research user owns the file (it could `chmod` it back), or if `open()`
-   succeeds. A separate process is not accepted as isolation.
+   path is not a regular file, if the research user owns the file (it could
+   `chmod` it back), if the research user owns the directory that blocks
+   access to it, or if `open()` succeeds. A separate process is not accepted
+   as isolation.
 
 Setup on Linux (NOT_RUN on a real host in HERMES-02b; CI runs the same steps
 in a throwaway runner):
@@ -269,8 +284,10 @@ hermes-trading doctor --profile-root ~/.hermes/profiles/trading-research-assista
 #   credential_boundary  OK  ... not readable by uid <you>
 ```
 
-On macOS create the user with `sysadminctl -addUser` (or System Settings) and
-use the same ownership and modes. The research user must not be an admin
+On macOS create the user with `sysadminctl -addUser hermes-broker` (or System
+Settings). macOS does not create a matching group, so use
+`install -d -o hermes-broker -g staff -m 0700 ...` (mode 0700 keeps `staff`
+out) and the same file mode. The research user must not be an admin
 that can `sudo` without a password if you want the boundary to hold against
 the agent's shell; doctor cannot detect sudo rights, so state this in your
 own setup notes.
@@ -285,19 +302,25 @@ Doctor checks added in runtime 0.2.0:
 | Check | OK | ERROR |
 |---|---|---|
 | `broker_config` | settings valid (`WARN` while a legacy `ALPACA_PAPER` is in use) | invalid or contradicting settings |
-| `credential_exposure` | no broker key names in the environment, and with `--profile-root` none in `config.yaml` passthrough or `.env` | names of the variables found; values are never read into the report |
-| `credential_boundary` | credentials file exists, other owner, not readable (`NOT_CONFIGURED` when unset or missing) | root, owned by the research user, or readable |
+| `credential_exposure` | no broker key names in the environment or the Hermes home `.env`; with `--profile-root` also none in the profile `.env`, `terminal.env_passthrough` or any `env` mapping of `config.yaml` (for example `mcp_servers.<name>.env`) | names of the variables found; values are only tested for emptiness and never reported. `WARN` when the profile `config.yaml` cannot be parsed |
+| `credential_boundary` | regular file, other owner, not readable; or not inspectable because a directory owned by another user blocks it (`NOT_CONFIGURED` when unset or missing) | root, not a regular file, owned by the research user (file or blocking directory), or readable |
 
 ### Migration from 0.1.x
 
 Before updating, back up the profile files you are about to edit (and
-`cron/jobs.json`, see above):
+`cron/jobs.json`, see above). Back up `.env` **without** the broker keys: a
+full copy would leave order-capable keys in a file the research user can
+read, where doctor does not look.
 
 ```bash
 PROFILE=~/.hermes/profiles/trading-research-assistant
 BACKUP=~/trading-research/backup/02b-$(date +%Y%m%d%H%M%S)
-mkdir -p "$BACKUP" && cp -p "$PROFILE/config.yaml" "$PROFILE/.env" "$BACKUP/"
+mkdir -p "$BACKUP" && cp -p "$PROFILE/config.yaml" "$BACKUP/"
+grep -Ev '^[[:space:]]*(export[[:space:]]+)?(ALPACA|APCA)_' "$PROFILE/.env" > "$BACKUP/.env.without-broker-keys"
 ```
+
+Copy the keys themselves straight into the broker user's credentials file
+(step 3), not into the backup.
 
 1. Update the profile and reinstall the runtime (see "Distribution decision").
 2. Write `~/trading-research/config.yaml` with `broker.environment` matching
@@ -305,11 +328,16 @@ mkdir -p "$BACKUP" && cp -p "$PROFILE/config.yaml" "$PROFILE/.env" "$BACKUP/"
    `access: read`.
 3. If you use Alpaca keys, move them into the credentials file of the
    broker user (Linux setup above) and set `broker.credentials_file`.
-4. Edit the profile: `profile update` keeps the old `config.yaml`, so remove
-   `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` and `ALPACA_PAPER` from
-   `terminal.env_passthrough` and add `HERMES_TRADING_STATE_DIR` and
-   `HERMES_TRADING_CONFIG`. Delete the three `ALPACA_*` lines from the
-   profile `.env`.
+4. Edit the profile: `profile update` keeps the old `config.yaml` unless
+   `--force-config` is given (checked in the Hermes source,
+   `hermes_cli/profile_distribution.py`), so edit it by hand:
+   - remove `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` and `ALPACA_PAPER` from
+     `terminal.env_passthrough`, and add `HERMES_TRADING_STATE_DIR` and
+     `HERMES_TRADING_CONFIG`;
+   - remove any Alpaca entry under `mcp_servers` (`hermes mcp add --env`
+     writes literal key values there).
+   Then delete every `ALPACA_*` and `APCA_*` line from the profile `.env` and
+   from `~/.hermes/.env`, and any `export` of them in your shell startup files.
 5. Run `hermes-trading doctor --profile-root "$PROFILE"`. `credential_exposure`
    must be `OK`; `broker_config` must be `OK` (not `WARN`).
 
@@ -322,8 +350,10 @@ layout lets the agent read order-capable keys.
   (`pip install "<old profile>/runtime"`). 0.2.0 writes nothing to state; the
   run DB, tickets, examples and `config.yaml` are left as they are, and 0.1.0
   ignores `HERMES_TRADING_CONFIG`.
-- Profile files: restore `config.yaml` and `.env` from `$BACKUP`. This puts
-  the Alpaca keys back where the research agent can read them, so roll back
-  the files only if you have to, and keep the credentials file in place.
+- Profile files: restore `config.yaml` from `$BACKUP`, and the non-key
+  lines of `.env` from `$BACKUP/.env.without-broker-keys`. The old
+  `config.yaml` passes Alpaca keys through again; re-adding the keys to the
+  profile `.env` would let the research agent read them, so do that only if
+  you have to, and keep the credentials file in place.
 - The config file and the credentials file are outside the profile and are
   never touched by `profile update` or by a runtime reinstall.
