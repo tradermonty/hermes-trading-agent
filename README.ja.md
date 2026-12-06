@@ -187,11 +187,11 @@ ls ~/.hermes/profiles/trading-research-assistant/cron/output/<pre_market_job_id>
 
 HERMES-03b から、3つの時刻帯を分けて扱います。
 
-- **スケジュール**: `data/schedule-presets.yaml` の cron expression は `schedule_timezone`（`America/Los_Angeles`）で書いています。Hermes v0.17.0 には job ごとの `--tz` フラグがなく、`HERMES_TIMEZONE`、profile の `config.yaml` のトップレベル `timezone`、ホスト OS の local timezone の順で解釈します。この profile は `timezone: America/Los_Angeles` を同梱しているので、どのホストでもロサンゼルス時刻で発火します。この変更より前に導入した profile は、更新しても既存の `config.yaml` が残ります。一度だけ `trading-research-assistant config set timezone America/Los_Angeles` を実行してください。
+- **スケジュール**: `data/schedule-presets.yaml` の cron expression は `schedule_timezone`（`America/Los_Angeles`）で書いています。Hermes v0.17.0 には job ごとの `--tz` フラグがなく、`HERMES_TIMEZONE`、profile の `config.yaml` のトップレベル `timezone`、ホスト OS の local timezone の順で解釈します。この profile は `timezone: America/Los_Angeles` を同梱しているので、どのホストでもロサンゼルス時刻で発火します。この設定は Hermes の時計そのものなので、チャットで agent に伝わる日付や cron 出力のファイル名もこの時刻帯になります。この変更より前に導入した profile は、更新しても既存の `config.yaml` が残ります。一度だけ `trading-research-assistant config set timezone America/Los_Angeles` を実行し、gateway を再起動してください。Hermes は時刻帯をプロセスごとに一度だけ読みます。
 - **表示**: レポートのラベルは `display_timezone`（既定は `America/Los_Angeles`）です。`HERMES_TRADING_TIMEZONE` はラベルだけを変え、cron の発火時刻には影響しません。
-- **市場**: 取引日、休場、半日取引は、市場カレンダーをもとに `America/New_York` で判定します（`hermes-trading market session`）。カレンダーが未設定なら degraded と表示し、平日の cron だけで市場が開いているとは扱いません。
+- **市場**: runtime の `hermes-trading market session` が、市場カレンダーをもとに取引日、休場、半日取引を `America/New_York` で判定します。カレンダーが未設定なら degraded を返し、平日というだけで市場が開いているとは扱いません。定時の prompt はまだこのコマンドを呼んでおらず、取引日の判断はレポート側が行っています。prompt への接続と Alpaca の実カレンダー（HERMES-04a）は後続の作業です。
 
-Hermes が使う時刻帯が `schedule_timezone` と違うときは、`cron-setup/create_cron_jobs.sh` と `hermes-trading doctor --profile-root` が警告します。詳細は `cron-setup/README.md` と `docs/03-hermes-compatibility-notes.md`。
+Hermes が使う時刻帯が `schedule_timezone` と違うときは、`cron-setup/create_cron_jobs.sh` と `hermes-trading doctor --profile-root` が警告します。判定の順は `HERMES_TIMEZONE`（profile の `.env` が優先）、profile の `timezone` です。どちらも設定ファイルを見ており、動いている gateway は見ていません。変更したら gateway を再起動してください。詳細は `cron-setup/README.md` と `docs/03-hermes-compatibility-notes.md`。
 
 ---
 

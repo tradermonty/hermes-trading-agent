@@ -109,9 +109,15 @@ def _as_date(value: object, where: str) -> date:
 def _as_time(value: object, where: str) -> time:
     if isinstance(value, str):
         try:
-            return time.fromisoformat(value)
+            parsed = time.fromisoformat(value)
         except ValueError:
             pass
+        else:
+            if parsed.tzinfo is not None:
+                raise CalendarContractError(
+                    f"{where}={value!r}: give New York wall-clock time without an offset"
+                )
+            return parsed
     raise CalendarContractError(f"{where}={value!r} is not a time (HH:MM, quoted)")
 
 
@@ -133,7 +139,7 @@ class FixtureCalendarProvider:
         if self._window is None:
             try:
                 self._load()
-            except (CalendarContractError, OSError):
+            except Exception:  # noqa: BLE001 - a name must never raise; _load reports the error
                 pass
         return f"fixture:{self._source}"
 
@@ -144,6 +150,8 @@ class FixtureCalendarProvider:
             data = yaml.safe_load(self.path.read_text())
         except yaml.YAMLError as exc:
             raise CalendarContractError(f"{self.path}: not valid YAML ({exc.__class__.__name__})") from exc
+        except UnicodeDecodeError as exc:
+            raise CalendarContractError(f"{self.path}: not UTF-8 text") from exc
         if not isinstance(data, Mapping):
             raise CalendarContractError(f"{self.path}: expected a mapping")
         zone = data.get("market_timezone")
@@ -219,7 +227,13 @@ def _require_aware(now: datetime) -> None:
 
 
 def market_session(now: datetime, provider: CalendarProvider | None, *, unavailable: str = "") -> MarketSession:
-    """Resolve the New York market state at ``now`` from ``provider``."""
+    """Resolve the New York market state at ``now`` from ``provider``.
+
+    For a scheduled job pass the time it was scheduled for, not the time it
+    actually ran: Hermes runs a missed job once, late (after a sleep or a
+    gateway restart), and resolving at the run time would move an
+    after-close review past the session it was meant for.
+    """
     _require_aware(now)
     local = now.astimezone(MARKET_TZ)
     today = local.date()
@@ -229,9 +243,10 @@ def market_session(now: datetime, provider: CalendarProvider | None, *, unavaila
 
     if provider is None:
         return degraded(unavailable or "market calendar not configured", "none")
-    name = getattr(provider, "name", provider.__class__.__name__)
     start, end = today - LOOKAROUND, today + LOOKAROUND
+    name = provider.__class__.__name__
     try:
+        name = str(getattr(provider, "name", name))
         window = validate_window(provider.sessions(start, end), start, end)
     except CalendarContractError as exc:
         return degraded(f"calendar contract violation: {exc}", name)
@@ -308,5 +323,12 @@ def job_target(kind: str, view: MarketSession) -> JobTarget:
         note = "early close" if view.session.early_close else ""
         return JobTarget(kind, "ok", view.session.date, view.session.date, note)
     if view.phase == "closed_day":
-        return JobTarget(kind, "ok", None, basis, f"no session on {view.market_date}; nothing new to review")
+        return JobTarget(
+            kind,
+            "ok",
+            None,
+            basis,
+            f"no session on {view.market_date}; nothing new to review "
+            "(resolved at the time given; for a late run give the scheduled time)",
+        )
     return JobTarget(kind, "ok", None, basis, f"session on {view.market_date} has not closed yet")

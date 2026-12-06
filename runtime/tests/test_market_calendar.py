@@ -6,7 +6,7 @@ never taken as proof that the market is open.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -240,3 +240,64 @@ def test_session_open_close_are_not_hard_coded():
     s = mc.Session(date(2026, 1, 5), datetime(2026, 1, 5, 9, 30, tzinfo=NY), datetime(2026, 1, 5, 12, 0, tzinfo=NY))
     assert s.early_close is True
     assert s.close.time() == time(12, 0)
+
+
+# --- review round 1 regressions ---------------------------------------------
+
+
+def test_undecodable_fixture_is_degraded_not_a_crash(tmp_path):
+    path = tmp_path / "cal.yaml"
+    path.write_bytes(b"\xff\xfe\x00bad")
+    provider = mc.FixtureCalendarProvider(path)
+    assert provider.name.startswith("fixture:")
+    view = mc.market_session(at(2026, 3, 9, 6, 0), provider)
+    assert view.status == "degraded"
+    assert "UTF-8" in view.reason
+
+
+def test_time_with_offset_is_a_contract_error(tmp_path):
+    path = tmp_path / "cal.yaml"
+    path.write_text(
+        "source: x\nmarket_timezone: America/New_York\ncoverage: {start: 2026-01-05, end: 2026-01-09}\n"
+        'sessions:\n  - {date: 2026-01-05, open: "09:30+00:00", close: "16:00"}\n'
+    )
+    with pytest.raises(mc.CalendarContractError, match="offset"):
+        mc.FixtureCalendarProvider(path).sessions(date(2026, 1, 5), date(2026, 1, 9))
+
+
+def test_provider_covering_less_than_asked_is_degraded():
+    class Narrow:
+        name = "narrow"
+
+        def sessions(self, start, end):
+            return mc.CalendarWindow(start + timedelta(days=3), end, ())
+
+    view = mc.market_session(at(2026, 3, 9, 6, 0), Narrow())
+    assert view.status == "degraded"
+    assert "does not cover" in view.reason
+
+
+def test_session_on_another_new_york_date_is_degraded():
+    class Shifted:
+        name = "shifted"
+
+        def sessions(self, start, end):
+            day = date(2026, 3, 9)
+            # 03:00 UTC is the previous evening in New York.
+            bad = mc.Session(day, datetime(2026, 3, 9, 3, 0, tzinfo=UTC), datetime(2026, 3, 9, 20, 0, tzinfo=UTC))
+            return mc.CalendarWindow(start, end, (bad,))
+
+    view = mc.market_session(at(2026, 3, 9, 6, 0), Shifted())
+    assert view.status == "degraded"
+    assert "another New York date" in view.reason
+
+
+def test_late_after_close_run_resolved_at_the_scheduled_time(provider):
+    """Friday's 13:15 review that only runs Saturday must still review Friday."""
+    scheduled = at(2026, 12, 4, 13, 15)
+    ran = at(2026, 12, 4, 21, 30)  # Saturday in New York
+    on_time = mc.job_target("after_close", mc.market_session(scheduled, provider))
+    assert on_time.processing_session == date(2026, 12, 4)
+    late = mc.job_target("after_close", mc.market_session(ran, provider))
+    assert late.processing_session is None
+    assert "scheduled time" in late.note

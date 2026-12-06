@@ -8,7 +8,7 @@ Work order §6 HERMES-03 acceptance: in an isolated profile, observe one schedul
 
 | Evidence | Status | Where |
 |---|---|---|
-| Cron expressions are evaluated in Hermes' `timezone` (profile `config.yaml`, overridden by `HERMES_TIMEZONE`), else the host zone | Verified 2026-12-06, isolated `HERMES_HOME`, `cron create` + `jobs.json` `next_run_at`, no model | `docs/03-hermes-compatibility-notes.md` "Cron timezone interpretation" |
+| Cron expressions are evaluated in Hermes' `timezone` (profile `config.yaml`, overridden by `HERMES_TIMEZONE`), else the host zone | Verified 2026-12-06, isolated `HERMES_HOME`, `cron create` + `jobs.json` `next_run_at`, no model | `2026-12-06-hermes-03b-timezone-evidence.md`; `docs/03-hermes-compatibility-notes.md` "Cron timezone interpretation" |
 | Preset fire times land before the open / after the close in New York, across DST, holidays and half days | Fixture tests only | `runtime/tests/test_schedule_market_alignment.py` |
 | A scheduled fire actually happens at the expected wall-clock time | **NOT_RUN** | this document |
 | The model run succeeds from that fire | **NOT_RUN** | this document |
@@ -32,6 +32,9 @@ hermes profile install /path/to/this/checkout --name tra-firecheck -y
 grep '^timezone:' "$HERMES_HOME/profiles/tra-firecheck/config.yaml"   # expect: timezone: America/Los_Angeles
 hermes -p tra-firecheck config set model <model>
 hermes -p tra-firecheck config set provider <provider>
+# Provider credentials: put the provider key in "$HERMES_HOME/profiles/tra-firecheck/.env"
+# (or run `hermes -p tra-firecheck auth ...` if the provider uses a login). This home is
+# isolated, so nothing from the real ~/.hermes is visible. Never put broker keys here.
 ```
 
 ## 2. Create one single-run test job a few minutes ahead

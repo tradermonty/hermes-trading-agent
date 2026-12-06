@@ -118,8 +118,10 @@ def test_doctor_reports_invalid_time_settings(env, tmp_path):
     assert checks["time_zones"].status is Status.ERROR
 
 
-def _profile_with(tmp_path, profile_factory, config_text: str | None, schedule_tz: str = "America/Los_Angeles"):
-    root = profile_factory()
+def _profile_with(
+    tmp_path, profile_factory, config_text: str | None, schedule_tz: str = "America/Los_Angeles", name: str = "profile"
+):
+    root = profile_factory(name)
     (root / "data" / "schedule-presets.yaml").write_text(
         yaml.safe_dump({"schedule_timezone": schedule_tz, "display_timezone": "America/Los_Angeles", "presets": {}})
     )
@@ -211,3 +213,55 @@ def test_cli_reports_a_settings_error(env, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("os.environ", env)
     assert cli.main(["market", "session"]) == 2
     assert "America/New_York" in capsys.readouterr().err
+
+
+# --- review round 1 regressions ---------------------------------------------
+
+
+def test_doctor_reports_an_undecodable_fixture_as_error(env, tmp_path):
+    bad = tmp_path / "bad.yaml"
+    bad.write_bytes(b"\xff\xfe\x00bad")
+    _config(env, tmp_path, market={"calendar": {"provider": "fixture", "fixture": str(bad)}})
+    check = _by_name(run_doctor(env))["market_calendar"]
+    assert check.status is Status.ERROR
+
+
+def test_cli_with_an_undecodable_fixture_is_degraded(env, tmp_path, monkeypatch, capsys):
+    bad = tmp_path / "bad.yaml"
+    bad.write_bytes(b"\xff\xfe\x00bad")
+    _config(env, tmp_path, market={"calendar": {"provider": "fixture", "fixture": str(bad)}})
+    monkeypatch.setattr("os.environ", env)
+    assert cli.main(["market", "session", "--at", "2026-03-09T06:00:00-08:00", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["session"]["status"] == "degraded"
+
+
+def test_doctor_profile_env_hermes_timezone_wins(env, tmp_path, profile_factory):
+    root = _profile_with(tmp_path, profile_factory, "timezone: America/Los_Angeles\n")
+    (root / ".env").write_text("HERMES_TIMEZONE=Asia/Tokyo\n")
+    env["HERMES_TIMEZONE"] = "America/Los_Angeles"  # the gateway loads .env over this
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert check.status is Status.WARN
+    assert "Asia/Tokyo" in check.detail and ".env" in check.detail
+
+
+@pytest.mark.parametrize("config_text, env_tz", [("timezone: Mars/Base\n", ""), ("timezone: America/Los_Angeles\n", "Mars/Base")])
+def test_doctor_unknown_zone_means_host_zone(env, tmp_path, profile_factory, config_text, env_tz):
+    root = _profile_with(tmp_path, profile_factory, config_text)
+    if env_tz:
+        env["HERMES_TIMEZONE"] = env_tz
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert check.status is Status.WARN
+    assert "host zone" in check.detail
+
+
+def test_doctor_invalid_schedule_timezone_is_flagged(env, tmp_path, profile_factory):
+    root = _profile_with(tmp_path, profile_factory, "timezone: Mars/Base\n", schedule_tz="Mars/Base")
+    check = _by_name(run_doctor(env, profile_root=root))["schedule_timezone"]
+    assert check.status is Status.WARN
+
+
+def test_schedule_zone_advice_mentions_gateway_restart(env, tmp_path, profile_factory):
+    root = _profile_with(tmp_path, profile_factory, "skills: {}\n")
+    assert "restart the gateway" in _by_name(run_doctor(env, profile_root=root))["schedule_timezone"].detail
+    ok_root = _profile_with(tmp_path, profile_factory, "timezone: America/Los_Angeles\n", name="ok")
+    assert "restarted" in _by_name(run_doctor(env, profile_root=ok_root))["schedule_timezone"].detail

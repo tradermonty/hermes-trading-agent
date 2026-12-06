@@ -43,7 +43,7 @@ def test_market_session_kind_per_preset():
 
 def _dry(tmp_path: Path, env_extra: dict[str, str], *, profile_tz: str | None, presets: Path | None = None):
     profile = tmp_path / "profiles" / "tra"
-    (profile / "cron").mkdir(parents=True)
+    (profile / "cron").mkdir(parents=True, exist_ok=True)
     if profile_tz is not None:
         (profile / "config.yaml").write_text(f"timezone: {profile_tz}\n")
     env = os.environ.copy()
@@ -122,3 +122,27 @@ def test_unknown_market_session_kind_is_refused(tmp_path, value):
     result = _dry(tmp_path, {"TZ": LA}, profile_tz=LA, presets=path)
     assert result.returncode == 1
     assert "market_session" in result.stderr
+
+
+# --- review round 1 regressions ---------------------------------------------
+
+
+def test_profile_env_hermes_timezone_overrides_shell_and_profile(tmp_path):
+    profile = tmp_path / "profiles" / "tra"
+    (profile / "cron").mkdir(parents=True)
+    (profile / ".env").write_text("HERMES_TIMEZONE=Asia/Tokyo\n")
+    result = _dry(tmp_path, {"TZ": LA, "HERMES_TIMEZONE": LA}, profile_tz=LA)
+    assert result.returncode == 0, result.stderr
+    assert "HERMES_TIMEZONE=Asia/Tokyo" in result.stderr
+    assert ".env" in result.stderr
+
+
+def test_unknown_profile_zone_means_host_zone(tmp_path):
+    result = _dry(tmp_path, {"TZ": LA}, profile_tz="Mars/Base")
+    assert result.returncode == 0, result.stderr
+    assert "not a recognised IANA zone" in result.stderr
+
+
+def test_warnings_tell_to_restart_the_gateway(tmp_path):
+    result = _dry(tmp_path, {"TZ": "Asia/Tokyo"}, profile_tz=None)
+    assert "restart the gateway" in result.stderr

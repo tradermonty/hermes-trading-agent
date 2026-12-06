@@ -341,7 +341,7 @@ def _calendar_check(settings) -> Check:
         return Check("market_calendar", Status.NOT_CONFIGURED, f"{reason}; {degraded}")
     try:
         start, end = provider.coverage()
-    except (CalendarContractError, OSError) as exc:
+    except (CalendarContractError, OSError, ValueError) as exc:
         return Check("market_calendar", Status.ERROR, f"fixture calendar {settings.calendar_fixture}: {exc}")
     return Check(
         "market_calendar",
