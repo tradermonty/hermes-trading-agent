@@ -13,7 +13,7 @@
 - [ ] If `trader-memory-core` is in scope for the release, confirm the host has `jsonschema` installed (`python3 -m pip install jsonschema` or `uv pip install jsonschema`); without it the skill enters degraded mode. Filed upstream as a feature request for `claude-trading-skills` to either declare the runtime dep or self-bootstrap via `uv run --with jsonschema`.
 - [ ] When publishing an updated profile, remind installed users to run `hermes profile update trading-research-assistant -y` — installed copies otherwise keep stale docs (e.g. older repo name in `~/.hermes/profiles/.../docs/08-release-playbook.md`).
 - [ ] Decide gateway mode for the release: documented "managed" (`gateway install && gateway start`) for production, or "manual-only" (pause every cron job) for dry-runs.
-- [ ] Confirm `cron/create_cron_jobs.sh` runs cleanly with `HERMES_PROFILE_CMD="$TEST_PROFILE_NAME"` and no prompt is rejected by the `deception_hide` threat scanner.
+- [ ] Confirm `cron-setup/create_cron_jobs.sh` runs cleanly with `HERMES_PROFILE_CMD="$TEST_PROFILE_NAME"` and no prompt is rejected by the `deception_hide` threat scanner.
 - [ ] Confirm `mcp.json` remains empty; real MCP servers should be added via `hermes mcp add ...` / `config.yaml:mcp_servers` only after server package, command, env, and permissions are verified.
 - [ ] Confirm `.env` is not committed (`.gitignore` covers it; `.env.EXAMPLE` is the user-facing template and IS shipped via `distribution_owned`).
 - [ ] Confirm `distribution.yaml` `distribution_owned` includes `.env.EXAMPLE`, `README.md`, `README.ja.md`, and `CHANGELOG.md` (`tests/test_package_structure.py::test_distribution_manifest_includes_user_docs_and_env_example`).
@@ -86,7 +86,7 @@ python3 "$HOME/.hermes/profiles/$TEST_PROFILE_NAME/scripts/validate_package.py" 
 
 # Cron dogfood
 HERMES_PROFILE_CMD="$TEST_PROFILE_NAME" \
-  bash "$HOME/.hermes/profiles/$TEST_PROFILE_NAME/cron/create_cron_jobs.sh"
+  bash "$HOME/.hermes/profiles/$TEST_PROFILE_NAME/cron-setup/create_cron_jobs.sh"
 hermes -p "$TEST_PROFILE_NAME" cron list           # 4 jobs, capture job_ids
 hermes -p "$TEST_PROFILE_NAME" cron run <pre_market_job_id>  --accept-hooks
 hermes -p "$TEST_PROFILE_NAME" cron tick --accept-hooks
@@ -117,7 +117,7 @@ Trigger history:
 - **v0.1.4** — first soak (B-2a generator-ownership + determinism shipped).
 - **v0.1.5** — `/trade-ticket` added but manual-only; cron/gateway surface unchanged, so the procedure did **not** auto-retrigger.
 - **v0.1.6** — TICKET-010 (`/trade-ticket` persistence + journal bridge) and TICKET-004b (read-only upstream drift guard) both keep the cron/gateway surface untouched (`sync()` write path is unchanged and no scheduled bundle was modified), so the procedure does **not** auto-retrigger here either. Recommended **once** as a latest-tag soak so the prod-alias profile version matches the published release tag — running this once after each release keeps the prod alias and the latest tag in lockstep, which simplifies incident comparison; future incident reports then reference v0.1.6 as the running version.
-- **Next auto-retrigger** — when anything in `cron/` or `scripts/sync_claude_trading_skills.py` write path shifts, or when `data/schedule-presets.yaml` semantics change.
+- **Next auto-retrigger** — when anything in `cron-setup/` or `scripts/sync_claude_trading_skills.py` write path shifts, or when `data/schedule-presets.yaml` semantics change.
 
 **Cost / time note:** the soak waits for at least one scheduled cron firing in wall-clock time and produces a real LLM-backed brief. Budget at least one trading-day window plus a small per-firing LLM cost.
 
@@ -125,8 +125,8 @@ Trigger history:
 
 - v0.1.4+ profile already installed under the prod alias `trading-research-assistant` against the **real** `~/.hermes` (not the isolated soak HOME used in Post-release verification).
 - Provider auth is valid for whatever `<alias> config show` reports. For API-key providers (Anthropic, OpenAI raw, OpenRouter), the matching key is set in the profile `.env`. For OAuth providers (e.g. `openai-codex`), `hermes login --provider <name>` has already been run against the **real** `~/.hermes` so the auth state is on the host.
-- `python3 -m pip install jsonschema pyyaml` already run on the host (otherwise `trader-memory-core` degrades and `cron/create_cron_jobs.py` fails to import).
-- Host IANA timezone matches the preset (`America/Los_Angeles`). If it does not, the runtime will already have warned during cron creation — recompute the schedules per `cron/README.md` before starting the soak.
+- `python3 -m pip install jsonschema pyyaml` already run on the host (otherwise `trader-memory-core` degrades and `cron-setup/create_cron_jobs.py` fails to import).
+- Host IANA timezone matches the preset (`America/Los_Angeles`). If it does not, the runtime will already have warned during cron creation — recompute the schedules per `cron-setup/README.md` before starting the soak.
 - Decide a soak window long enough to cover at least one scheduled job (e.g. an overnight window covering the next weekday `0 6 * * 1-5` pre-market firing).
 
 ### 1. Start the gateway
@@ -136,7 +136,7 @@ Trigger history:
 hermes profile list | grep -F "trading-research-assistant"
 command -v trading-research-assistant
 
-# Cron jobs should already exist from `bash cron/create_cron_jobs.sh`.
+# Cron jobs should already exist from `bash cron-setup/create_cron_jobs.sh`.
 trading-research-assistant cron list   # expect 4 active jobs with Next run timestamps
 
 # Managed gateway (recommended):
@@ -200,7 +200,7 @@ For every failure row in the soak log:
 
 - If the cause is in this repo, open a ticket and update `docs/03-hermes-compatibility-notes.md` "Operational findings" with a new subsection (mirroring the existing `gateway not running`, `chat -q`, `jsonschema`, `deception_hide`, `--alias is HOME-bound`, `model/provider keys`, `cron timezone interpretation` pattern).
 - If the cause is upstream (`claude-trading-skills` or Hermes Agent), file the issue there and link it from `docs/03` so the next reader sees the boundary.
-- If the cause is operator setup (timezone mismatch, missing API key), reinforce the relevant Quick Start / `cron/README.md` line.
+- If the cause is operator setup (timezone mismatch, missing API key), reinforce the relevant Quick Start / `cron-setup/README.md` line.
 
 ### 7. Soak-exit checklist
 

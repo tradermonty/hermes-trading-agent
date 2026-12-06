@@ -1,10 +1,32 @@
 # Cron presets
 
-Hermes cron jobs are enabled explicitly by the installer. This directory contains scripts and prompt files for creating the default routines.
+Hermes cron jobs are enabled explicitly by the operator. Installing or updating the profile never creates, enables or changes a job; only running `bash cron-setup/create_cron_jobs.sh` does. Prompt files live in `prompts/`.
+
+This directory is `cron-setup/`, not `cron/`: inside an installed profile, Hermes keeps its registered jobs in `cron/jobs.json` and run output in `cron/output/`, and `hermes profile update` replaces every directory the distribution ships. Shipping `cron/` deleted both on update until HERMES-03a.
 
 ## Source of truth
 
-`data/schedule-presets.yaml` defines the four cron jobs: top-level `timezone`, plus a `name` / `schedule` / `prompt_file` / `skills` per preset. The runtime (`cron/create_cron_jobs.py`, invoked via the `bash cron/create_cron_jobs.sh` wrapper) reads everything from that file — schedules and skill lists are no longer duplicated in the shell script.
+`data/schedule-presets.yaml` defines the four cron jobs: top-level `timezone`, plus a `version` / `name` / `schedule` / `prompt_file` / `skills` per preset. The runtime (`cron-setup/create_cron_jobs.py`, invoked via the `bash cron-setup/create_cron_jobs.sh` wrapper) reads everything from that file — schedules and skill lists are no longer duplicated in the shell script. Bump a preset's `version` when you change what the job is for; prompt, schedule and skill changes are detected without it.
+
+## Diff sync (HERMES-03a)
+
+The script compares the presets with the jobs already registered and runs only the needed Hermes commands. Running it twice with the same settings changes nothing.
+
+| Plan | When | Hermes command |
+|---|---|---|
+| `noop` | the managed job already matches | none |
+| `update` | the managed job differs in name, schedule, skills or prompt | `cron edit <id>` |
+| `adopt` | no managed job, and exactly one job from before HERMES-03a has the preset's name and the preset prompt's first line | `cron edit <id>` (same job id) |
+| `create` | no job for the preset | `cron create` |
+| `skip-create` | as `create`, with `--no-create` | none |
+| `conflict` | two jobs carry the preset's marker, or unmarked jobs with the preset's name cannot be told apart | none; reported, exit 3 |
+
+- **Ownership.** A managed job's prompt ends with one line: `hermes-trading-agent managed job: package=hermes-trading-agent profile=<profile> preset=<slug> preset_version=<n> cts_revision=<CTS pin> prompt_sha256=<hash of the prompt body>`. The CTS revision comes from `data/compatibility-lock.yaml`, so moving the pin updates every managed job. Do not edit this line by hand.
+- **What is kept.** Jobs without the marker (your own jobs) are never changed. Updates keep the job's paused state and delivery target. `HERMES_CRON_DELIVER` sets the target for new jobs only; to change an existing job's target, use `<alias> cron edit <id> --deliver <target>`. The script never removes, pauses or resumes a job. A managed job whose preset was removed from the YAML is reported as `ORPHAN` and left alone.
+- **Reading jobs.** `cron list` does not show prompts, so the script reads `$HERMES_HOME/profiles/<profile>/cron/jobs.json` (default `HERMES_HOME`: `~/.hermes`; profile: the basename of `HERMES_PROFILE_CMD`). It refuses to run (exit 4) if that file's job ids differ from `<alias> cron list --all`, or if the file has a shape it does not know. Use `--profile` / `--jobs-file` when the alias name and the profile name differ.
+- **Failures.** If a Hermes call fails part way (exit 5), re-run the script. Jobs already synced carry the marker and are not created twice.
+
+Exit codes: 0 synced, 1 configuration error, 2 PyYAML missing, 3 conflict (other presets were synced), 4 jobs.json unreadable or inconsistent (nothing changed), 5 a Hermes call failed.
 
 ## Timezone semantics (IMPORTANT)
 
@@ -36,18 +58,28 @@ See `docs/03-hermes-compatibility-notes.md` for verification details.
 
 ## Enable
 
+Look at the plan first. `--dry-run` reads the registered jobs and changes nothing:
+
 ```bash
 export HERMES_PROFILE_CMD=trading-research-assistant
-export HERMES_CRON_DELIVER=local   # or telegram / discord / slack / origin
-bash cron/create_cron_jobs.sh
+export HERMES_CRON_DELIVER=local   # for new jobs: or telegram / discord / slack / origin
+bash cron-setup/create_cron_jobs.sh --dry-run
 ```
+
+Then apply it:
+
+```bash
+bash cron-setup/create_cron_jobs.sh
+```
+
+To update the jobs you already have without adding the presets you do not use, add `--no-create`. To touch one preset only, add `--only <preset slug>` (repeatable).
 
 For isolated smoke testing, override `HERMES_PROFILE_CMD` to a test alias (e.g. `trading-research-test-tmp`) — see `docs/07-testing-acceptance-criteria.md`.
 
-Preview the commands without touching Hermes:
+Preview the commands with no Hermes profile at all (plans against an empty job list):
 
 ```bash
-HERMES_PROFILE_CMD=true python3 cron/create_cron_jobs.py --dry-run
+HERMES_PROFILE_CMD=true python3 cron-setup/create_cron_jobs.py --dry-run
 ```
 
 ## Verify (dogfood without waiting for the schedule)
@@ -92,5 +124,5 @@ done
 - Delivery defaults to `local` for safety.
 - Prompts are stored under `prompts/` to avoid fragile shell quoting and to let `tests/test_output_safety.py` lint them.
 - Hermes' cron submission runs each prompt through a threat scanner; prompts with conditional+negation+"do not fabricate" semantics can match the `deception_hide` pattern and be rejected. Keep prompts in **positive** form and put hard prohibitions in `SOUL.md` instead. See `docs/03-hermes-compatibility-notes.md`.
-- If Hermes CLI syntax changes, update `cron/create_cron_jobs.py` (the body, not the shell wrapper) and `docs/03-hermes-compatibility-notes.md`.
+- If Hermes CLI syntax changes, update `cron-setup/create_cron_jobs.py` (the body, not the shell wrapper) and `docs/03-hermes-compatibility-notes.md`.
 - Tests in `tests/test_schedule_drift.py` guard the preset-vs-runtime contract: schedule values, skill names, and the host-TZ warning matrix.

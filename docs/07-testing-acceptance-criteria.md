@@ -66,7 +66,7 @@ Expected:
 In v0.14.0 `trading-research-assistant chat -q '/pre-market-routine'` exits 0 but returns only a session_id — not the bundle output. Use the cron path for end-to-end dogfood:
 
 ```bash
-HERMES_PROFILE_CMD="$TEST_PROFILE_NAME" bash cron/create_cron_jobs.sh
+HERMES_PROFILE_CMD="$TEST_PROFILE_NAME" bash cron-setup/create_cron_jobs.sh
 hermes -p "$TEST_PROFILE_NAME" cron list   # capture <pre_market_job_id>
 hermes -p "$TEST_PROFILE_NAME" cron run <pre_market_job_id> --accept-hooks
 hermes -p "$TEST_PROFILE_NAME" cron tick --accept-hooks
@@ -104,7 +104,7 @@ Expected:
 
 ```bash
 export HERMES_CRON_DELIVER=local
-HERMES_PROFILE_CMD="$TEST_PROFILE_NAME" bash cron/create_cron_jobs.sh
+HERMES_PROFILE_CMD="$TEST_PROFILE_NAME" bash cron-setup/create_cron_jobs.sh
 hermes -p "$TEST_PROFILE_NAME" cron list
 # Pick the 12-char hex job_ids from the output, then dogfood both
 # pre-market and after-close jobs end-to-end:

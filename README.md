@@ -79,7 +79,7 @@ cp ~/.hermes/profiles/trading-research-assistant/.env.EXAMPLE \
 
 # 6b. Install runtime Python deps that some skills / scripts import directly.
 #     - `trader-memory-core` (upstream) imports `jsonschema`.
-#     - `cron/create_cron_jobs.py` imports `pyyaml` to read schedule presets.
+#     - `cron-setup/create_cron_jobs.py` imports `pyyaml` to read schedule presets.
 python3 -m pip install jsonschema pyyaml
 # (or: uv pip install jsonschema pyyaml)
 
@@ -139,7 +139,7 @@ Each bundle's instruction enforces that the output include **data freshness**, *
 ## Enabling scheduled jobs
 
 > **Required step.** `hermes profile install` / `hermes profile update`
-> does not create the four cron jobs. `bash cron/create_cron_jobs.sh`
+> does not create the four cron jobs. `bash cron-setup/create_cron_jobs.sh`
 > below is what registers them. If you skip it, the profile is
 > installed but no scheduled jobs will fire. See
 > `docs/03-hermes-compatibility-notes.md → Profile install does not
@@ -147,14 +147,15 @@ Each bundle's instruction enforces that the output include **data freshness**, *
 
 ```bash
 export HERMES_PROFILE_CMD=trading-research-assistant
-export HERMES_CRON_DELIVER=local   # or telegram / discord / slack / origin
-bash cron/create_cron_jobs.sh
-trading-research-assistant cron list
+export HERMES_CRON_DELIVER=local   # for new jobs: or telegram / discord / slack / origin
+bash cron-setup/create_cron_jobs.sh --dry-run   # plan only
+bash cron-setup/create_cron_jobs.sh
+trading-research-assistant cron list --all
 ```
 
-`data/schedule-presets.yaml` is the **single source of truth** for the four cron jobs (schedule + name + skills + prompt file + expected timezone). The shell script is a thin wrapper around `cron/create_cron_jobs.py`, which reads the YAML, runs each `cron create` invocation in preset order, and **emits a WARNING on stderr** when the host's IANA timezone differs from the preset (IANA-name comparison, not just UTC offset — so e.g. `America/Phoenix` is flagged against `America/Los_Angeles` even when offsets coincide). Pass `--dry-run` to `cron/create_cron_jobs.py` to preview the commands without executing.
+`data/schedule-presets.yaml` is the **single source of truth** for the four cron jobs (version + schedule + name + skills + prompt file + expected timezone). The shell script is a thin wrapper around `cron-setup/create_cron_jobs.py`, which reads the YAML and the jobs already registered, and runs only the needed `cron create` / `cron edit` calls (HERMES-03a diff sync). Re-running it is safe: nothing is duplicated, your own jobs are not touched, and paused jobs and delivery targets are kept. Jobs from older versions are adopted only when they can be identified uniquely; see `cron-setup/README.md`. It also **emits a WARNING on stderr** when the host's IANA timezone differs from the preset (IANA-name comparison, not just UTC offset — so e.g. `America/Phoenix` is flagged against `America/Los_Angeles` even when offsets coincide). `--dry-run` shows the plan and the commands without executing them.
 
-Scheduled prompts also contain a `{{TIMEZONE}}` template token; the runtime expands it at cron-create time using **`HERMES_TRADING_TIMEZONE` from the shell env, then the profile `.env`, then the preset YAML timezone, then literal `America/Los_Angeles`**. This is a label-only override — it does not move the cron schedule. See `cron/README.md` for the full priority stack.
+Scheduled prompts also contain a `{{TIMEZONE}}` template token; the runtime expands it at cron-create time using **`HERMES_TRADING_TIMEZONE` from the shell env, then the profile `.env`, then the preset YAML timezone, then literal `America/Los_Angeles`**. This is a label-only override — it does not move the cron schedule. See `cron-setup/README.md` for the full priority stack.
 
 Cron jobs register as `active` but **do not fire automatically until the Hermes gateway is running**. After `cron list` shows the four jobs, choose:
 
@@ -187,7 +188,7 @@ To run the default schedules at `America/Los_Angeles` local times, either:
 - set the host OS timezone to `America/Los_Angeles`, **or**
 - recompute each cron expression in `data/schedule-presets.yaml` for your host timezone (the runtime reads it directly; no script edit is needed).
 
-See `cron/README.md` and `docs/03-hermes-compatibility-notes.md`.
+See `cron-setup/README.md` and `docs/03-hermes-compatibility-notes.md`.
 
 ---
 
@@ -234,10 +235,10 @@ python3.11 -m venv ~/trading-research/venv
 
 Reinstall the runtime after every `hermes profile update`. When the
 profile pins a different runtime version, `doctor --profile-root` reports
-`ERROR` on `profile_lock` until you do. **Before `hermes profile update`, back
-up `cron/jobs.json` and `cron/output/`**: Hermes v0.17.0 replaces the
-profile's `cron/` directory on update. Details and the backup commands are in
-[docs/10-runtime-integration.md](docs/10-runtime-integration.md).
+`ERROR` on `profile_lock` until you do. Since HERMES-03a, `profile update`
+keeps Hermes' registered jobs (`cron/jobs.json`) and run output
+(`cron/output/`). Rolling back to an older release still deletes them, so
+back them up first; see [docs/10-runtime-integration.md](docs/10-runtime-integration.md).
 
 ## Versioning and reproducible installs
 
@@ -273,7 +274,7 @@ Recommended: leave `mcp.json` empty, add real servers with `hermes mcp add ...` 
 ├── .env.EXAMPLE               Required / optional keys and toggles
 ├── skill-bundles/             Hermes bundle YAMLs (9 slash commands)
 ├── skills/                    Profile-local adapter/orchestrator skills
-├── cron/                      Cron enablement scripts and notes
+├── cron-setup/                Cron sync script and notes (Hermes owns `cron/` in a profile)
 ├── prompts/                   Self-contained prompts used by scheduled routines
 ├── data/                      Skill / workflow mappings and guardrails
 ├── docs/                      Architecture, implementation, testing, release notes
@@ -291,7 +292,7 @@ Recommended: leave `mcp.json` empty, add real servers with `hermes mcp add ...` 
 - No promise of profitability.
 - No signal-service UX.
 - No broker credentials on the research side. Alpaca keys, when used, stay with the broker adapter under a separate OS user; the research agent cannot read them.
-- No hidden cron jobs. Every schedule is declared in `data/schedule-presets.yaml` and only created when you explicitly run `cron/create_cron_jobs.sh` (a thin wrapper around `cron/create_cron_jobs.py`).
+- No hidden cron jobs. Every schedule is declared in `data/schedule-presets.yaml` and only created when you explicitly run `cron-setup/create_cron_jobs.sh` (a thin wrapper around `cron-setup/create_cron_jobs.py`).
 
 ---
 

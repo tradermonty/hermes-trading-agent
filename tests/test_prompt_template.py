@@ -39,7 +39,7 @@ except ImportError:  # pragma: no cover
 
 ROOT = Path(__file__).resolve().parents[1]
 PRESET_FILE = ROOT / "data" / "schedule-presets.yaml"
-SCRIPT_FILE = ROOT / "cron" / "create_cron_jobs.py"
+SCRIPT_FILE = ROOT / "cron-setup" / "create_cron_jobs.py"
 PROMPTS_DIR = ROOT / "prompts"
 TOKEN = "{{TIMEZONE}}"
 EXPECTED_TZ = "America/Los_Angeles"
@@ -87,7 +87,7 @@ def _run_dry(env_overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 
 def _import_runtime_module():
-    """Import cron/create_cron_jobs.py for in-process tests.
+    """Import cron-setup/create_cron_jobs.py for in-process tests.
 
     `cron/` has no __init__.py, so we load via importlib.
     Module is cached after the first call.
@@ -97,6 +97,7 @@ def _import_runtime_module():
     )
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # dataclasses resolve annotations via sys.modules
     spec.loader.exec_module(mod)
     return mod
 

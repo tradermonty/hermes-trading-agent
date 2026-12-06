@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Reconcile PR #3 input-freshness rules with the merged morning/evening provenance contract: shared table and status vocabulary, timestamp/calendar semantics, current-format acceptance audit, and exact-source snapshots for historical inference evidence.
 
+### HERMES-03a: cron diff sync
+
+- `cron-setup/create_cron_jobs.sh` (moved from `cron/`, see below) now syncs instead of creating every time. It reads the profile's registered jobs (`cron/jobs.json`, read-only, ids cross-checked with `cron list --all`) and per preset plans `noop`, `update` (`cron edit`), `adopt`, `create` or `conflict`. Running it twice adds nothing; changing one preset edits only that job; a run that fails part way can be re-run. `--dry-run` prints the plan and changes nothing; `--no-create` only updates; `--only <preset>` limits the sync.
+- Managed jobs end their prompt with an ownership line: package, profile, preset, `preset_version` (new required `version` in each `data/schedule-presets.yaml` preset), the CTS revision from `data/compatibility-lock.yaml`, and the prompt hash. Jobs from before this change are adopted in place only when exactly one has the preset's name and prompt first line; otherwise they are reported as conflicts (exit 3), left unchanged, and never deleted.
+- Unmanaged jobs are never touched. Updates keep a job's paused state and delivery target; `HERMES_CRON_DELIVER` applies to new jobs only. The script never removes, pauses or resumes a job. Profile install/update still never creates or enables a job.
+- **Directory move:** `cron/` → `cron-setup/`. Hermes v0.17.0 `profile update` replaces every top-level directory the repo ships, and Hermes stores jobs and run output in the profile's `cron/`, so updates deleted them. Updating to this release keeps them (checked in an isolated Hermes home). Rolling back to an older release still deletes them: back up first (`docs/10-runtime-integration.md`). The strict xfail from HERMES-02a is now a passing test. Old `cron/*.py|*.sh|README.md` copies stay in installed profiles and are unused.
+- Verified Hermes v0.17.0 `cron edit` / `cron list --all` / `jobs.json` behavior recorded in `docs/03-hermes-compatibility-notes.md`.
+
 ### HERMES-02b: broker settings and credential boundary
 
 - Runtime 0.2.0. New runtime config `HERMES_TRADING_CONFIG` (default `${HOME}/trading-research/config.yaml`, outside the profile) with `broker.provider/environment/access` and `execution.enabled`. Defaults with no file: alpaca, paper, read, execution disabled. A file must state provider, environment and access; unknown keys, unknown or mistyped values, duplicate keys, a non-matching trading endpoint (config, or `APCA_API_BASE_URL` / `ALPACA_BASE_URL` in the environment or profile `.env`), `access: execute` without execution, and `execution.enabled: true` (no execution component yet, HERMES-09) are errors.

@@ -61,7 +61,7 @@ distribution_owned:
   - mcp.json
   - skills/
   - skill-bundles/
-  - cron/
+  - cron-setup/
   - prompts/
   - data/
   - scripts/

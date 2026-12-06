@@ -81,7 +81,7 @@ cp ~/.hermes/profiles/trading-research-assistant/.env.EXAMPLE \
 
 # 6b. 一部 skill / script が直接 import する Python deps をインストール
 #     - trader-memory-core (上流) は jsonschema を import
-#     - cron/create_cron_jobs.py は schedule preset 読み込みで pyyaml を import
+#     - cron-setup/create_cron_jobs.py は schedule preset 読み込みで pyyaml を import
 python3 -m pip install jsonschema pyyaml
 # (または: uv pip install jsonschema pyyaml)
 
@@ -142,7 +142,7 @@ trading-research-assistant chat
 
 > **必須手順:** `hermes profile install` / `hermes profile update`
 > だけでは 4 つの cron job は作成されません。下の
-> `bash cron/create_cron_jobs.sh` が登録処理です。これを省略すると
+> `bash cron-setup/create_cron_jobs.sh` が登録処理です。これを省略すると
 > profile は install されても scheduled job は一切発火しません。
 > v0.1.6 での観測は
 > `docs/03-hermes-compatibility-notes.md → Profile install does not
@@ -150,14 +150,15 @@ trading-research-assistant chat
 
 ```bash
 export HERMES_PROFILE_CMD=trading-research-assistant
-export HERMES_CRON_DELIVER=local   # または telegram / discord / slack / origin
-bash cron/create_cron_jobs.sh
-trading-research-assistant cron list
+export HERMES_CRON_DELIVER=local   # 新規 job の配送先: または telegram / discord / slack / origin
+bash cron-setup/create_cron_jobs.sh --dry-run   # 計画の表示のみ
+bash cron-setup/create_cron_jobs.sh
+trading-research-assistant cron list --all
 ```
 
-`data/schedule-presets.yaml` が4つの cron job の **単一の source of truth** です (schedule + name + skills + prompt file + 期待 timezone)。シェルスクリプトは `cron/create_cron_jobs.py` の thin wrapper で、YAML を読んで preset 順に `cron create` を発行し、host の IANA timezone が preset と異なる場合は **stderr に WARNING** を出力します (IANA 名比較のため、UTC offset が一致しても `America/Phoenix` vs `America/Los_Angeles` のような mismatch は検出されます)。`cron/create_cron_jobs.py --dry-run` で実行せずに発行コマンドを確認可能。
+`data/schedule-presets.yaml` が4つの cron job の **単一の source of truth** です (version + schedule + name + skills + prompt file + 期待 timezone)。シェルスクリプトは `cron-setup/create_cron_jobs.py` の thin wrapper です。YAML と登録済みの job を読み、必要な `cron create` / `cron edit` だけを発行します (HERMES-03a の差分同期)。何度実行しても job は増えず、利用者自身の job には触れず、一時停止の状態と配送先も保ちます。旧版で登録した job は、一意に特定できるときだけ引き継ぎます。詳細は `cron-setup/README.md` を参照してください。host の IANA timezone が preset と異なる場合は **stderr に WARNING** を出力します (IANA 名比較のため、UTC offset が一致しても `America/Phoenix` vs `America/Los_Angeles` のような mismatch は検出されます)。`--dry-run` を付けると、実行せずに計画と発行コマンドを表示します。
 
-スケジュール対象 prompt には `{{TIMEZONE}}` テンプレートが含まれていて、cron-create 時に runtime が展開します。優先度は **`HERMES_TRADING_TIMEZONE` shell env → profile `.env` → preset YAML timezone → リテラル `America/Los_Angeles`**。これはラベル専用の override であり、cron 発火時刻は動きません。完全な priority stack は `cron/README.md` を参照。
+スケジュール対象 prompt には `{{TIMEZONE}}` テンプレートが含まれていて、cron-create 時に runtime が展開します。優先度は **`HERMES_TRADING_TIMEZONE` shell env → profile `.env` → preset YAML timezone → リテラル `America/Los_Angeles`**。これはラベル専用の override であり、cron 発火時刻は動きません。完全な priority stack は `cron-setup/README.md` を参照。
 
 cron ジョブは `active` として登録されますが、**Hermes gateway が起動していないと自動発火しません**。`cron list` で4ジョブ確認後にどちらかを選択:
 
@@ -190,7 +191,7 @@ Hermes v0.14.0 の `cron create` には **`--tz` フラグが存在しません*
 - ホスト OS の timezone を `America/Los_Angeles` に揃える、または
 - `data/schedule-presets.yaml` の cron expression をホスト timezone に再計算する (runtime が直接読み込むため、スクリプトの編集は不要)
 
-詳細は `cron/README.md` と `docs/03-hermes-compatibility-notes.md`。
+詳細は `cron-setup/README.md` と `docs/03-hermes-compatibility-notes.md`。
 
 ---
 
@@ -235,10 +236,9 @@ python3.11 -m venv ~/trading-research/venv
 ```
 
 `hermes profile update` の後は、毎回 runtime を入れ直してください。profile が指定する runtime の版と
-入っている版が違う場合、入れ直すまで `doctor --profile-root` は `profile_lock` を `ERROR` と表示します。**`hermes profile update` の前に `cron/jobs.json` と
-`cron/output/` をバックアップしてください。** Hermes v0.17.0 は update のときに profile の
-`cron/` ディレクトリを置き換えます。詳細とバックアップの手順は
-[docs/10-runtime-integration.md](docs/10-runtime-integration.md) にあります。
+入っている版が違う場合、入れ直すまで `doctor --profile-root` は `profile_lock` を `ERROR` と表示します。HERMES-03a 以降、`profile update` は登録済みの job を記録した
+`cron/jobs.json` と、実行結果の `cron/output/` を残します。それより古いリリースへ戻すと両方が消えるので、
+戻す前にバックアップしてください。手順は [docs/10-runtime-integration.md](docs/10-runtime-integration.md) にあります。
 
 ## バージョニングと再現可能なインストール
 
@@ -267,7 +267,7 @@ Hermes 側で Git-ref pinning が追加されたら、このセクションは G
 - 利益保証はしません。
 - シグナル配信サービスではありません。
 - 研究側はブローカーの資格情報を持ちません。Alpaca のキーを使う場合も、別の OS ユーザーの broker adapter が保持し、研究エージェントからは読めません。
-- 隠し cron ジョブはありません。すべて `data/schedule-presets.yaml` に明記され、`cron/create_cron_jobs.sh` (`cron/create_cron_jobs.py` の thin wrapper) を明示的に実行した時のみ作成されます。
+- 隠し cron ジョブはありません。すべて `data/schedule-presets.yaml` に明記され、`cron-setup/create_cron_jobs.sh` (`cron-setup/create_cron_jobs.py` の thin wrapper) を明示的に実行した時のみ作成されます。
 
 ---
 

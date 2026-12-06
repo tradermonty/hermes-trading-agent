@@ -21,7 +21,7 @@ def test_distribution_manifest_includes_user_docs_and_env_example():
 
 
 def test_distribution_manifest_declares_hermes_trading_timezone():
-    """`cron/create_cron_jobs.py` reads HERMES_TRADING_TIMEZONE to expand
+    """`cron-setup/create_cron_jobs.py` reads HERMES_TRADING_TIMEZONE to expand
     the `{{TIMEZONE}}` token in scheduled prompts; the manifest must
     declare it as an optional env so the installer surfaces it."""
     data = yaml.safe_load((ROOT / "distribution.yaml").read_text())

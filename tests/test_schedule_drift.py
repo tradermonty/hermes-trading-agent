@@ -1,4 +1,4 @@
-"""Drift tests between data/schedule-presets.yaml and cron/create_cron_jobs.py.
+"""Drift tests between data/schedule-presets.yaml and cron-setup/create_cron_jobs.py.
 
 These lock in two contracts:
 1. `data/schedule-presets.yaml` is the single source of truth for the four
@@ -8,7 +8,7 @@ These lock in two contracts:
 2. The runtime host-TZ check warns on IANA-zone mismatch with the
    preset timezone, even when the offset coincides (Phoenix vs LA).
 
-Tests that exercise `cron/create_cron_jobs.py` use `HERMES_PROFILE_CMD=true`
+Tests that exercise `cron-setup/create_cron_jobs.py` use `HERMES_PROFILE_CMD=true`
 to point the wrapper at the POSIX `true` binary, then pass `--dry-run` so
 no actual Hermes CLI call is made.
 """
@@ -31,7 +31,7 @@ except ImportError:  # pragma: no cover
 
 ROOT = Path(__file__).resolve().parents[1]
 PRESET_FILE = ROOT / "data" / "schedule-presets.yaml"
-SCRIPT_FILE = ROOT / "cron" / "create_cron_jobs.py"
+SCRIPT_FILE = ROOT / "cron-setup" / "create_cron_jobs.py"
 EXPECTED_PRESETS = (
     "pre-market-routine",
     "after-close-review",
@@ -210,7 +210,7 @@ def test_host_tz_unknown_warning_when_tz_unresolvable():
 @pytest.mark.parametrize(
     "rel",
     [
-        "cron/README.md",
+        "cron-setup/README.md",
         "docs/03-hermes-compatibility-notes.md",
         "README.md",
     ],

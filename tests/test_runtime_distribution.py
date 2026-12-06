@@ -115,15 +115,11 @@ def test_no_tracked_top_level_entry_is_hermes_user_data():
     assert not clash, f"repo ships Hermes user-owned names: {sorted(clash)}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Known, pre-existing: the repo ships cron/, and `hermes profile update` (v0.17.0) "
-        "rmtree's the profile's cron/ including Hermes-written cron/jobs.json and cron/output/. "
-        "Reproduced in an isolated HERMES_HOME. Fix belongs to HERMES-03a (cron sync); until "
-        "then back up cron/jobs.json and cron/output/ before updating (docs/10)."
-    ),
-)
 def test_no_tracked_dir_shadows_hermes_runtime_writes():
+    """`hermes profile update` (v0.17.0) replaces every top-level directory the
+    distribution ships. Shipping cron/ deleted Hermes' cron/jobs.json and
+    cron/output/ on update (fixed in HERMES-03a by moving to cron-setup/)."""
     shadowed = _tracked_top_level() & set(HERMES_RUNTIME_WRITTEN_UNDER_DIST_DIRS)
     assert not shadowed, f"profile update deletes Hermes runtime data under: {sorted(shadowed)}"
+    owned = {entry.rstrip("/") for entry in _manifest()["distribution_owned"]}
+    assert not owned & set(HERMES_RUNTIME_WRITTEN_UNDER_DIST_DIRS), owned
