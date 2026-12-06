@@ -32,18 +32,10 @@ env_requires:
     description: "FINVIZ Elite key for optional screener-backed skills where supported."
     required: false
     default: ""
-  - name: ALPACA_API_KEY
-    description: "Optional Alpaca key. Use paper/read-only configuration by default."
+  - name: HERMES_TRADING_CONFIG
+    description: "Runtime config with broker.environment (paper/live), broker.access (read/execute) and execution.enabled. Missing file = alpaca, paper, read, execution disabled. Replaces ALPACA_PAPER. Alpaca keys are not profile settings: they belong in the broker adapter's credentials file, owned by another OS user. See docs/10-runtime-integration.md."
     required: false
-    default: ""
-  - name: ALPACA_SECRET_KEY
-    description: "Optional Alpaca secret. Use paper/read-only configuration by default."
-    required: false
-    default: ""
-  - name: ALPACA_PAPER
-    description: "Default true; do not use live brokerage mode for this profile unless intentionally changed."
-    required: false
-    default: "true"
+    default: "${HOME}/trading-research/config.yaml"
   - name: HERMES_CRON_DELIVER
     description: "Cron delivery target such as local, telegram, discord, slack, or origin. Defaults to local."
     required: false

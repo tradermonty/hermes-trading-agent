@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Reconcile PR #3 input-freshness rules with the merged morning/evening provenance contract: shared table and status vocabulary, timestamp/calendar semantics, current-format acceptance audit, and exact-source snapshots for historical inference evidence.
 
+### HERMES-02b: broker settings and credential boundary
+
+- Runtime 0.2.0. New runtime config `HERMES_TRADING_CONFIG` (default `${HOME}/trading-research/config.yaml`, outside the profile) with `broker.provider/environment/access` and `execution.enabled`. Defaults with no file: alpaca, paper, read, execution disabled. A file must state provider, environment and access; unknown keys, unknown or mistyped values, a non-matching trading endpoint (config or `APCA_API_BASE_URL` / `ALPACA_BASE_URL` / `ALPACA_ENDPOINT`), `access: execute` without execution, and `execution.enabled: true` (no execution component yet, HERMES-09) are errors.
+- Legacy `ALPACA_PAPER` is migrated strictly (`true`/`false` only) with a warning, and refused when it contradicts `broker.environment`.
+- **Breaking for existing profiles:** Alpaca keys no longer reach the research agent. `config.yaml` drops `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` / `ALPACA_PAPER` from `terminal.env_passthrough` (adds `HERMES_TRADING_STATE_DIR`, `HERMES_TRADING_CONFIG`); `.env.EXAMPLE`, `distribution.yaml` and `data/api-requirements.yaml` drop them; `mcp.example.json` drops the placeholder Alpaca MCP entry. Keys belong in `broker.credentials_file`, owned by a separate OS user. CTS skills that read Alpaca keys directly run in degraded mode until the HERMES-04a adapter.
+- Doctor adds `broker_config`, `credential_exposure` (variable names only, never values; with `--profile-root` also the profile passthrough and `.env`) and `credential_boundary` (real uid, owner and `open()` check; root, research-user ownership or readability fail).
+- CI creates a credentials file owned by a separate system user and requires the cross-user boundary test to run. Migration and rollback: `docs/10-runtime-integration.md`.
+
 ### HERMES-02a: runtime package, CLI and doctor
 
 - New `runtime/` package `hermes-trading-runtime` 0.1.0 (Python >=3.11), shipped with the profile (`distribution_owned: runtime/`) and installed with `pip install "$PROFILE/runtime"`. CLI `hermes-trading` with `version`, `doctor`, `example` and `state init`; also `python -m hermes_trading_runtime`. Optional extra `alpaca` reserves the broker SDK for HERMES-04a; the key-free install needs only PyYAML.

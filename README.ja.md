@@ -115,7 +115,7 @@ trading-research-assistant chat
 - **いずれか1つ必要** (chat / cron の LLM 呼び出し用):
   - `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY` (`config set provider` で指定した値と一致させる)。
 - **任意**:
-  - `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` — デフォルトで paper / read-only (`ALPACA_PAPER=true`)。
+  - Alpaca — 初期値は paper / read-only です。Alpaca のキーは profile の `.env` に書きません。Alpaca のキーはどれも発注できるため、別の OS ユーザーが所有する broker adapter の資格情報ファイルに置きます。モードは `HERMES_TRADING_CONFIG` の `broker.environment` と `broker.access` で指定します。これは `ALPACA_PAPER` に代わる設定です。設定と移行の手順は [docs/10-runtime-integration.md](docs/10-runtime-integration.md#broker-settings-and-the-credential-boundary-hermes-02b) を参照してください。
 
 ---
 
@@ -266,7 +266,7 @@ Hermes 側で Git-ref pinning が追加されたら、このセクションは G
 - 自動発注は一切しません。
 - 利益保証はしません。
 - シグナル配信サービスではありません。
-- ユーザーが明示的に paper / read-only Alpaca キーを設定する以外、live ブローカー資格情報を扱いません。
+- 研究側はブローカーの資格情報を持ちません。Alpaca のキーを使う場合も、別の OS ユーザーの broker adapter が保持し、研究エージェントからは読めません。
 - 隠し cron ジョブはありません。すべて `data/schedule-presets.yaml` に明記され、`cron/create_cron_jobs.sh` (`cron/create_cron_jobs.py` の thin wrapper) を明示的に実行した時のみ作成されます。
 
 ---

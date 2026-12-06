@@ -7,7 +7,6 @@ doctor does not authorize order execution.
 """
 from __future__ import annotations
 
-import enum
 import importlib.metadata
 import os
 import sys
@@ -25,17 +24,13 @@ from .paths import (
     state_dir_conflict,
 )
 from .state import probe_writable
+from .doctor_status import Status  # re-exported: doctor.Status stays the public name
+from . import boundary
+from .broker_config import BrokerConfigError, load_broker_settings
 
 CTS_ENV = "CLAUDE_TRADING_SKILLS_REPO"
 
 
-class Status(str, enum.Enum):
-    OK = "OK"
-    WARN = "WARN"
-    NOT_CONFIGURED = "NOT_CONFIGURED"
-    UPSTREAM_PENDING = "UPSTREAM_PENDING"
-    CONNECTION_FAILED = "CONNECTION_FAILED"
-    ERROR = "ERROR"
 
 
 STATUS_LEGEND = {
@@ -238,6 +233,51 @@ def _capability_checks(checkout: cts.CtsCheckout | None, cts_status: Status) -> 
     return checks
 
 
+def _broker_checks(env: Mapping[str, str], root: Path | None) -> list[Check]:
+    """Broker settings and the credential boundary. Reports names, never values."""
+    checks: list[Check] = []
+    settings = None
+    try:
+        settings = load_broker_settings(env)
+    except BrokerConfigError as exc:
+        checks.append(Check("broker_config", Status.ERROR, str(exc)))
+    else:
+        detail = f"{settings.summary()} [{settings.source}]"
+        if settings.warnings:
+            checks.append(Check("broker_config", Status.WARN, detail + "; " + "; ".join(settings.warnings)))
+        else:
+            checks.append(Check("broker_config", Status.OK, detail))
+
+    exposures = []
+    names = boundary.exposed_secret_env_names(env)
+    if names:
+        exposures.append(f"set in this environment: {', '.join(names)}")
+    if root is not None:
+        passed = boundary.profile_passthrough_secret_names(root)
+        if passed:
+            exposures.append(f"{root / 'config.yaml'} terminal.env_passthrough lists {', '.join(passed)}")
+        in_env = boundary.profile_env_secret_names(root)
+        if in_env:
+            exposures.append(f"{root / '.env'} assigns {', '.join(in_env)}")
+    if exposures:
+        checks.append(
+            Check(
+                "credential_exposure",
+                Status.ERROR,
+                "broker keys can reach the research agent (" + "; ".join(exposures) + "); "
+                "move them to broker.credentials_file (see docs/10-runtime-integration.md)",
+            )
+        )
+    else:
+        scope = "environment and profile files" if root is not None else "environment (no profile root given)"
+        checks.append(Check("credential_exposure", Status.OK, f"no broker keys in the research {scope}"))
+
+    if settings is not None:
+        result = boundary.check_credentials_file(settings.credentials_file)
+        checks.append(Check("credential_boundary", result.status, result.detail))
+    return checks
+
+
 def _network_checks(network: bool, probes: Mapping[str, Probe]) -> list[Check]:
     if not network:
         return [Check("network", Status.NOT_CONFIGURED, "not requested; key-free mode (use --network)")]
@@ -280,6 +320,7 @@ def run_doctor(
     cts_check, checkout = _cts_check(env, lock, strict)
     report.checks.append(cts_check)
     report.checks.extend(_capability_checks(checkout, cts_check.status))
+    report.checks.extend(_broker_checks(env, root))
     report.checks.extend(_network_checks(network, probes or {}))
     return report
 
