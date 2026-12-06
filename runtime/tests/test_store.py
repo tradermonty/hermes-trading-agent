@@ -691,3 +691,42 @@ def test_readers_do_not_take_the_write_lock(state):
     finally:
         holder.execute("ROLLBACK")
         holder.close()
+
+
+def test_parent_from_an_older_capture_ingested_later_is_recorded(state, caps):
+    child = order(ORDER_B, filled="0", status="held", client="leg")
+    old = make_capture(caps, "cap-old", orders=[order(legs=[child])], activities=[])
+    new = make_capture(caps, "cap-new", orders=[], open_orders=[dict(child, status="new")], activities=[],
+                       received_at="2026-12-06T17:00:00Z")
+    with Store(state) as s:
+        ingest_capture(s, new)
+        ingest_capture(s, old)
+        row = s.conn.execute("SELECT parent_order_id, status FROM orders WHERE order_id = ?", (ORDER_B,)).fetchone()
+        assert tuple(row) == (ORDER_A, "new")
+        s.add_ticket(ticket("APPROVED"))
+        s.link(("ticket", "TKT-20261206-abc123"), ("order", ORDER_A), created_by="operator")
+        assert s.unassigned()["orders"] == []
+
+
+def test_a_different_parent_is_a_reported_conflict(state, caps):
+    other_parent = "aaaaaaaa-0000-0000-0000-000000000009"
+    child = order(ORDER_B, filled="0", status="held", client="leg")
+    a = make_capture(caps, "cap-1", orders=[order(legs=[child])], activities=[])
+    b = make_capture(caps, "cap-2", orders=[order(other_parent, legs=[child])], activities=[],
+                     received_at="2026-12-06T17:00:00Z")
+    with Store(state) as s:
+        ingest_capture(s, a)
+        report = ingest_capture(s, b)
+        assert report.order_conflicts == 1
+        assert s.conn.execute("SELECT parent_order_id FROM orders WHERE order_id = ?", (ORDER_B,)).fetchone()[0] == ORDER_A
+
+
+def test_finished_capture_with_a_damaged_stored_copy_is_refused_clearly(state, caps):
+    cap = first_capture(caps)
+    with Store(state) as s:
+        ingest_capture(s, cap)
+        stored = state / "runs" / "originals" / "alpaca_capture" / "cap-1" / "orders-001.json"
+        stored.write_text("[]")
+        with pytest.raises(StoreError, match="damaged in the store"):
+            ingest_capture(s, cap)
+        assert [o["check"] for o in s.trace("capture", "cap-1")["originals"] if o["name"] == "orders-001.json"] == ["modified"]

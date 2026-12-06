@@ -66,9 +66,11 @@ class IngestReport:
     fills_new: int = 0
     fills_known: int = 0
     fill_conflicts: int = 0
+    order_conflicts: int = 0
     skipped_fill_rows: list[dict] = field(default_factory=list)
     fill_gaps: list[dict] = field(default_factory=list)
     run_linked: bool = False
+    from_stored_copies: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -135,9 +137,11 @@ def _load_stored(store: Store, capture_id: str) -> tuple[dict, bytes, dict[str, 
         try:
             data = (store.state_dir / row["stored_path"]).read_bytes()
         except FileNotFoundError:
-            raise StoreError(f"stored original {row['stored_path']} is missing; cannot resume capture {capture_id}") from None
+            raise StoreError(f"the store's copy {row['stored_path']} is missing; capture {capture_id} is damaged in "
+                             f"the store (see `hermes-trading store trace capture:{capture_id}`)") from None
         if sha256_bytes(data) != row["sha256"]:
-            raise StoreError(f"stored original {row['stored_path']} was modified; cannot resume capture {capture_id}")
+            raise StoreError(f"the store's copy {row['stored_path']} was modified; capture {capture_id} is damaged in "
+                             f"the store (see `hermes-trading store trace capture:{capture_id}`)")
         stored[row["name"]] = data
     manifest_raw = stored.pop("manifest.json")
     return json.loads(manifest_raw), manifest_raw, stored
@@ -176,7 +180,7 @@ def ingest_capture(store: Store, capture_dir: Path, *, run_id: str | None = None
     account_id = (manifest.get("account") or {}).get("account_id")
     report = IngestReport(capture_id=capture_id, outcome="ingested", attributable=attributable,
                           capture_status=manifest["status"], complete=bool(manifest.get("complete")),
-                          run_linked=run_linked)
+                          run_linked=run_linked, from_stored_copies=row is not None)
     if row is not None:
         report.stage = row["stage"]
         report.outcome = "already_ingested" if row["stage"] == "done" else "resumed"
@@ -323,7 +327,14 @@ def _ingest_orders(store: Store, db, capture_id: str, scope: tuple[str, str, str
                 store.record_conflict(db, "order_parent", f"{provider}/{environment}/{account_id}/{oid}",
                                       sha256_bytes(current["parent_order_id"].encode()), sha256_bytes(parent.encode()),
                                       capture_id)
+                report.order_conflicts += 1
             values["parent_order_id"] = current["parent_order_id"]
+        elif current is not None and parent:
+            # The parent is a fact about the order, not its state: record it
+            # even from a capture older than the one the row came from.
+            db.execute("UPDATE orders SET parent_order_id = ? WHERE provider = ? AND environment = ? "
+                       "AND account_id = ? AND order_id = ? AND parent_order_id IS NULL",
+                       (parent, provider, environment, account_id, oid))
         if current is None:
             db.execute(
                 "INSERT INTO orders (provider, environment, account_id, order_id, " + ", ".join(cols)

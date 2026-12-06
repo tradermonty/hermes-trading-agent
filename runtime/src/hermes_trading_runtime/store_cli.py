@@ -47,6 +47,12 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         f"  originals {report.originals}, orders observed {report.orders_observed}, "
         f"fills new {report.fills_new}, already known {report.fills_known}, conflicts {report.fill_conflicts}",
     ]
+    if report.from_stored_copies:
+        lines.append("  read from the store's verified copies; the source directory was not used")
+    if report.run_linked:
+        lines.append(f"  linked to run {args.run_id}")
+    if report.order_conflicts:
+        lines.append(f"  order parent conflicts {report.order_conflicts}; see `store trace capture:{report.capture_id}`")
     if not report.attributable:
         lines.append("  account not attributable: originals kept, no orders or fills taken")
     for row in report.skipped_fill_rows:
@@ -57,7 +63,7 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     lines.append("No broker request was made; nothing was linked to a ticket automatically.")
     _out(data, args.json, "\n".join(lines))
     attention = (not report.complete or not report.attributable or report.fill_gaps
-                 or report.fill_conflicts or report.skipped_fill_rows)
+                 or report.fill_conflicts or report.order_conflicts or report.skipped_fill_rows)
     return 1 if attention else 0
 
 

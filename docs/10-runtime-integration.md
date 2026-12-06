@@ -763,8 +763,9 @@ run again.
    of this capture; the latest known state of an order moves forward only
    when this capture saw it later than the store had, so ingesting an older
    capture never rolls an order back.
-   A bracket leg keeps the parent seen when it was nested, even if a later
-   read returns it at top level; a different parent is logged as a conflict.
+   A bracket leg keeps the parent seen when it was nested, whichever capture
+   is ingested first and even if another read returns it at top level; a
+   different parent is logged as a conflict (`order_conflicts`, exit 1).
    Times are compared as instants, not as text.
 4. `FILL` activities become fills keyed by provider, environment, account id
    and the activity id. A fill already known is not counted again. Identity
@@ -780,8 +781,12 @@ Each of steps 2-4 is one transaction and moves `ingestions.stage`
 the stage; running the same command again continues from it (`resumed`),
 working from the store's own copies (each re-checked against its recorded
 hash), so the source directory is no longer needed once the capture is
-registered. A stop inside a step rolls that step back. Running it on a
-finished capture changes nothing (`already_ingested`). A source manifest that
+registered (the report says `from_stored_copies`; the path's last component
+names the capture). A stop inside a step rolls that step back. Running it on
+a finished capture changes nothing (`already_ingested`), unless the store's
+own copy was changed or removed: then it refuses with "damaged in the store"
+and `store trace capture:<id>` shows which file. A fill row skipped as
+malformed is reported once; a finished capture is not re-scanned. A source manifest that
 differs from the one first ingested is refused. A `--run-id` given only
 after the first ingest is recorded as a `run`-`capture` link (the capture row
 does not change); a capture already tied to another run is refused.
