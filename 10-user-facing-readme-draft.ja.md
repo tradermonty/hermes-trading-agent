@@ -39,4 +39,4 @@ trading-research-assistant chat
 
 ## APIキー
 
-一部のスキルはFMP、FINVIZ Elite、Alpaca paper/read-onlyなどのAPIキーを使うと機能が拡張されます。APIキーがない場合は、可能な範囲でdegraded modeとして動作します。
+一部のスキルはFMPやFINVIZ EliteのAPIキーを使うと機能が拡張されます。Alpacaのキーは研究側には置かず、別のOSユーザーが管理するbroker adapterに渡します（docs/10-runtime-integration.md）。APIキーがない場合は、可能な範囲でdegraded modeとして動作します。
