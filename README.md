@@ -233,6 +233,28 @@ relationship and for vendored mode, the longer-term ownership answer.
 
 ---
 
+## Runtime package (optional, Python 3.11+)
+
+`runtime/` is a separate Python package, `hermes-trading-runtime`, shipped
+with the profile. It runs outside the source checkout and keeps its state in
+`HERMES_TRADING_STATE_DIR` (default `${HOME}/trading-research/state`), outside
+the Hermes profile. Nothing in it places orders.
+
+```bash
+PROFILE=~/.hermes/profiles/trading-research-assistant
+python3.11 -m venv ~/trading-research/venv
+~/trading-research/venv/bin/pip install "$PROFILE/runtime"
+~/trading-research/venv/bin/hermes-trading doctor --profile-root "$PROFILE"   # no API keys needed
+~/trading-research/venv/bin/hermes-trading example                            # synthetic example
+```
+
+Reinstall the runtime after every `hermes profile update`. When the
+profile pins a different runtime version, `doctor --profile-root` reports
+`ERROR` on `profile_lock` until you do. **Before `hermes profile update`, back
+up `cron/jobs.json` and `cron/output/`**: Hermes v0.17.0 replaces the
+profile's `cron/` directory on update. Details and the backup commands are in
+[docs/10-runtime-integration.md](docs/10-runtime-integration.md).
+
 ## Versioning and reproducible installs
 
 Hermes Profile Distribution install (`hermes profile install github.com/<owner>/<repo>`) currently tracks the repository's **default branch**, not a specific tag. GitHub Releases exist for changelog and reference (latest: see https://github.com/tradermonty/hermes-trading-agent/releases), but `github.com/...#<tag>` ref pinning is not (yet) supported by Hermes' installer.
@@ -272,6 +294,7 @@ Recommended: leave `mcp.json` empty, add real servers with `hermes mcp add ...` 
 ├── data/                      Skill / workflow mappings and guardrails
 ├── docs/                      Architecture, implementation, testing, release notes
 ├── scripts/                   Validators and upstream-sync helpers
+├── runtime/                   hermes-trading-runtime package (doctor, state, CLI)
 ├── schemas/                   JSON schemas for outputs and configs
 └── tests/                     pytest suite (structure, output safety, required concepts)
 ```

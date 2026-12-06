@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Reconcile PR #3 input-freshness rules with the merged morning/evening provenance contract: shared table and status vocabulary, timestamp/calendar semantics, current-format acceptance audit, and exact-source snapshots for historical inference evidence.
 
+### HERMES-02a: runtime package, CLI and doctor
+
+- New `runtime/` package `hermes-trading-runtime` 0.1.0 (Python >=3.11), shipped with the profile (`distribution_owned: runtime/`) and installed with `pip install "$PROFILE/runtime"`. CLI `hermes-trading` with `version`, `doctor`, `example` and `state init`; also `python -m hermes_trading_runtime`. Optional extra `alpaca` reserves the broker SDK for HERMES-04a; the key-free install needs only PyYAML.
+- `hermes-trading doctor` is key-free by default: no broker credentials read, no network unless `--network` and a configured connection. It reports `OK`, `WARN`, `NOT_CONFIGURED`, `UPSTREAM_PENDING`, `CONNECTION_FAILED` and `ERROR` separately, per capability (`vcp-intraday-entry` shows `UPSTREAM_PENDING` at the pinned CTS revision), and compares the installed runtime with `runtime.version` in `data/compatibility-lock.yaml` when given `--profile-root`. A passing doctor does not authorize order execution.
+- New `HERMES_TRADING_STATE_DIR` (default `${HOME}/trading-research/state`) for run DB, raw captures, job registry and outbox, outside the profile. Independent of `HERMES_TRADE_TICKET_DIR`, whose default is unchanged. `state init` creates missing dirs (0700) and never rewrites or deletes. doctor, `state init` and `example --save` refuse a state or ticket dir inside the Hermes home (`$HERMES_HOME`, else `~/.hermes`) or the given profile root. `terminal.env_passthrough` is unchanged (HERMES-02b).
+- Python floor unified at >=3.11: root `pyproject.toml` moves from `>=3.10` (never tested in CI) to `>=3.11`.
+- CI: new `runtime` job (3.11, 3.13) installs the package non-editable, runs `runtime/tests`, and runs `scripts/check_runtime_wheel.sh`. The script builds the wheel from a distributed copy of the tracked tree and runs import, doctor and the synthetic example outside any checkout. It then upgrades to a higher-version wheel, downgrades, uninstalls and reinstalls, checking that the run DB, job registry and tickets stay byte-identical. Profile-side behavior of `hermes profile update` was checked by hand in an isolated Hermes v0.17.0 home (docs/10).
+- Found and documented (not fixed here): Hermes v0.17.0 `profile update` replaces the profile's `cron/` directory, deleting `cron/jobs.json` and `cron/output/`. Back them up before updating (`docs/10-runtime-integration.md`); tracked as a strict xfail for HERMES-03a.
+
 ### Project name and scope
 
 - Repository renamed to `tradermonty/hermes-trading-agent` (from `hermes-trading-research-agent-work-package`). Display name: "TradeMonty Trading Agent for Hermes". GitHub redirects the old repository URL; the old GitHub Pages URL no longer resolves, and the landing page moves to https://tradermonty.github.io/hermes-trading-agent/.

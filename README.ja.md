@@ -236,6 +236,26 @@ remote metadata のみを取得し、現在の branch、解決された upstream
 
 ---
 
+## runtime パッケージ（任意、Python 3.11 以上）
+
+`runtime/` は profile と一緒に配布する別の Python パッケージ `hermes-trading-runtime` です。
+ソースの checkout の外で動き、状態は Hermes profile の外にある `HERMES_TRADING_STATE_DIR`
+に保存します。既定値は `${HOME}/trading-research/state` です。注文は出しません。
+
+```bash
+PROFILE=~/.hermes/profiles/trading-research-assistant
+python3.11 -m venv ~/trading-research/venv
+~/trading-research/venv/bin/pip install "$PROFILE/runtime"
+~/trading-research/venv/bin/hermes-trading doctor --profile-root "$PROFILE"   # API キー不要
+~/trading-research/venv/bin/hermes-trading example                            # 合成データの例
+```
+
+`hermes profile update` の後は、毎回 runtime を入れ直してください。profile が指定する runtime の版と
+入っている版が違う場合、入れ直すまで `doctor --profile-root` は `profile_lock` を `ERROR` と表示します。**`hermes profile update` の前に `cron/jobs.json` と
+`cron/output/` をバックアップしてください。** Hermes v0.17.0 は update のときに profile の
+`cron/` ディレクトリを置き換えます。詳細とバックアップの手順は
+[docs/10-runtime-integration.md](docs/10-runtime-integration.md) にあります。
+
 ## バージョニングと再現可能なインストール
 
 Hermes Profile Distribution の install (`hermes profile install github.com/<owner>/<repo>`) は現状、リポジトリの **default branch** を追跡する仕様で、特定タグの pinning には対応していません。GitHub Releases は changelog 用で、最新版は https://github.com/tradermonty/hermes-trading-agent/releases を参照してください。`github.com/...#<tag>` のような ref 指定はまだ Hermes installer には未実装です。

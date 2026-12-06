@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hermes-trading-runtime"
+version = "0.1.0"
+description = "Runtime for the trading-research-assistant Hermes profile: CLI, doctor and profile-external state."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+  "pyyaml>=6.0.1",
+]
+
+[project.optional-dependencies]
+# Broker adapter dependencies. The Alpaca adapter itself arrives in
+# HERMES-04a; the extra is declared now so install commands stay stable.
+alpaca = [
+  "alpaca-py>=0.30",
+]
+dev = [
+  "pytest>=8.0.0",
+  "build>=1.2",
+]
+
+[project.scripts]
+hermes-trading = "hermes_trading_runtime.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

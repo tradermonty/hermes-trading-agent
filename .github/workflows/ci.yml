@@ -61,6 +61,39 @@ jobs:
       - name: Run tests (upstream-gated tests required)
         run: python -m pytest -q -ra
 
+  # Runtime package (HERMES-02a). Root `pytest` only collects tests/, so the
+  # runtime gets its own install + test job. The wheel check builds the wheel
+  # from a distributed copy of the tracked tree, installs it into a clean venv
+  # and runs import, doctor (no keys) and the synthetic example from outside
+  # any checkout, then proves reinstall/uninstall leave state alone.
+  runtime:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+
+    steps:
+      - name: Checkout profile repo
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install runtime with test extras (non-editable)
+        run: |
+          python -m pip install -U pip
+          python -m pip install "./runtime[dev]"
+
+      - name: Run runtime tests against the installed package
+        working-directory: runtime
+        run: python -m pytest -q -ra --import-mode=importlib
+
+      - name: Build wheel and run it outside the checkout
+        run: bash scripts/check_runtime_wheel.sh python
+
   # Early warning only. Same checks against the latest upstream main, so new
   # upstream workflows or dropped skills show up before the pin is moved.
   # A failure here does not block merges (the job can show as a failed check

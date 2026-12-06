@@ -52,6 +52,10 @@ env_requires:
     description: "IANA timezone used to expand `{{TIMEZONE}}` in the cron prompt body. Honored as a report-body label only — does NOT affect the cron scheduler firing time. Override priority: shell env > profile .env > data/schedule-presets.yaml:timezone > America/Los_Angeles."
     required: false
     default: "America/Los_Angeles"
+  - name: HERMES_TRADING_STATE_DIR
+    description: "Profile-external directory for hermes-trading-runtime state (run DB, raw captures, job registry, outbox). Must be an absolute path outside the Hermes profile; ${HOME} and ~ are expanded by the runtime. Independent of HERMES_TRADE_TICKET_DIR. See docs/10-runtime-integration.md."
+    required: false
+    default: "${HOME}/trading-research/state"
   - name: HERMES_TRADE_TICKET_DIR
     description: "Default location where the operator saves /trade-ticket YAML output (TICKET-010). The bundle never writes to disk; this env var only feeds the suggested-save-path hint in the emitted ticket (basename: <ticket_id>.ticket.yaml). Consumers must expand ${HOME} themselves (the .env parser returns the literal). Override priority: shell env > profile .env > distribution default."
     required: false
@@ -70,6 +74,7 @@ distribution_owned:
   - data/
   - scripts/
   - schemas/
+  - runtime/
   - docs/
   - README.md
   - README.ja.md
