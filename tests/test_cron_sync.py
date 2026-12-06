@@ -33,8 +33,9 @@ def env(tmp_path: Path) -> dict:
     alias.write_text(f"#!/bin/sh\nexec {sys.executable} {FAKE} \"$@\"\n")
     alias.chmod(alias.stat().st_mode | stat.S_IXUSR)
     jobs = tmp_path / "profile" / "cron" / "jobs.json"
+    jobs.parent.parent.mkdir()  # the profile dir exists; cron/jobs.json does not yet
     e = os.environ.copy()
-    for key in ("HERMES_TRADING_TIMEZONE", "HERMES_CRON_DELIVER", "FAKE_HERMES_FAIL_ON"):
+    for key in ("HERMES_TRADING_TIMEZONE", "HERMES_CRON_DELIVER", "FAKE_HERMES_FAIL_ON", "FAKE_HERMES_VERSION"):
         e.pop(key, None)
     e.update({
         "TZ": "America/Los_Angeles",
@@ -72,7 +73,7 @@ def calls(ctx: dict) -> list[list[str]]:
 
 
 def writes(ctx: dict) -> list[list[str]]:
-    return [c for c in calls(ctx) if c[1] != "list"]
+    return [c for c in calls(ctx) if c[:1] == ["cron"] and c[1] != "list"]
 
 
 def reset_calls(ctx: dict) -> None:
@@ -254,7 +255,7 @@ def test_sync_never_removes_pauses_or_resumes(env):
                      legacy_job("999999999999", "Pre-market routine", prompt)])
     run(env)
     run(env, presets=modified_presets(env, "weekly-portfolio-review", schedule="0 10 * * 6"))
-    verbs = {c[1] for c in calls(env)}
+    verbs = {c[1] for c in calls(env) if c[:1] == ["cron"]}
     assert verbs <= {"list", "create", "edit"}, verbs
 
 
@@ -367,3 +368,105 @@ def test_every_preset_declares_an_integer_version():
     presets = yaml.safe_load(PRESETS.read_text())["presets"]
     for slug, preset in presets.items():
         assert isinstance(preset.get("version"), int) and preset["version"] >= 1, slug
+
+
+# --- review round 1 (HERMES-03a) ------------------------------------------------
+
+
+def _marked(ctx: dict) -> list[dict]:
+    assert run(ctx).returncode == 0
+    return jobs(ctx)
+
+
+def test_marker_for_another_profile_is_a_conflict_not_a_second_job(env):
+    data = _marked(env)
+    for job in data:
+        job["prompt"] = job["prompt"].replace(f"profile={PROFILE}", "profile=other-alias")
+    write_jobs(env, data)
+    reset_calls(env)
+    result = run(env)
+    assert result.returncode == 3, result.stdout
+    assert writes(env) == []
+    assert len(jobs(env)) == 4
+    assert "--profile other-alias" in result.stdout
+
+
+def test_apply_refuses_a_jobs_file_whose_profile_dir_is_missing(env):
+    _marked(env)
+    reset_calls(env)
+    e = dict(env, jobs=env["tmp"] / "no-such-profile" / "cron" / "jobs.json")
+    result = run(e)
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert writes(env) == []
+    assert len(jobs(env)) == 4
+
+
+def test_missing_jobs_file_while_the_cli_lists_jobs_is_refused_even_in_dry_run(env):
+    _marked(env)
+    e = dict(env, jobs=env["tmp"] / "profile" / "elsewhere.json")
+    assert run(e, "--dry-run").returncode == 4
+
+
+def test_leftover_unmarked_twin_of_a_managed_job_is_reported(env):
+    data = _marked(env)
+    prompt = (ROOT / "prompts" / "after-close-review.md").read_text()
+    write_jobs(env, data + [legacy_job("777777777777", "After-close review", prompt)])
+    reset_calls(env)
+    result = run(env)
+    assert result.returncode == 3
+    assert "# WARNING: unmanaged job(s) 777777777777" in result.stdout
+    assert writes(env) == []
+    assert len(jobs(env)) == 5
+
+
+def test_renamed_legacy_job_is_not_duplicated(env):
+    old = "Run the US equity pre-market routine for today.\n\nOlder body."
+    renamed = legacy_job("888888888888", "My pre-market", old)
+    write_jobs(env, [renamed])
+    result = run(env)
+    assert result.returncode == 3
+    assert next(j for j in jobs(env) if j["id"] == "888888888888") == renamed
+    assert not any(j["name"] == "Pre-market routine" for j in jobs(env))
+    assert len(jobs(env)) == 4  # the three other presets are created
+
+
+def test_hand_edited_managed_prompt_is_kept_unless_overwrite_is_asked(env):
+    data = _marked(env)
+    weekly = next(j for j in data if j["name"] == "Weekly portfolio review")
+    lines = weekly["prompt"].splitlines()
+    weekly["prompt"] = "\n".join(lines[:-1] + ["My own extra instruction.", lines[-1]])
+    write_jobs(env, data)
+    reset_calls(env)
+
+    kept = run(env)
+    assert kept.returncode == 3
+    assert "edited after the last sync" in kept.stdout
+    assert writes(env) == []
+
+    replaced = run(env, "--overwrite-edited")
+    assert replaced.returncode == 0, replaced.stdout
+    after = next(j for j in jobs(env) if j["id"] == weekly["id"])
+    assert "My own extra instruction." not in after["prompt"]
+
+
+def test_unverified_hermes_version_blocks_apply_but_not_dry_run(env):
+    newer = {"FAKE_HERMES_VERSION": "0.18.0"}
+    assert run(env, "--dry-run", extra_env=newer).returncode == 0
+    blocked = run(env, extra_env=newer)
+    assert blocked.returncode == 1
+    assert "0.18.0" in blocked.stderr
+    assert writes(env) == []
+    assert run(env, "--allow-unverified-hermes", extra_env=newer).returncode == 0
+    assert len(jobs(env)) == 4
+
+
+def test_rerun_after_a_failed_edit_finishes_the_update(env):
+    _marked(env)
+    presets = modified_presets(env, "after-close-review", schedule="30 13 * * 1-5")
+    failed = run(env, presets=presets, extra_env={"FAKE_HERMES_FAIL_ON": "edit:1"})
+    assert failed.returncode == 5
+    assert all(j["schedule"]["expr"] != "30 13 * * 1-5" for j in jobs(env))
+    resumed = run(env, presets=presets)
+    assert resumed.returncode == 0
+    assert sum(1 for j in jobs(env) if j["schedule"]["expr"] == "30 13 * * 1-5") == 1
+    assert len(jobs(env)) == 4

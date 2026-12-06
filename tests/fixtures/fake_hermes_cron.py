@@ -11,6 +11,8 @@ Behaviour mirrored from an isolated Hermes v0.17.0 run (2026-12-06):
   unless `--deliver` is passed; `--skill` replaces the whole skill list.
 - `cron list` without `--all` hides paused jobs.
 
+`--version` prints `Hermes Agent v$FAKE_HERMES_VERSION` (default 0.17.0).
+
 Failure injection: FAKE_HERMES_FAIL_ON="create:3" makes the 3rd `create`
 call in this jobs directory exit 1 without writing (counter file next to
 jobs.json). Every invocation is appended to calls.log next to jobs.json.
@@ -96,6 +98,9 @@ def main(argv: list[str]) -> int:
     with log.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(argv) + "\n")
 
+    if argv[:1] == ["--version"]:
+        print(f"Hermes Agent v{os.environ.get('FAKE_HERMES_VERSION', '0.17.0')} (fake)")
+        return 0
     if argv[:1] != ["cron"]:
         sys.stderr.write("fake hermes: only `cron` is implemented\n")
         return 2

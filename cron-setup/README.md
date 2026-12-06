@@ -19,14 +19,17 @@ The script compares the presets with the jobs already registered and runs only t
 | `adopt` | no managed job, and exactly one job from before HERMES-03a has the preset's name and the preset prompt's first line | `cron edit <id>` (same job id) |
 | `create` | no job for the preset | `cron create` |
 | `skip-create` | as `create`, with `--no-create` | none |
-| `conflict` | two jobs carry the preset's marker, or unmarked jobs with the preset's name cannot be told apart | none; reported, exit 3 |
+| `conflict` | two jobs carry the preset's marker; the marker names another profile; the managed prompt was edited by hand since the last sync (its body no longer matches `prompt_sha256`; `--overwrite-edited` replaces it); or unmarked jobs match the preset by name or prompt first line but not uniquely and on both | none; reported, exit 3 |
 
-- **Ownership.** A managed job's prompt ends with one line: `hermes-trading-agent managed job: package=hermes-trading-agent profile=<profile> preset=<slug> preset_version=<n> cts_revision=<CTS pin> prompt_sha256=<hash of the prompt body>`. The CTS revision comes from `data/compatibility-lock.yaml`, so moving the pin updates every managed job. Do not edit this line by hand.
+- **Ownership.** A managed job's prompt ends with one line: `hermes-trading-agent managed job: package=hermes-trading-agent profile=<profile> preset=<slug> preset_version=<n> cts_revision=<CTS pin> prompt_sha256=<hash of the prompt body>`. The CTS revision comes from `data/compatibility-lock.yaml`, so moving the pin updates every managed job. Do not edit this line by hand. The line is part of the prompt the model reads at run time: a few dozen tokens per run, and a brief could in principle quote it. That is the price of keeping ownership with the job itself; Hermes has no other per-job field the CLI can set.
 - **What is kept.** Jobs without the marker (your own jobs) are never changed. Updates keep the job's paused state and delivery target. `HERMES_CRON_DELIVER` sets the target for new jobs only; to change an existing job's target, use `<alias> cron edit <id> --deliver <target>`. The script never removes, pauses or resumes a job. A managed job whose preset was removed from the YAML is reported as `ORPHAN` and left alone.
 - **Reading jobs.** `cron list` does not show prompts, so the script reads `$HERMES_HOME/profiles/<profile>/cron/jobs.json` (default `HERMES_HOME`: `~/.hermes`; profile: the basename of `HERMES_PROFILE_CMD`). It refuses to run (exit 4) if that file's job ids differ from `<alias> cron list --all`, or if the file has a shape it does not know. Use `--profile` / `--jobs-file` when the alias name and the profile name differ.
-- **Failures.** If a Hermes call fails part way (exit 5), re-run the script. Jobs already synced carry the marker and are not created twice.
+- **Leftover twins.** If an unmarked job looks like a preset that already has a managed job (same name or same prompt first line), the managed job is still synced and the twin is reported as `# WARNING` (exit 3). It may run the routine twice; remove it by hand if it is a leftover.
+- **Hermes version.** The sync relies on `cron edit`, `cron list --all` and `jobs.json` behavior verified on Hermes v0.17.0 (`docs/03-hermes-compatibility-notes.md`). On any other minor version an apply run refuses to write (exit 1) until you check that behavior and pass `--allow-unverified-hermes`. A dry run only notes it.
+- **Failures.** If a Hermes call fails part way (exit 5), re-run the script. Jobs already synced carry the marker and are not created twice; an edit that failed is retried.
+- **After a rollback.** An older release ships `cron/create_cron_jobs.sh`, which creates jobs without checking what exists. Do not run it after restoring `cron/jobs.json`; run this script after rolling forward, and resolve any `# WARNING` twins it reports.
 
-Exit codes: 0 synced, 1 configuration error, 2 PyYAML missing, 3 conflict (other presets were synced), 4 jobs.json unreadable or inconsistent (nothing changed), 5 a Hermes call failed.
+Exit codes: 0 synced, 1 configuration error or unverified Hermes version, 2 PyYAML missing, 3 conflict or warning (other presets were synced), 4 jobs.json unreadable or inconsistent, or (apply) the profile directory is missing (nothing changed), 5 a Hermes call failed.
 
 ## Timezone semantics (IMPORTANT)
 
@@ -97,7 +100,7 @@ ls ~/.hermes/profiles/trading-research-assistant/cron/output/<job_id>/
 
 ## Automatic firing requires the gateway
 
-`hermes profile install` registers cron jobs as `active`, but **they do not fire automatically until the gateway is running**. After enabling, you will see:
+`cron create` (run by `cron-setup/create_cron_jobs.sh`) registers jobs as `active`, but **they do not fire automatically until the gateway is running**. After enabling, you will see:
 
 ```
 ⚠ Gateway is not running — jobs won't fire automatically.

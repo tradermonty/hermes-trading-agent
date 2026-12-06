@@ -198,6 +198,12 @@ cp -Rp "$PROFILE/cron/output" "$BACKUP/" 2>/dev/null || true
 hermes -p trading-research-assistant cron list --all   # confirm the jobs are back
 ```
 
+Stop the gateway while restoring, so no job fires against a half-restored
+`jobs.json`. After restoring, do not run the older release's
+`cron/create_cron_jobs.sh`: it creates jobs without checking what exists. When
+you roll forward again, run `cron-setup/create_cron_jobs.sh --dry-run` and
+resolve any `conflict` or `# WARNING` lines before applying.
+
 ## Not in HERMES-02a / 02b
 
 - Detecting a stale install when `runtime/` changed without a version bump

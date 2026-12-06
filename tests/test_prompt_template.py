@@ -89,7 +89,7 @@ def _run_dry(env_overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
 def _import_runtime_module():
     """Import cron-setup/create_cron_jobs.py for in-process tests.
 
-    `cron/` has no __init__.py, so we load via importlib.
+    `cron-setup/` is not a package (hyphenated, no __init__.py), so we load via importlib.
     Module is cached after the first call.
     """
     spec = importlib.util.spec_from_file_location(

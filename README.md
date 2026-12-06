@@ -9,7 +9,7 @@ A Hermes Profile Distribution that turns `tradermonty/claude-trading-skills` int
 **This is not an automated trading system.** It is a research, journaling, and risk-review assistant. The human reviewer makes all entry and exit decisions. There is no order placement, no signal service, and no hidden scheduled jobs.
 
 - Target Hermes alias: `trading-research-assistant`
-- Hermes version verified: **v0.14.0** (2026.5.16)
+- Hermes version verified: **v0.14.0** (2026.5.16); the cron sync (`cron-setup/`) is verified on **v0.17.0** and refuses to write on other versions unless told to
 - Default schedule timezone: `America/Los_Angeles` (see [Timezone semantics](#timezone-semantics-important))
 
 ---
@@ -99,7 +99,7 @@ Morning and evening briefs show each input’s source/skill revision, observatio
 
 | Requirement | Notes |
 |---|---|
-| Hermes Agent CLI v0.12.0+ (verified on v0.14.0) | https://hermes-agent.nousresearch.com/ |
+| Hermes Agent CLI v0.12.0+ (verified on v0.14.0); v0.17.0 for the cron sync in `cron-setup/` | https://hermes-agent.nousresearch.com/ |
 | Python 3.11+ | For validators and tests. |
 | `tradermonty/claude-trading-skills` repo, cloned locally | External-linked mode references it via `CLAUDE_TRADING_SKILLS_REPO`. |
 
