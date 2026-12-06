@@ -84,7 +84,7 @@ def test_apply_needs_the_cts_checkout(cli_env, monkeypatch, tmp_path, capsys):
 def test_resolve_refuses_a_pending_op(cli_env, capsys):
     run(capsys, "memory", "plan")
     code, _, err = run(capsys, "memory", "resolve", ENTRY, "--outcome", "applied", "--by", "me")
-    assert code == 2 and "only unknown or rejected" in err
+    assert code == 2 and "only unknown, rejected or in-flight" in err
 
 
 def test_apply_reports_unknown_with_exit_1(cli_env, fake, capsys):

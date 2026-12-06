@@ -928,6 +928,12 @@ These are held (listed by `plan` with the reason, never sent):
   that covers a short). trader-memory-core equity accounting is long-only.
 - A second buy order, or fills of the entry order that arrive after the
   entry call was derived: trader-memory-core has no add-to-position call.
+- An entry order only some of whose fills are linked (link the order, or
+  all of its fills).
+
+These checks are made again before every send, on the links as they are
+then: a link added to another thesis after a call was derived moves that
+call back to `normalized`.
 
 | Broker data | Lifecycle call |
 |---|---|
@@ -954,7 +960,7 @@ Every state change is appended to `memory_op_log` with who made it.
 | `applied` | reflected | trader-memory-core reported success, or the read-back showed exactly this call's entry. |
 | `unknown` | result unknown | The thesis changed, but not exactly as this call would, or it was not in the expected state. Never sent again by the bridge. |
 | `rejected` | (refused) | trader-memory-core refused with the thesis unchanged, or the bridge saw it would refuse (below). Not retried by itself. |
-| `superseded` | (dropped) | A person dropped it with `memory drop`. Only a call never sent (`attempts` 0) can be dropped. |
+| `superseded` | (dropped) | A person dropped it with `memory drop`: a call never sent, or one trader-memory-core refused. If the links still call for it, the next `plan` derives it again as `<key>#2`. |
 
 Before an `open-position` the bridge checks what the pinned lifecycle would
 refuse or record wrongly, and marks the call `rejected` with the manual path
@@ -982,7 +988,9 @@ status`) reads the thesis back first:
   goes back to `pending`;
 - the stored copy plus exactly one ledger entry matching this call: `applied`;
 - the thesis not found, or memory not readable: stays `in_flight` (most
-  often a wrong `--memory-dir`); checked again next time;
+  often a wrong `--memory-dir`), reported under "result unknown" with exit
+  1, and checked again next time. A person can also settle it with `memory
+  resolve`;
 - anything else: `unknown`. A person checks the thesis and runs `memory
   resolve <op> --outcome applied|not-applied --by <name>`.
 
@@ -1018,6 +1026,11 @@ it.
 - `unverifiable` otherwise, with the reasons. Differences that can be
   computed are still listed.
 
+The report gives the capture used and its time (`positions_as_of`). If a
+newer capture of the account exists but is not complete or not
+attributable, the positions may be out of date and the result is
+`unverifiable`.
+
 Symbols the broker holds with no managed thesis are listed as unmanaged
 holdings, not reconciled. trader-memory-core has no account binding or
 complete export (CTS #493): the thesis-to-account association is the
@@ -1032,8 +1045,9 @@ Broker records and theses stay separate: fills and orders live in the
 store, theses in trader-memory-core, and the link between them is the only
 join. `store trace fill:<id>` / `order:<id>` show the links; `store unlink`
 retracts a wrong one, and a call not yet applied goes back to `normalized`.
-If the entry came from the wrong order, `memory drop` its call; the next
-`plan` derives the entry from the orders linked now. A call already applied
+If the entry came from the wrong order, retract that link, link the
+right order, and `memory drop` the old call; the next `plan` derives the
+entry from the orders linked now. A call already applied
 is not undone (trader-memory-core has no reversal call), and its fills are
 never sent to another thesis; fix the thesis by hand in CTS and record why
 with `store event record`.

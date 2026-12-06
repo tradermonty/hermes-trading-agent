@@ -386,7 +386,7 @@ def test_refused_call_is_rejected_and_waits_for_a_person(world):
 def test_resolve_only_settles_unknown_or_rejected(world):
     entered(world)
     mb.plan(world.store)
-    with pytest.raises(StoreError, match="only unknown or rejected"):
+    with pytest.raises(StoreError, match="only unknown, rejected or in-flight"):
         mb.resolve(world.store, ENTRY, applied=True, by="operator")
     with pytest.raises(StoreError, match="--by"):
         mb.resolve(world.store, ENTRY, applied=True, by=" ")
@@ -679,3 +679,84 @@ def test_status_clears_the_lock_fd_it_handed_to_the_client(world):
     mb.status(world.store, client)
     assert client.inherit_fds == ()
     assert client.seen == ()  # the comparison read ran after the lock was released
+
+
+# -- second review ---------------------------------------------------------------------
+
+
+def test_link_to_a_second_thesis_after_derivation_stops_the_pending_entry(world):
+    world.memory.theses[TH2] = thesis(TH2)
+    entered(world)
+    mb.plan(world.store)
+    assert world.ops()[ENTRY] == "pending"
+    world.capture(orders=[sell_order(ORDER_SELL, qty="3", filled="3")],
+                  activities=[fill("s-1", order_id=ORDER_SELL, side="sell", qty="3", when="2026-12-03T15:00:00Z")])
+    world.link(("order", ORDER_SELL), ("thesis", TH2))
+    mb.plan(world.store)
+    mb.apply(world.store, world.memory)
+    assert world.memory.calls == []
+    assert world.ops()[ENTRY] == "normalized"
+
+
+def test_dropped_entry_is_derived_again_under_a_new_key(world):
+    entered(world)
+    mb.plan(world.store)
+    mb.drop(world.store, ENTRY, by="operator", note="checking")
+    report = mb.plan(world.store)
+    assert report.created == [f"{ENTRY}#2"]
+    assert mb.plan(world.store).created == []
+    mb.apply(world.store, world.memory)
+    assert len(world.memory.calls) == 1
+
+
+def test_dropped_entry_with_changed_fills_does_not_break_plan(world):
+    world.capture(orders=[order(ORDER_A, qty="10", filled="10", status="filled")], activities=ENTRY_FILLS)
+    link = world.store.link(("order", ORDER_A), ("thesis", TH), created_by="operator")
+    mb.plan(world.store)
+    mb.drop(world.store, ENTRY, by="operator")
+    world.store.retract_link(link["link_id"], retracted_by="operator")
+    world.link(("fill", f"{SCOPE}/f-1"), ("thesis", TH))
+    report = mb.plan(world.store)  # must not raise
+    assert report.created == []
+    assert "only 4 of the 10" in report.held[0]["reason"]
+
+
+def test_partly_linked_entry_order_is_held(world):
+    world.capture(orders=[order(ORDER_A, qty="10", filled="10", status="filled")], activities=ENTRY_FILLS)
+    world.link(("fill", f"{SCOPE}/f-1"), ("thesis", TH))
+    report = mb.plan(world.store)
+    assert report.created == []
+    assert "only 4 of the 10" in report.held[0]["reason"]
+
+
+def test_stuck_in_flight_is_reported_and_can_be_resolved(world):
+    entered(world)
+    mb.plan(world.store)
+    world.memory.stop_after = 1
+    with pytest.raises(Stop):
+        mb.apply(world.store, world.memory)
+    result = mb.apply(world.store, FakeMemory())  # thesis gone from this memory dir
+    assert result.unknown and "still in flight" in result.unknown[0]["detail"]
+    resolved = mb.resolve(world.store, ENTRY, applied=True, by="operator", note="checked the right dir")
+    assert resolved["state"] == "applied"
+
+
+def test_refused_call_can_be_dropped(world):
+    entered(world)
+    mb.plan(world.store)
+    world.memory.refuse = "ERROR: refused (test)"
+    mb.apply(world.store, world.memory)
+    assert world.ops()[ENTRY] == "rejected"
+    assert mb.drop(world.store, ENTRY, by="operator")["state"] == "superseded"
+
+
+def test_newer_unusable_capture_makes_positions_stale(world):
+    entered(world, positions=[{"symbol": "FICTA", "qty": "10"}])
+    mb.plan(world.store)
+    mb.apply(world.store, world.memory)
+    make_capture(world.caps, "cap-late", orders=[], activities=[], status="partial",
+                 received_at="2026-12-09T21:00:00Z")
+    ingest_capture(world.store, world.caps / "cap-late")
+    (group,) = mb.status(world.store, world.memory)["groups"]
+    assert group["status"] == "unverifiable"
+    assert any("may be out of date" in r for r in group["unverified_because"])

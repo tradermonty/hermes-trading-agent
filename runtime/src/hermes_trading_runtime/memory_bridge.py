@@ -288,6 +288,34 @@ def plan(store: Store) -> Plan:
         return _plan(store)
 
 
+def _group_hold(store: Store, thesis_id: str, scope: str, symbol: str) -> str | None:
+    """Why fills of this thesis must not be attributed automatically, judged on all linked fills now."""
+    group_theses: set[str] = set()
+    thesis_groups: set[tuple[str, str]] = set()
+    for f in _load_fills(store):
+        theses = _theses_for(store, f)
+        if f.scope == scope and f.symbol == symbol:
+            group_theses |= theses
+        if thesis_id in theses:
+            thesis_groups.add((f.scope, f.symbol))
+    if len(group_theses) > 1:
+        return "more than one thesis linked to this account and symbol; not attributed automatically"
+    if len(thesis_groups) > 1:
+        return "this thesis is linked to fills of more than one account or symbol; not attributed automatically"
+    return None
+
+
+def _derive_key(store: Store, base: str) -> str:
+    """The op key to use for *base*: itself, or a numbered successor of a dropped (superseded) op."""
+    n = 1
+    while True:
+        key = base if n == 1 else f"{base}#{n}"
+        row = store.conn.execute("SELECT state FROM memory_ops WHERE op_key = ?", (key,)).fetchone()
+        if row is None or row["state"] != "superseded":
+            return key
+        n += 1
+
+
 def _plan(store: Store) -> Plan:
     result = Plan()
     by_group: dict[tuple[str, str], list[Fill]] = defaultdict(list)
@@ -388,6 +416,11 @@ def _plan_thesis(store: Store, result: Plan, thesis_id: str, scope: str, symbol:
                 reason = (f"entry order {key} reports filled_qty {order['filled_qty']} but the store has "
                           f"{_txt(_order_fill_total(store, key))} in fills (fill gap)")
                 break
+            linked = sum((f.qty for f in entry_fills if f"{f.scope}/{f.order_id}" == key), Decimal(0))
+            if linked != _order_fill_total(store, key):
+                reason = (f"only {_txt(linked)} of the {order['filled_qty']} filled in entry order {key} are linked "
+                          "to this thesis; link the order, or all of its fills")
+                break
         if reason:
             for f in entry_fills:
                 result.hold(f, reason, thesis=thesis_id)
@@ -397,13 +430,21 @@ def _plan_thesis(store: Store, result: Plan, thesis_id: str, scope: str, symbol:
                 PRICE_PLACES, rounding=ROUND_HALF_EVEN)
             args = {"shares": _txt(qty), "price": _txt(vwap), "actual_date": entry_fills[0].time,
                     "reason": f"broker fills of order {root.rsplit('/', 1)[1]} ({len(entry_fills)} fill(s))"}
-            key = f"{thesis_id}:open_position:{root}"
-            with store.tx() as db:
-                _insert_op(store, db, op_key=key, thesis_id=thesis_id, kind="open_position", scope=scope,
-                           symbol=symbol, sources=[f.key for f in entry_fills], args=args, seq_time=entry_fills[0].seq)
-            result.created.append(key)
+            key = _derive_key(store, f"{thesis_id}:open_position:{root}")
+            try:
+                with store.tx() as db:
+                    created = _insert_op(store, db, op_key=key, thesis_id=thesis_id, kind="open_position",
+                                         scope=scope, symbol=symbol, sources=[f.key for f in entry_fills],
+                                         args=args, seq_time=entry_fills[0].seq)
+            except ConflictError as exc:
+                result.conflicts.append({"op": key, "error": str(exc)})
+            else:
+                if created:
+                    result.created.append(key)
     for f in sells:
-        key = f"{thesis_id}:trim:{f.key}"
+        live_trim = _live_ops(store, "thesis_id = ? AND op_kind = 'trim' AND source_fills = ?",
+                              (thesis_id, canonical_json([f.key])))
+        key = live_trim[0]["op_key"] if live_trim else _derive_key(store, f"{thesis_id}:trim:{f.key}")
         args = {"shares_sold": _txt(f.qty), "price": _txt(f.price), "date": f.time,
                 "reason": f"broker fill {f.fill_id}"}
         try:
@@ -459,6 +500,9 @@ def _attributed_to(store: Store, op: dict) -> set[str] | None:
 def _precondition(store: Store, op: dict) -> str | None:
     if _attributed_to(store, op) != {op["thesis_id"]}:
         return "the fill is no longer linked to this thesis alone (a link was retracted or another was added)"
+    group = _group_hold(store, op["thesis_id"], op["scope"], op["symbol"])
+    if group:
+        return group
     for key in json.loads(op["source_fills"]):
         for other in _ops_by_fill(store).get(key, []):
             if other["thesis_id"] != op["thesis_id"]:
@@ -553,6 +597,10 @@ def apply(store: Store, client: MemoryClient) -> ApplyReport:
     report = ApplyReport()
     with _locked_client(store, client):
         recover(store, client, report)
+        for r in report.recovered:
+            if r["state"] == "in_flight":
+                report.unknown.append({"op": r["op"], "detail": f"still in flight: {r['detail']}; point "
+                                       "--memory-dir at the right directory, or check by hand and `memory resolve`"})
         blocked: set[str] = set()
         tried: set[str] = set()
         while True:
@@ -666,15 +714,18 @@ def _thesis_problem(op: dict, args: dict, thesis: dict) -> tuple[str, str] | Non
 
 
 def resolve(store: Store, op_key: str, *, applied: bool, by: str, note: str | None = None) -> dict:
-    """A person settles an ``unknown`` or ``rejected`` op after checking memory by hand."""
+    """A person settles an ``unknown``, ``rejected`` or stuck ``in_flight`` op after checking memory by hand.
+
+    It holds the bridge lock, so no call of this state dir is running meanwhile.
+    """
     if not by or not by.strip():
         raise StoreError("--by is required: who checked memory")
     with bridge_lock(store), store.tx() as db:
         row = db.execute("SELECT * FROM memory_ops WHERE op_key = ?", (op_key,)).fetchone()
         if row is None:
             raise StoreError(f"no memory op {op_key}")
-        if row["state"] not in ("unknown", "rejected"):
-            raise StoreError(f"{op_key} is {row['state']}; only unknown or rejected ops are resolved by hand")
+        if row["state"] not in ("unknown", "rejected", "in_flight"):
+            raise StoreError(f"{op_key} is {row['state']}; only unknown, rejected or in-flight ops are resolved by hand")
         target = "applied" if applied else "pending"
         detail = f"resolved by hand: {'applied' if applied else 'not applied'}" + (f" ({note})" if note else "")
         _set_state(store, db, op_key, target, actor=by.strip(), detail=detail)
@@ -682,16 +733,22 @@ def resolve(store: Store, op_key: str, *, applied: bool, by: str, note: str | No
 
 
 def drop(store: Store, op_key: str, *, by: str, note: str | None = None) -> dict:
-    """A person drops a call that was never sent (a wrong link, a wrong entry order)."""
+    """A person drops a call that was never sent, or that was refused (a wrong link, a wrong entry order).
+
+    The next ``plan`` may derive the same call again under a numbered key
+    (``<key>#2``) if the links still say so.
+    """
     if not by or not by.strip():
         raise StoreError("--by is required: who decided to drop the call")
     with bridge_lock(store), store.tx() as db:
         row = db.execute("SELECT * FROM memory_ops WHERE op_key = ?", (op_key,)).fetchone()
         if row is None:
             raise StoreError(f"no memory op {op_key}")
-        if row["attempts"] != 0 or row["state"] not in ("normalized", "pending", "rejected"):
-            raise StoreError(f"{op_key} is {row['state']} and was sent {row['attempts']} time(s); only a call "
-                             "never sent can be dropped (use `memory resolve` for the others)")
+        never_sent = row["attempts"] == 0 and row["state"] in ("normalized", "pending")
+        # rejected: trader-memory-core refused (thesis read back unchanged), or it was never sent.
+        if not (never_sent or row["state"] == "rejected"):
+            raise StoreError(f"{op_key} is {row['state']}; only a call never sent, or one trader-memory-core "
+                             "refused, can be dropped (use `memory resolve` for the others)")
         _set_state(store, db, op_key, "superseded", actor=by.strip(),
                    detail="dropped by hand" + (f" ({note})" if note else ""))
         return dict(db.execute("SELECT op_key, state, detail FROM memory_ops WHERE op_key = ?", (op_key,)).fetchone())
@@ -709,6 +766,13 @@ def _latest_positions(store: Store, scope: str) -> tuple[dict | None, dict[str, 
         (provider, environment, account_id)).fetchone()
     if cap is None:
         return None, None, "no complete, attributable capture of this account"
+    newer = store.conn.execute(
+        "SELECT capture_id FROM captures WHERE provider = ? AND environment = ? AND account_id = ? AND "
+        "finished_at > ? ORDER BY finished_at DESC LIMIT 1",
+        (provider, environment, account_id, cap["finished_at"])).fetchone()
+    if newer is not None:
+        return dict(cap), None, (f"newest capture {newer['capture_id']} is not complete or not attributable; the "
+                                 f"last usable positions ({cap['capture_id']}) may be out of date")
     checks = {o["name"]: o for o in store.verify_originals("alpaca_capture", cap["capture_id"])}
     manifest_entry = checks.get("manifest.json")
     if manifest_entry is None or manifest_entry["check"] != "ok":
@@ -780,7 +844,8 @@ def _group_status(client: MemoryClient | None, scope: str, symbol: str, theses: 
     differences: list[str] = []
     capture, positions = ctx["capture"], ctx["positions"]
     out: dict[str, Any] = {"scope": scope, "symbol": symbol, "theses": theses,
-                           "capture_id": capture["capture_id"] if capture else None}
+                           "capture_id": capture["capture_id"] if capture else None,
+                           "positions_as_of": capture["finished_at"] if capture else None}
     broker_qty = None
     if positions is None:
         reasons.append(ctx["why_no_positions"] or "no positions")
