@@ -29,6 +29,7 @@ This file is updated by the coding agent against the installed Hermes version.
 | CLI for `cron delete` | ✓ verified, no `-y` | `hermes cron delete <job_id>`. The `-y`/`--yes` flag is **not** supported on `cron delete` in v0.14.0 (unlike `profile delete`). |
 | `bundles reload` CLI syntax | ✓ verified | `hermes bundles reload` takes no arguments. Profile aliases such as `trading-research-assistant bundles reload` scan that profile's `skill-bundles/`; the default profile scanned 0 bundles, while this profile reported `No changes. 9 bundle(s) loaded.` |
 | MCP config schema | ✓ verified, keep `mcp.json` empty | In v0.14.0, `hermes mcp add/list/test/configure` read and write `config.yaml` under the `mcp_servers:` key, not this distribution's `mcp.json`. `mcp.json` remains an empty distribution-owned placeholder; do not put unverified servers there. |
+| `cron edit`, `cron list --all`, `cron/jobs.json` (v0.17.0, used by the HERMES-03a sync) | ✓ verified 2026-12-06, isolated `HERMES_HOME`, no model run | `cron edit <job_id>` takes `--schedule`, `--prompt`, `--name`, `--deliver`, `--skill` (repeatable; replaces the whole skill list), `--add-skill`, `--remove-skill`, `--clear-skills`, `--repeat`, `--script`, `--workdir`, `--agent` / `--no-agent`. An edit keeps the job id and the paused state (`enabled: false`, `state: paused`), and keeps `deliver` unless `--deliver` is passed. A schedule edit on a paused job did not refresh `Next run` in `cron list`. `cron list` hides paused jobs; `--all` shows them. No list option prints prompts or machine-readable output, so the sync reads `<profile>/cron/jobs.json` (`{"jobs": [{id, name, prompt, skills, schedule: {expr}, enabled, state, deliver, ...}], "updated_at"}`) read-only and cross-checks the ids with `cron list --all`. A plain-text last prompt line `hermes-trading-agent managed job: key=value ...` passed the cron threat scanner. |
 | Toolset restrictions for cron | ✓ verified | `cron create` has no `--toolsets` flag. Cron uses per-job `enabled_toolsets` when created/updated by the cronjob tool/API, otherwise the profile's `platform_toolsets.cron` from `hermes tools enable/disable --platform cron ...`. Scheduler still hard-disables `cronjob`, `messaging`, and `clarify` for cron agent runs. |
 
 ## Operational findings (v0.14.0 smoke test)
@@ -41,14 +42,14 @@ This file is updated by the coding agent against the installed Hermes version.
 ⚠ Gateway is not running — jobs won't fire automatically.
 ```
 
-Workaround documented in `cron/README.md`:
+Workaround documented in `cron-setup/README.md`:
 - managed service: `trading-research-assistant gateway install && trading-research-assistant gateway start`
 - foreground: `trading-research-assistant gateway run`
 - manual-only: `trading-research-assistant cron pause <job_id>` per job and trigger via `cron run` + `cron tick`.
 
 ### `chat -q '/bundle-name'` is not a useful dogfood path
 
-In v0.14.0, `trading-research-assistant chat -Q --yolo -q '/pre-market-routine'` exits 0 but only emits a session_id, not the bundle output. End-to-end dogfood should go through `cron run <job_id> --accept-hooks` followed by `cron tick --accept-hooks`, then inspect `cron/output/<job_id>/<timestamp>.md`. Updated in `docs/07-testing-acceptance-criteria.md` and `cron/README.md`.
+In v0.14.0, `trading-research-assistant chat -Q --yolo -q '/pre-market-routine'` exits 0 but only emits a session_id, not the bundle output. End-to-end dogfood should go through `cron run <job_id> --accept-hooks` followed by `cron tick --accept-hooks`, then inspect `cron/output/<job_id>/<timestamp>.md`. Updated in `docs/07-testing-acceptance-criteria.md` and `cron-setup/README.md`.
 
 ### `trader-memory-core` needs `jsonschema` at runtime
 
@@ -98,7 +99,7 @@ Verified 2026-11-19 on Hermes v0.17.0 (`5db1430a`): the context scanner also run
 - After editing SOUL, confirm under the target Hermes version that the scanner reports zero findings and that `load_soul_md()` returns the exact file contents, as recorded in the 2026-11-19 runtime preflight. `tests/test_package_structure.py::test_safety_language_present` pins the current wording but cannot run the scanner.
 - Output-side enforcement (`tests/test_output_safety.py`) is unchanged and does not depend on the SOUL sentence's form.
 
-Related convention: prompt template variables use a Jinja-like `{{TIMEZONE}}` marker rather than `${TIMEZONE}`. The scanner has not flagged `$`-style env references that we know of, but the `{{...}}` form keeps the prompt body free of `$` syntax entirely, removing a future false-positive surface. See `cron/create_cron_jobs.py:_expand_prompt_template()`.
+Related convention: prompt template variables use a Jinja-like `{{TIMEZONE}}` marker rather than `${TIMEZONE}`. The scanner has not flagged `$`-style env references that we know of, but the `{{...}}` form keeps the prompt body free of `$` syntax entirely, removing a future false-positive surface. See `cron-setup/create_cron_jobs.py:_expand_prompt_template()`.
 
 ### `--alias` is HOME-bound, not HERMES_HOME-bound
 
@@ -117,7 +118,7 @@ Restore `HOME`/`PATH` from saved originals in cleanup (otherwise subsequent phas
 
 `hermes_cli/profile_distribution.py::_copy_dist_payload` copies **every** top-level entry of the staged repo into the profile, not only `distribution_owned`, skipping only Hermes' user-owned names (`.env`, `auth.json`, `memories/`, `sessions/`, `state.db`, `logs/`, …). An existing directory of the same name is removed with `shutil.rmtree` before the copy. Consequences:
 
-- Anything written inside a shipped directory at runtime is lost on update. Hermes writes `cron/jobs.json` and `cron/output/`, and this repo ships `cron/`, so an update deletes registered jobs and run output. Reproduced on 2026-12-06 in an isolated `HOME`/`HERMES_HOME` (install from a local directory, write `cron/jobs.json`, `profile update` → file gone, `.env` kept). Workaround and fix plan: `docs/10-runtime-integration.md`; fix in HERMES-03a.
+- Anything written inside a shipped directory at runtime is lost on update. Hermes writes `cron/jobs.json` and `cron/output/`, and up to HERMES-02b this repo shipped `cron/`, so an update deleted registered jobs and run output. Reproduced on 2026-12-06 in an isolated `HOME`/`HERMES_HOME` (install from a local directory, write `cron/jobs.json`, `profile update` → file gone, `.env` kept). Fixed in HERMES-03a: the scripts moved to `cron-setup/`, so the staged repo has no top-level `cron/` and the profile's `cron/` is left alone. Checked the same day in an isolated home: update from the old layout to the new one, and a second update, both kept `cron/jobs.json`. Rolling back to an older release still deletes it; see `docs/10-runtime-integration.md`.
 - Runtime state therefore lives outside the profile (`HERMES_TRADING_STATE_DIR`, HERMES-02a), and the runtime venv must not be created inside `runtime/`.
 
 ### `model` / `provider` are root-level config keys
@@ -136,7 +137,7 @@ This applies to both `chat` and `cron` runs. `HERMES_INFERENCE_MODEL` / `HERMES_
 
 `hermes cron create --help` shows **no timezone flag** in v0.14.0. Cron expressions are interpreted in the **host OS local timezone**. The `HERMES_TRADING_TIMEZONE: America/Los_Angeles` value in `config.yaml` is a **report-body label only** consumed by skills — it does not affect scheduler firing times, and the runtime cron script intentionally does **not** read it for the host-TZ check.
 
-Runtime behaviour (`cron/create_cron_jobs.py`, invoked via the `bash cron/create_cron_jobs.sh` wrapper):
+Runtime behaviour (`cron-setup/create_cron_jobs.py`, invoked via the `bash cron-setup/create_cron_jobs.sh` wrapper):
 
 - The expected timezone comes from `data/schedule-presets.yaml:timezone` (the YAML is the single source of truth for schedule, name, prompt_file, skills, and timezone).
 - On startup the script resolves the host IANA zone: (1) `TZ` env var when set — accept any value `zoneinfo.ZoneInfo` can resolve; (2) otherwise `os.readlink("/etc/localtime")` then fallback to `Path.resolve()`, splitting on `/zoneinfo/` to extract the IANA suffix; (3) otherwise unknown.
@@ -148,7 +149,7 @@ Deployment guidance:
 - Run the host in `America/Los_Angeles` (or whichever timezone matches the cron expressions in `data/schedule-presets.yaml`).
 - If running in a different timezone, rewrite the cron expressions in `data/schedule-presets.yaml` for your host. The runtime will pick the new values up automatically.
 
-If a future Hermes release adds a `--tz` flag, update `cron/create_cron_jobs.py` and `cron/README.md` accordingly.
+If a future Hermes release adds a `--tz` flag, update `cron-setup/create_cron_jobs.py` and `cron-setup/README.md` accordingly.
 
 
 ### Bundle reload syntax
@@ -203,7 +204,7 @@ presets declared in `data/schedule-presets.yaml` are registered only
 when the operator explicitly runs:
 
 ```bash
-bash cron/create_cron_jobs.sh
+bash cron-setup/create_cron_jobs.sh
 ```
 
 Observed on 2026-05-25 operational soak (v0.1.6 latest-tag run):
@@ -218,7 +219,7 @@ Observed on 2026-05-25 operational soak (v0.1.6 latest-tag run):
   executed): `cron list` empty, no output file, no scheduler
   activity. MISS — not a bug, just the missing manual step.
 
-This is by design: `cron/README.md` and `README.md` "Enabling
+This is by design: `cron-setup/README.md` and `README.md` "Enabling
 scheduled jobs" both document the script as the required step that
 turns a `data/schedule-presets.yaml` entry into a registered Hermes
 cron job. The finding is recorded here so a future operator does not
@@ -289,6 +290,6 @@ ownership separation, see vendored mode in
 ## Known conservative choices
 
 - `mcp.json` is empty by default; active MCP servers should be configured via `hermes mcp add ...` / `config.yaml:mcp_servers` after validation.
-- Cron creation is a script (`cron/create_cron_jobs.sh`), not committed active jobs, to keep user consent explicit.
+- Cron creation is a script (`cron-setup/create_cron_jobs.sh`), not committed active jobs, to keep user consent explicit.
 - Default cron delivery is `local`.
 - External-linked mode is preferred until vendored mode has drift detection.
