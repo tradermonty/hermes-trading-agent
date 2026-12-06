@@ -1,12 +1,28 @@
-# Hermes Trading Research Agent
+# TradeMonty Trading Agent for Hermes
 
-A Hermes Profile Distribution that turns `tradermonty/claude-trading-skills` into an always-on research and process-support assistant for a human US-equity trader.
+A personal trading agent powered by Claude Trading Skills.
 
-**Landing page:** https://tradermonty.github.io/hermes-trading-research-agent-work-package/
+*Empower the traders, solo traders growing together.*
+
+`tradermonty/claude-trading-skills` holds the shared trading knowledge, decision rules and learning loops. This repository is the agent that runs them every day on Hermes: scheduled briefs, research presets, records and reviews for a human US-equity trader.
+
+**Landing page:** https://tradermonty.github.io/hermes-trading-agent/
 
 **日本語版:** [README.ja.md](README.ja.md)
 
-**This is not an automated trading system.** It is a research, journaling, and risk-review assistant. The human reviewer makes all entry and exit decisions. There is no order placement, no signal service, and no hidden scheduled jobs.
+> This repository was renamed from `hermes-trading-research-agent-work-package` on 2026-12-06. GitHub redirects the old repository URL, but the old landing-page URL no longer works. Existing clones keep working; to update the remote, run `git remote set-url origin https://github.com/tradermonty/hermes-trading-agent.git`. The Hermes profile name `trading-research-assistant` is unchanged.
+
+## What it does today, and where it is going
+
+The name covers the whole path the project is growing toward. What you can use is decided by the current stage, not by the name.
+
+| Stage | Role | Status |
+|---|---|---|
+| 1. Research and review | Market research, candidate screening, planning, trade records and reviews | **Current release** |
+| 2. Monitoring and order drafts | Watch pre-planned conditions, flag entry / pass / exit review points, and draft order details for the human to review and place | Planned |
+| 3. Optional execution | Paper orders within explicitly configured permissions and limits, run by a separate, controlled execution component, not by this research profile; live only for verified scope, as a separate explicit step | Planned |
+
+**The current release does not place orders.** It is a research, journaling, and risk-review assistant. The human reviewer makes all entry and exit decisions. There is no order placement, no signal service, and no hidden scheduled jobs. Brokerage access stays paper/read-only. Later stages will be added step by step, each behind its own settings and its own review of `SOUL.md` and the safety tests, and this section will say when one ships.
 
 - Target Hermes alias: `trading-research-assistant`
 - Hermes version verified: **v0.14.0** (2026.5.16)
@@ -29,8 +45,8 @@ hermes
 Paste this into the Hermes chat:
 
 ```text
-Please install the Hermes Trading Research Agent profile from
-https://github.com/tradermonty/hermes-trading-research-agent-work-package
+Please install the TradeMonty Trading Agent for Hermes profile from
+https://github.com/tradermonty/hermes-trading-agent
 using the upstream skills repo
 https://github.com/tradermonty/claude-trading-skills
 
@@ -42,9 +58,9 @@ and show me how to run /pre-market-routine when installation is complete.
 
 ```bash
 # 1. Clone this repo and the upstream skills repo.
-git clone <this-repo-url> hermes-trading-research-agent
+git clone https://github.com/tradermonty/hermes-trading-agent.git
 git clone https://github.com/tradermonty/claude-trading-skills.git
-cd hermes-trading-research-agent
+cd hermes-trading-agent
 
 # 2. Tell this profile where the upstream skills live.
 export CLAUDE_TRADING_SKILLS_REPO="$(realpath ../claude-trading-skills)"
@@ -60,7 +76,7 @@ python3 scripts/validate_upstream_index.py \
 # 5. Install the profile (or install from GitHub directly).
 hermes profile install "$(pwd)" --name trading-research-assistant --alias -y
 # Or:
-#   hermes profile install github.com/tradermonty/hermes-trading-research-agent-work-package \
+#   hermes profile install github.com/tradermonty/hermes-trading-agent \
 #     --name trading-research-assistant --alias -y
 
 # Configure model + provider. Pick whichever your Hermes setup supports:
@@ -219,13 +235,13 @@ relationship and for vendored mode, the longer-term ownership answer.
 
 ## Versioning and reproducible installs
 
-Hermes Profile Distribution install (`hermes profile install github.com/<owner>/<repo>`) currently tracks the repository's **default branch**, not a specific tag. GitHub Releases exist for changelog and reference (latest: see https://github.com/tradermonty/hermes-trading-research-agent-work-package/releases), but `github.com/...#<tag>` ref pinning is not (yet) supported by Hermes' installer.
+Hermes Profile Distribution install (`hermes profile install github.com/<owner>/<repo>`) currently tracks the repository's **default branch**, not a specific tag. GitHub Releases exist for changelog and reference (latest: see https://github.com/tradermonty/hermes-trading-agent/releases), but `github.com/...#<tag>` ref pinning is not (yet) supported by Hermes' installer.
 
 For a reproducible install of a specific release — pinned, no surprise updates — clone locally, check out the tag, and install from the directory:
 
 ```bash
-git clone https://github.com/tradermonty/hermes-trading-research-agent-work-package.git
-cd hermes-trading-research-agent-work-package
+git clone https://github.com/tradermonty/hermes-trading-agent.git
+cd hermes-trading-agent
 git checkout v0.1.6   # or any tag from `git tag -l`
 hermes profile install "$(pwd)" --name trading-research-assistant --alias -y
 ```
@@ -264,7 +280,7 @@ Recommended: leave `mcp.json` empty, add real servers with `hermes mcp add ...` 
 
 ## Non-goals
 
-- No automatic brokerage order placement.
+- No automatic brokerage order placement in the current release.
 - No promise of profitability.
 - No signal-service UX.
 - No collection of live account credentials beyond the user-configured paper / read-only Alpaca keys.

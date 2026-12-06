@@ -1,4 +1,4 @@
-# 実装ブリーフ: Hermes Trading Research Agent
+# 実装ブリーフ: TradeMonty Trading Agent for Hermes
 
 ## 目的
 
@@ -18,7 +18,7 @@
 利用者は以下だけで開始できる。
 
 ```bash
-hermes profile install github.com/tradermonty/hermes-trading-research-agent-work-package --name trading-research-assistant --alias -y
+hermes profile install github.com/tradermonty/hermes-trading-agent --name trading-research-assistant --alias -y
 trading-research-assistant chat
 ```
 

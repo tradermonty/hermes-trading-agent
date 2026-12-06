@@ -1,12 +1,28 @@
-# Hermes Trading Research Agent (日本語版)
+# TradeMonty Trading Agent for Hermes (日本語版)
 
-Hermes Agent上で動作する、米国株個人投資家向けのリサーチ・プロセス支援アシスタントです。`tradermonty/claude-trading-skills` のスキル群を、寄り付き前チェック / 引け後レビュー / 決算銘柄トリアージ / トレード記録などのプリセット (スラッシュコマンド) として呼び出せるようにします。
+Claude Trading Skills を使う、米国株の個人トレーダーのためのトレードエージェントです。
 
-**ランディングページ:** https://tradermonty.github.io/hermes-trading-research-agent-work-package/
+*Empower the traders, solo traders growing together.*
+
+`tradermonty/claude-trading-skills` は、トレードの知識・判断ルール・学習の仕組みを共通の資産として持ちます。このリポジトリは、それを Hermes 上で毎日動かすエージェントです。寄り付き前チェック、引け後レビュー、決算銘柄トリアージ、トレード記録などを、プリセット (スラッシュコマンド) と定期実行で呼び出せるようにします。
+
+**ランディングページ:** https://tradermonty.github.io/hermes-trading-agent/
 
 **English version:** [README.md](README.md)
 
-**これは自動売買システムではありません。** リサーチ・記録・リスクレビューの支援ツールであり、最終的な売買判断は常に人間 (利用者) が行います。注文発注も、シグナル配信も、隠しジョブもありません。
+> 2026-12-06 に、リポジトリ名を `hermes-trading-research-agent-work-package` から変更しました。旧リポジトリの URL は GitHub が転送しますが、旧ランディングページの URL は使えません。既存の clone はそのまま使えます。remote を更新する場合は `git remote set-url origin https://github.com/tradermonty/hermes-trading-agent.git` を実行してください。Hermes のプロファイル名 `trading-research-assistant` は変わりません。
+
+## いまできることと、これからの段階
+
+名前は、このプロジェクトが目指す範囲全体を表しています。実際に使える機能は、名前ではなく現在の段階で決まります。
+
+| 段階 | 担う役割 | 状態 |
+|---|---|---|
+| 1. リサーチ・レビュー | 市場調査、候補抽出、計画、記録、振り返り | **現在のリリース** |
+| 2. 監視と注文案の作成 | 事前に決めた条件の監視、エントリー・見送り・手仕舞いを検討する時点の通知、人が確認して発注するための注文案の作成 | 計画中 |
+| 3. 任意の執行 | 明示的に設定した権限と上限の範囲での paper 発注。このリサーチ用プロファイルではなく、別に管理された執行用の部品が行う。live は検証済みの範囲に限り、別の明示的な手順で有効にする | 計画中 |
+
+**現在のリリースは注文を出しません。** リサーチ・記録・リスクレビューの支援ツールであり、最終的な売買判断は常に人間 (利用者) が行います。注文発注も、シグナル配信も、隠しジョブもありません。ブローカー接続は paper / 参照のみです。後の段階は、それぞれ専用の設定と、`SOUL.md` および安全テストの見直しを経て一つずつ追加し、提供を始めたときにこの節に書きます。
 
 - Hermes alias: `trading-research-assistant`
 - 動作確認済み Hermes バージョン: **v0.14.0** (2026.5.16)
@@ -29,8 +45,8 @@ hermes
 Hermesチャットに以下を貼り付けてください:
 
 ```text
-以下のHermes Trading Research Agent profileを導入してください。
-https://github.com/tradermonty/hermes-trading-research-agent-work-package
+以下のTradeMonty Trading Agent for Hermes profileを導入してください。
+https://github.com/tradermonty/hermes-trading-agent
 
 上流スキルリポジトリはこちらです。
 https://github.com/tradermonty/claude-trading-skills
@@ -44,9 +60,9 @@ aliasは trading-research-assistant にしてください。
 
 ```bash
 # 1. このリポジトリと上流のスキルリポジトリを clone
-git clone <this-repo-url> hermes-trading-research-agent
+git clone https://github.com/tradermonty/hermes-trading-agent.git
 git clone https://github.com/tradermonty/claude-trading-skills.git
-cd hermes-trading-research-agent
+cd hermes-trading-agent
 
 # 2. 上流スキルの場所を指定
 export CLAUDE_TRADING_SKILLS_REPO="$(realpath ../claude-trading-skills)"
@@ -62,7 +78,7 @@ python3 scripts/validate_upstream_index.py \
 # 5. profile install (or GitHub から直接)
 hermes profile install "$(pwd)" --name trading-research-assistant --alias -y
 # あるいは:
-#   hermes profile install github.com/tradermonty/hermes-trading-research-agent-work-package \
+#   hermes profile install github.com/tradermonty/hermes-trading-agent \
 #     --name trading-research-assistant --alias -y
 
 # model/provider 設定 (Hermes setup に合わせる)
@@ -222,13 +238,13 @@ remote metadata のみを取得し、現在の branch、解決された upstream
 
 ## バージョニングと再現可能なインストール
 
-Hermes Profile Distribution の install (`hermes profile install github.com/<owner>/<repo>`) は現状、リポジトリの **default branch** を追跡する仕様で、特定タグの pinning には対応していません。GitHub Releases は changelog 用で、最新版は https://github.com/tradermonty/hermes-trading-research-agent-work-package/releases を参照してください。`github.com/...#<tag>` のような ref 指定はまだ Hermes installer には未実装です。
+Hermes Profile Distribution の install (`hermes profile install github.com/<owner>/<repo>`) は現状、リポジトリの **default branch** を追跡する仕様で、特定タグの pinning には対応していません。GitHub Releases は changelog 用で、最新版は https://github.com/tradermonty/hermes-trading-agent/releases を参照してください。`github.com/...#<tag>` のような ref 指定はまだ Hermes installer には未実装です。
 
 特定の release を再現可能な形で install したい場合は、ローカル clone → tag checkout → ディレクトリから install してください:
 
 ```bash
-git clone https://github.com/tradermonty/hermes-trading-research-agent-work-package.git
-cd hermes-trading-research-agent-work-package
+git clone https://github.com/tradermonty/hermes-trading-agent.git
+cd hermes-trading-agent
 git checkout v0.1.6   # または `git tag -l` で得られる任意の tag
 hermes profile install "$(pwd)" --name trading-research-assistant --alias -y
 ```
@@ -243,7 +259,7 @@ Hermes 側で Git-ref pinning が追加されたら、このセクションは G
 
 ## できないこと
 
-- 自動発注は一切しません。
+- 現在のリリースでは、自動発注をしません。
 - 利益保証はしません。
 - シグナル配信サービスではありません。
 - ユーザーが明示的に paper / read-only Alpaca キーを設定する以外、live ブローカー資格情報を扱いません。

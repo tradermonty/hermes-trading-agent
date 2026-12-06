@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the Hermes Trading Research Agent starter package.
+"""Validate the TradeMonty Trading Agent for Hermes profile package.
 
 This validator intentionally checks structure and integration assumptions without
 requiring Hermes itself to be installed.
