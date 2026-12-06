@@ -44,6 +44,12 @@ class FakeMemory:
             raise ThesisNotFound(f"Thesis not found: {thesis_id}")
         return copy.deepcopy(self.theses[thesis_id])
 
+    def list_ticker(self, ticker: str) -> list[dict]:
+        if self.unreadable:
+            raise MemoryError_("memory dir unreadable (test)")
+        return [{"thesis_id": t["thesis_id"], "status": t["status"], "ticker": t["ticker"]}
+                for t in self.theses.values() if t["ticker"].upper() == ticker.upper()]
+
     def _write(self, name: str, thesis_id: str, args: dict, change) -> None:  # noqa: ANN001
         self._writes += 1
         if self.stop_before == self._writes:

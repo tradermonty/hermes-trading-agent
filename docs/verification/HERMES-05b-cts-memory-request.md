@@ -38,6 +38,10 @@ not retry such a call automatically.
    the entry or exits with a distinct code when it is absent.
 4. The id is kept through `rebuild-index`, `doctor` and schema validation,
    and old theses without ids stay valid.
+5. For `open-position` on a thesis with an attached position-sizer
+   position: a documented way to record a broker quantity different from
+   the planned shares (today `shares_remaining` keeps the planned value and
+   validation refuses the result).
 
 ## Inputs and expected outputs (examples)
 

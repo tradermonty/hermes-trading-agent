@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from memory_fakes import FakeMemory, Stop, thesis
-from store_fakes import ACCOUNT_ID, ORDER_A, ORDER_B, make_capture, order, ticket
+from store_fakes import ACCOUNT_ID, ORDER_A, ORDER_B, OTHER_ACCOUNT_ID, make_capture, order, ticket
 
 from hermes_trading_runtime import memory_bridge as mb
 from hermes_trading_runtime import store as store_mod
@@ -24,6 +24,7 @@ TH = "th_ficta_test_001"
 TH2 = "th_ficta_test_002"
 ORDER_SELL = "aaaaaaaa-0000-0000-0000-000000000003"
 ORDER_SELL2 = "aaaaaaaa-0000-0000-0000-000000000004"
+ENTRY = f"{TH}:open_position:{SCOPE}/{ORDER_A}"
 
 
 def fill(fid: str, *, order_id: str = ORDER_A, side: str = "buy", qty: str = "4", price: str = "12.5",
@@ -57,12 +58,12 @@ class World:
         self.n = 0
 
     def capture(self, *, orders: list, activities: list, positions: list | None = None,
-                received_at: str | None = None) -> str:
+                received_at: str | None = None, **kwargs) -> str:  # noqa: ANN003
         self.n += 1
         cid = f"cap-{self.n:03d}"
         extra = {"positions-001.json": ("positions", positions)} if positions is not None else None
         make_capture(self.caps, cid, orders=orders, activities=activities, extra_files=extra,
-                     received_at=received_at or f"2026-12-0{min(self.n, 9)}T21:00:00Z")
+                     received_at=received_at or f"2026-12-0{min(self.n, 9)}T21:00:00Z", **kwargs)
         ingest_capture(self.store, self.caps / cid)
         return cid
 
@@ -92,7 +93,7 @@ def entered(world: World, *, positions: list | None = None) -> None:
 def test_partial_fills_of_one_order_become_one_open_position(world):
     entered(world)
     report = mb.plan(world.store)
-    assert report.created == [f"{TH}:open_position"]
+    assert report.created == [ENTRY]
     op = world.store.conn.execute("SELECT * FROM memory_ops").fetchone()
     args = json.loads(op["args"])
     assert args["shares"] == "10"
@@ -101,7 +102,7 @@ def test_partial_fills_of_one_order_become_one_open_position(world):
     assert op["state"] == "pending"
 
     result = mb.apply(world.store, world.memory)
-    assert result.applied == [f"{TH}:open_position"]
+    assert result.applied == [ENTRY]
     assert [c[0] for c in world.memory.calls] == ["open_position"]
 
 
@@ -147,7 +148,7 @@ def test_second_buy_order_is_held_not_added(world):
     world.link(("order", ORDER_B), ("thesis", TH))
     report = mb.plan(world.store)
     assert any("second buy order" in h["reason"] for h in report.held)
-    assert set(world.ops()) == {f"{TH}:open_position"}
+    assert set(world.ops()) == {ENTRY}
 
 
 # -- exits: partial and full ----------------------------------------------------------
@@ -175,14 +176,18 @@ def test_partial_exit_then_rest_trim_in_order(world):
     assert len(world.memory.calls) == 3
 
 
-def test_sell_before_entry_waits(world):
+def test_sell_seen_before_its_entry_is_held_then_sent_in_order(world):
     world.capture(orders=[sell_order(ORDER_SELL, qty="3", filled="3")],
-                  activities=[fill("s-1", order_id=ORDER_SELL, side="sell", qty="3")])
+                  activities=[fill("s-1", order_id=ORDER_SELL, side="sell", qty="3", when="2026-12-03T15:00:00Z")])
     world.link(("order", ORDER_SELL), ("thesis", TH))
+    report = mb.plan(world.store)
+    assert report.created == []
+    assert "short or negative" in report.held[0]["reason"]
+    # The entry fills (earlier in time) arrive in a later capture.
+    entered(world)
     mb.plan(world.store)
-    result = mb.apply(world.store, world.memory)
-    assert world.memory.calls == []
-    assert "entry" in result.held[0]["reason"]
+    mb.apply(world.store, world.memory)
+    assert [c[0] for c in world.memory.calls] == ["open_position", "trim"]
 
 
 # -- attribution: manual trade, ticket, multiple theses ------------------------------
@@ -203,7 +208,7 @@ def test_order_linked_through_a_ticket_is_attributed(world):
     world.store.add_ticket(ticket("APPROVED"))
     world.link(("ticket", "TKT-20261206-abc123"), ("order", ORDER_A))
     world.link(("ticket", "TKT-20261206-abc123"), ("thesis", TH))
-    assert mb.plan(world.store).created == [f"{TH}:open_position"]
+    assert mb.plan(world.store).created == [ENTRY]
 
 
 def test_two_theses_on_one_symbol_are_not_attributed(world):
@@ -227,7 +232,7 @@ def test_retracted_link_moves_a_pending_op_back(world):
     mb.plan(world.store)
     world.store.retract_link(link["link_id"], retracted_by="operator", note="wrong thesis")
     mb.plan(world.store)
-    assert world.ops()[f"{TH}:open_position"] == "normalized"
+    assert world.ops()[ENTRY] == "normalized"
     mb.apply(world.store, world.memory)
     assert world.memory.calls == []
 
@@ -257,12 +262,12 @@ def test_stop_before_the_call_is_resent_once_after_read_back(world):
     world.memory.stop_before = 1
     with pytest.raises(Stop):
         mb.apply(world.store, world.memory)
-    assert world.ops()[f"{TH}:open_position"] == "in_flight"
+    assert world.ops()[ENTRY] == "in_flight"
     assert world.memory.calls == []
     result = mb.apply(world.store, world.memory)
     assert result.recovered[0]["state"] == "pending"
     assert [c[0] for c in world.memory.calls] == ["open_position"]
-    assert world.ops()[f"{TH}:open_position"] == "applied"
+    assert world.ops()[ENTRY] == "applied"
 
 
 def test_stop_after_the_call_is_not_sent_again(world):
@@ -271,7 +276,7 @@ def test_stop_after_the_call_is_not_sent_again(world):
     world.memory.stop_after = 1
     with pytest.raises(Stop):
         mb.apply(world.store, world.memory)
-    assert world.ops()[f"{TH}:open_position"] == "in_flight"
+    assert world.ops()[ENTRY] == "in_flight"
     result = mb.apply(world.store, world.memory)
     assert result.recovered[0]["state"] == "applied"
     assert len(world.memory.calls) == 1
@@ -299,7 +304,7 @@ def test_status_also_settles_an_in_flight_op(world):
     with pytest.raises(Stop):
         mb.apply(world.store, world.memory)
     mb.status(world.store, world.memory)
-    assert world.ops()[f"{TH}:open_position"] == "applied"
+    assert world.ops()[ENTRY] == "applied"
 
 
 def test_error_after_the_write_is_read_back_as_applied(world):
@@ -307,7 +312,7 @@ def test_error_after_the_write_is_read_back_as_applied(world):
     mb.plan(world.store)
     world.memory.fail_after_write = 1
     result = mb.apply(world.store, world.memory)
-    assert result.applied == [f"{TH}:open_position"]
+    assert result.applied == [ENTRY]
     mb.apply(world.store, world.memory)
     assert len(world.memory.calls) == 1
 
@@ -320,10 +325,10 @@ def test_unreadable_memory_after_a_stop_keeps_it_in_flight(world):
         mb.apply(world.store, world.memory)
     world.memory.unreadable = True
     mb.apply(world.store, world.memory)
-    assert world.ops()[f"{TH}:open_position"] == "in_flight"
+    assert world.ops()[ENTRY] == "in_flight"
     world.memory.unreadable = False
     mb.apply(world.store, world.memory)
-    assert world.ops()[f"{TH}:open_position"] == "applied"
+    assert world.ops()[ENTRY] == "applied"
     assert len(world.memory.calls) == 1
 
 
@@ -337,12 +342,12 @@ def test_thesis_changed_by_someone_else_is_unknown_and_never_resent(world):
     world.memory.theses[TH]["status_history"].append({"status": "ACTIVE", "at": "x", "reason": "by hand"})
     mb.apply(world.store, world.memory)
     mb.apply(world.store, world.memory)
-    assert world.ops()[f"{TH}:open_position"] == "unknown"
+    assert world.ops()[ENTRY] == "unknown"
     assert len(world.memory.calls) == 1
-    resolved = mb.resolve(world.store, f"{TH}:open_position", applied=True, by="operator", note="checked")
+    resolved = mb.resolve(world.store, ENTRY, applied=True, by="operator", note="checked")
     assert resolved["state"] == "applied"
     log = world.store.conn.execute("SELECT actor, to_state FROM memory_op_log WHERE op_key = ? ORDER BY rowid",
-                                   (f"{TH}:open_position",)).fetchall()
+                                   (ENTRY,)).fetchall()
     assert (log[-1]["actor"], log[-1]["to_state"]) == ("operator", "applied")
 
 
@@ -369,11 +374,11 @@ def test_refused_call_is_rejected_and_waits_for_a_person(world):
     mb.plan(world.store)
     world.memory.refuse = "ERROR: equity accounting is long-only"
     result = mb.apply(world.store, world.memory)
-    assert result.rejected[0]["op"] == f"{TH}:open_position"
+    assert result.rejected[0]["op"] == ENTRY
     world.memory.refuse = None
     mb.apply(world.store, world.memory)
     assert world.memory.calls == []  # not retried on its own
-    mb.resolve(world.store, f"{TH}:open_position", applied=False, by="operator")
+    mb.resolve(world.store, ENTRY, applied=False, by="operator")
     mb.apply(world.store, world.memory)
     assert len(world.memory.calls) == 1
 
@@ -382,9 +387,9 @@ def test_resolve_only_settles_unknown_or_rejected(world):
     entered(world)
     mb.plan(world.store)
     with pytest.raises(StoreError, match="only unknown or rejected"):
-        mb.resolve(world.store, f"{TH}:open_position", applied=True, by="operator")
+        mb.resolve(world.store, ENTRY, applied=True, by="operator")
     with pytest.raises(StoreError, match="--by"):
-        mb.resolve(world.store, f"{TH}:open_position", applied=True, by=" ")
+        mb.resolve(world.store, ENTRY, applied=True, by=" ")
 
 
 def test_a_second_command_is_refused_while_one_holds_the_lock(world):
@@ -466,3 +471,211 @@ def test_status_never_says_matched_when_incomplete(world, case):
         assert group["unverified_because"]
     assert "matched" not in json.dumps(report)
     assert any("CTS #493" in n for n in report["notes"])
+
+
+# -- review findings: attribution and safety --------------------------------------
+
+
+def test_fill_applied_to_one_thesis_is_never_sent_to_another_after_relink(world):
+    world.memory.theses[TH2] = thesis(TH2)
+    world.capture(orders=[order(ORDER_A, qty="10", filled="10", status="filled")], activities=ENTRY_FILLS)
+    link = world.store.link(("order", ORDER_A), ("thesis", TH), created_by="operator")
+    mb.plan(world.store)
+    mb.apply(world.store, world.memory)
+    world.store.retract_link(link["link_id"], retracted_by="operator", note="wrong thesis")
+    world.link(("order", ORDER_A), ("thesis", TH2))
+    report = mb.plan(world.store)
+    assert report.created == []
+    assert all("never sent to two theses" in h["reason"] for h in report.held)
+    mb.apply(world.store, world.memory)
+    assert [c[1] for c in world.memory.calls] == [TH]
+
+
+def test_one_thesis_linked_from_two_accounts_is_held(world):
+    live_buy = "aaaaaaaa-0000-0000-0000-000000000011"
+    world.capture(orders=[order(ORDER_A, qty="10", filled="10", status="filled")], activities=ENTRY_FILLS)
+    world.capture(orders=[order(live_buy, qty="5", filled="5", status="filled")],
+                  activities=[fill("l-1", order_id=live_buy, qty="5", price="20")], account_id=OTHER_ACCOUNT_ID)
+    world.link(("order", ORDER_A), ("thesis", TH))
+    world.link(("order", live_buy), ("thesis", TH))
+    report = mb.plan(world.store)
+    assert report.created == []
+    assert len(report.held) == 3
+    assert all("more than one account or symbol" in h["reason"] for h in report.held)
+    mb.apply(world.store, world.memory)
+    assert world.memory.calls == []
+
+
+def test_buy_that_covers_a_short_is_not_an_entry(world):
+    world.capture(orders=[sell_order(ORDER_SELL, qty="10", filled="10"),
+                          order(ORDER_A, qty="10", filled="10", status="filled")],
+                  activities=[fill("s-1", order_id=ORDER_SELL, side="sell_short", qty="10", price="13",
+                                   when="2026-12-01T14:00:00Z"),
+                              fill("c-1", order_id=ORDER_A, qty="10", price="12", when="2026-12-02T14:00:00Z")])
+    world.link(("order", ORDER_SELL), ("thesis", TH))
+    world.link(("order", ORDER_A), ("thesis", TH))
+    report = mb.plan(world.store)
+    assert report.created == []
+    assert all("long-only" in h["reason"] for h in report.held)
+
+
+def test_done_for_day_is_not_final_and_later_fills_are_not_dropped(world):
+    world.capture(orders=[order(ORDER_A, qty="10", filled="4", status="done_for_day")], activities=ENTRY_FILLS[:1])
+    world.link(("order", ORDER_A), ("thesis", TH))
+    report = mb.plan(world.store)
+    assert report.created == []
+    assert "not final" in report.held[0]["reason"]
+
+
+def test_fills_after_the_entry_was_derived_are_held_and_reported(world):
+    # A "replaced" order is final for its id; a stray later fill on it must not vanish.
+    world.capture(orders=[order(ORDER_A, qty="10", filled="4", status="replaced")], activities=ENTRY_FILLS[:1])
+    world.link(("order", ORDER_A), ("thesis", TH))
+    assert mb.plan(world.store).created == [ENTRY]
+    world.capture(orders=[order(ORDER_A, qty="10", filled="10", status="replaced")], activities=ENTRY_FILLS)
+    report = mb.plan(world.store)
+    assert any(h["fill"] == f"{SCOPE}/f-2" and "arrived after" in h["reason"] for h in report.held)
+
+
+def test_wrong_entry_link_can_be_dropped_and_rederived(world):
+    world.capture(orders=[order(ORDER_A, qty="10", filled="10", status="filled"),
+                          order(ORDER_B, qty="5", filled="5", status="filled")],
+                  activities=ENTRY_FILLS + [fill("f-b", order_id=ORDER_B, qty="5", price="11",
+                                                 when="2026-12-01T16:00:00Z")])
+    link = world.store.link(("order", ORDER_A), ("thesis", TH), created_by="operator")
+    mb.plan(world.store)
+    world.store.retract_link(link["link_id"], retracted_by="operator", note="order A was another idea")
+    world.link(("order", ORDER_B), ("thesis", TH))
+    report = mb.plan(world.store)
+    assert any("memory drop" in h["reason"] for h in report.held)
+    assert world.ops()[ENTRY] == "normalized"
+    mb.drop(world.store, ENTRY, by="operator", note="wrong entry order")
+    report = mb.plan(world.store)
+    entry_b = f"{TH}:open_position:{SCOPE}/{ORDER_B}"
+    assert report.created == [entry_b]
+    mb.apply(world.store, world.memory)
+    assert world.memory.calls == [("open_position", TH, {"shares": "5", "price": "11", "date": "2026-12-01T16:00:00Z"})]
+    with pytest.raises(StoreError, match="never sent"):
+        mb.drop(world.store, entry_b, by="operator")
+
+
+def test_consecutive_theses_on_one_symbol_are_held(world):
+    # Documented limit: one thesis per account and symbol over the store's history.
+    world.memory.theses[TH2] = thesis(TH2)
+    entered(world)
+    world.capture(orders=[sell_order(ORDER_SELL, qty="10", filled="10"),
+                          order(ORDER_B, qty="5", filled="5", status="filled")],
+                  activities=[fill("s-1", order_id=ORDER_SELL, side="sell", qty="10", when="2026-12-03T15:00:00Z"),
+                              fill("f-9", order_id=ORDER_B, qty="5", when="2026-12-10T15:00:00Z")])
+    world.link(("order", ORDER_SELL), ("thesis", TH))
+    world.link(("order", ORDER_B), ("thesis", TH2))
+    report = mb.plan(world.store)
+    assert report.created == []
+    assert all("more than one thesis" in h["reason"] for h in report.held)
+
+
+def test_attached_position_of_other_size_is_rejected_with_the_manual_path(world):
+    world.memory.theses[TH]["position"] = {"shares": 12.0, "shares_remaining": 12.0}
+    entered(world)
+    mb.plan(world.store)
+    result = mb.apply(world.store, world.memory)
+    assert world.memory.calls == []
+    assert "attached position" in result.rejected[0]["error"]
+    assert "memory resolve --outcome applied" in result.rejected[0]["error"]
+    # Never sent, so it may also be dropped.
+    assert mb.drop(world.store, ENTRY, by="operator")["state"] == "superseded"
+
+
+def test_gap_fill_below_the_stop_is_rejected_not_sent(world):
+    world.memory.theses[TH]["exit"]["stop_loss"] = 13.0
+    entered(world)
+    mb.plan(world.store)
+    result = mb.apply(world.store, world.memory)
+    assert world.memory.calls == []
+    assert "gap fill" in result.rejected[0]["error"]
+
+
+def test_memory_hold_reason_is_kept_until_memory_changes(world):
+    world.memory = FakeMemory()
+    entered(world)
+    mb.plan(world.store)
+    mb.apply(world.store, world.memory)
+    mb.plan(world.store)
+    row = world.store.conn.execute("SELECT state, hold_reason FROM memory_ops").fetchone()
+    assert row["state"] == "normalized" and "missing memory" in row["hold_reason"]
+    logged = world.store.conn.execute("SELECT COUNT(*) FROM memory_op_log").fetchone()[0]
+    mb.apply(world.store, world.memory)
+    assert world.store.conn.execute("SELECT COUNT(*) FROM memory_op_log").fetchone()[0] == logged
+    world.memory.theses[TH] = thesis(TH)  # registered now
+    mb.apply(world.store, world.memory)
+    assert world.ops()[ENTRY] == "applied"
+
+
+def test_wrong_memory_dir_after_a_stop_keeps_the_call_in_flight(world):
+    entered(world)
+    mb.plan(world.store)
+    world.memory.stop_after = 1
+    with pytest.raises(Stop):
+        mb.apply(world.store, world.memory)
+    right = world.memory
+    mb.apply(world.store, FakeMemory())  # pointed at an empty memory dir by mistake
+    assert world.ops()[ENTRY] == "in_flight"
+    mb.apply(world.store, right)
+    assert world.ops()[ENTRY] == "applied"
+    assert len(right.calls) == 1
+
+
+def test_fill_order_uses_instants_not_text(world):
+    world.capture(orders=[order(ORDER_A, qty="10", filled="10", status="filled"),
+                          order(ORDER_B, qty="5", filled="5", status="filled")],
+                  activities=[fill("f-1", qty="10", when="2026-12-01T15:00:00.5Z"),
+                              fill("f-2", order_id=ORDER_B, qty="5", when="2026-12-01T15:00:00Z")])
+    world.link(("order", ORDER_A), ("thesis", TH))
+    world.link(("order", ORDER_B), ("thesis", TH))
+    report = mb.plan(world.store)
+    # ORDER_B filled first (…:00Z is earlier than …:00.5Z), so it is the entry.
+    assert report.created == [f"{TH}:open_position:{SCOPE}/{ORDER_B}"]
+
+
+def test_status_is_not_matched_when_linked_fills_never_reached_memory(world):
+    # A linked round trip, plan never run, memory still ENTRY_READY, broker flat.
+    world.capture(orders=[order(ORDER_A, qty="10", filled="10", status="filled"),
+                          sell_order(ORDER_SELL, qty="10", filled="10")],
+                  activities=ENTRY_FILLS + [fill("s-1", order_id=ORDER_SELL, side="sell", qty="10",
+                                                 when="2026-12-02T15:00:00Z")],
+                  positions=[])
+    world.link(("order", ORDER_A), ("thesis", TH))
+    world.link(("order", ORDER_SELL), ("thesis", TH))
+    (group,) = mb.status(world.store, world.memory)["groups"]
+    assert group["status"] == "unverifiable"
+    assert any("not reflected" in r for r in group["unverified_because"])
+    assert any("ENTRY_READY in memory although fills" in r for r in group["unverified_because"])
+
+
+def test_other_open_thesis_on_the_ticker_makes_status_unverifiable(world):
+    other = thesis(TH2, status="ACTIVE")
+    world.memory.theses[TH2] = other
+    entered(world, positions=[{"symbol": "FICTA", "qty": "10"}])
+    mb.plan(world.store)
+    mb.apply(world.store, world.memory)
+    (group,) = mb.status(world.store, world.memory)["groups"]
+    assert group["status"] == "unverifiable"
+    assert any(TH2 in r for r in group["unverified_because"])
+
+
+def test_status_clears_the_lock_fd_it_handed_to_the_client(world):
+    class Client(FakeMemory):
+        inherit_fds: tuple = ()
+
+        def get(self, thesis_id):  # noqa: ANN001, ANN201
+            self.seen = self.inherit_fds
+            return super().get(thesis_id)
+
+    client = Client(thesis(TH))
+    entered(world, positions=[{"symbol": "FICTA", "qty": "10"}])
+    mb.plan(world.store)
+    mb.apply(world.store, client)
+    assert client.inherit_fds == ()
+    mb.status(world.store, client)
+    assert client.inherit_fds == ()
+    assert client.seen == ()  # the comparison read ran after the lock was released

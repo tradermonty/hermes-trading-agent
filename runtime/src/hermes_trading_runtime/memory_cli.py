@@ -112,6 +112,13 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_drop(args: argparse.Namespace) -> int:
+    with _open() as store:
+        row = mb.drop(store, args.op_key, by=args.by, note=args.note)
+    _print(row, args.json, [f"{row['op_key']}: {row['state']} ({row['detail']})"])
+    return 0
+
+
 def add_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("memory", help="broker fills -> trader-memory-core lifecycle (no keys, no broker requests)")
     s = p.add_subparsers(dest="memory_command", required=True)
@@ -141,3 +148,10 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     q.add_argument("--note")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_resolve)
+
+    q = s.add_parser("drop", help="drop a call that was never sent (a wrong link or entry order)")
+    q.add_argument("op_key")
+    q.add_argument("--by", required=True, help="the person dropping it")
+    q.add_argument("--note")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_drop)

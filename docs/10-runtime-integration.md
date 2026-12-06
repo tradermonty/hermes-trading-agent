@@ -881,14 +881,16 @@ broker records, but links and events exist only in the store).
 pinned trader-memory-core lifecycle (`open-position`, `trim`), at most once
 each. It needs no broker keys and makes no broker request; it runs the CTS
 `skills/trader-memory-core/scripts/thesis_store.py` CLI from
-`CLAUDE_TRADING_SKILLS_REPO` against the user's thesis directory. It never
-edits memory YAML itself and keeps no separate thesis journal.
+`CLAUDE_TRADING_SKILLS_REPO` against the user's thesis directory, using only
+`get`, `list --ticker`, `open-position` and `trim`. It never edits memory
+YAML itself and keeps no separate thesis journal.
 
 ```bash
 hermes-trading memory plan [--json]
 hermes-trading memory apply --memory-dir <trader-memory-core thesis dir> [--python PY] [--json]
 hermes-trading memory status [--memory-dir DIR] [--json]
 hermes-trading memory resolve <op_key> --outcome applied|not-applied --by <person> [--note TEXT]
+hermes-trading memory drop <op_key> --by <person> [--note TEXT]
 ```
 
 `--memory-dir` may also come from `HERMES_TRADER_MEMORY_DIR`. `--python`
@@ -896,7 +898,8 @@ names an interpreter that has `jsonschema` (the CTS CLI validates theses
 with it); the default is the runtime's own. The bridge calls `thesis_store.py`
 directly, not the `trader_memory_cli.py` launcher, so `uv` never creates a
 virtual environment inside the CTS checkout, and it sets
-`PYTHONDONTWRITEBYTECODE=1` for the same reason.
+`PYTHONDONTWRITEBYTECODE=1` for the same reason. `memory` is run by hand;
+no cron job calls it.
 
 Exit codes: 0 done; 1 done but worth a look (held, rejected or unknown
 calls, or a status that is not `matched`); 2 refused or stopped.
@@ -909,20 +912,32 @@ that is linked both to that order and to the thesis. Nothing is attributed
 from the symbol. Fills nobody linked (a trade placed by hand, an existing
 core holding) are listed as unassigned and never sent.
 
-As the current CTS comparator supports, one account and one symbol belong
-to at most one managed thesis. If fills of the same account and symbol are
-linked to two theses, none of them is sent and all are listed as held.
+These are held (listed by `plan` with the reason, never sent):
+
+- Fills of one account and symbol linked to more than one thesis. The CTS
+  comparator supports one managed thesis per account and symbol, and the
+  bridge applies that over the whole history in the store: a new thesis on
+  a symbol whose earlier thesis was closed is held too, until per-thesis
+  periods are supported.
+- Fills of one thesis that come from more than one account or symbol.
+- A fill already used by a call for another thesis (for example after a
+  link was moved from one thesis to another). A fill is never sent to two
+  theses; drop or settle the other call first.
+- Every fill of a thesis whose fills, in time order, ever leave the position
+  short or below zero (a short sale, a sell linked before its buy, a buy
+  that covers a short). trader-memory-core equity accounting is long-only.
+- A second buy order, or fills of the entry order that arrive after the
+  entry call was derived: trader-memory-core has no add-to-position call.
 
 | Broker data | Lifecycle call |
 |---|---|
-| First buy order linked to the thesis | One `open-position`: summed quantity, volume-weighted price (6 decimals) of that order's fills, date of the first fill. Only once the broker reports the order final and the store's fills add up to its `filled_qty`; otherwise held (`not final yet` / fill gap). |
-| A later buy order for the same thesis | Held: trader-memory-core has no add-to-position call. |
-| Each sell fill | One `trim`. A trim that sells the remaining shares closes the thesis inside trader-memory-core. Trims wait until the entry is applied, and run in fill time order. |
-| Short sale | Held: trader-memory-core equity accounting is long-only. |
+| First buy order linked to the thesis (by fill time) | One `open-position`, key `<thesis>:open_position:<account scope>/<order id>`: summed quantity, volume-weighted price (6 decimals) of that order's fills, date of the first fill. Only once the broker reports the order final (`filled`, `canceled`, `expired`, `rejected`, `replaced`; not `done_for_day` or `stopped`) and the store's fills add up to its `filled_qty`; otherwise held. |
+| Each sell fill | One `trim`, key `<thesis>:trim:<fill>`. The trim that sells the remaining shares closes the thesis inside trader-memory-core. Trims wait until the entry is applied, and run in fill time order. |
 
-Fills are keyed by the broker activity id (HERMES-05a), so an order's
-cumulative `filled_qty` is never read as a new fill, and the same fill seen
-in two captures is one fill.
+Fill time order uses parsed instants, not the raw text. Fills are keyed by
+the broker activity id (HERMES-05a), so an order's cumulative `filled_qty`
+is never read as a new fill, and the same fill seen in two captures is one
+fill.
 
 ### States
 
@@ -933,12 +948,27 @@ Every state change is appended to `memory_op_log` with who made it.
 | State | Work-order term | Meaning |
 |---|---|---|
 | (fill row) | captured | The fill is in the store. |
-| `normalized` | normalized | Derived, but a precondition is missing: entry not applied yet, thesis not in memory, link retracted, ticker differs. `hold_reason` says which. |
+| `normalized` | normalized | Derived, but a precondition is missing. `hold_reason` says which, and `hold_source` whether the store (`plan`: entry not applied yet, link retracted) or memory (`memory`: thesis not found, ticker differs) said so. A memory hold is checked again on the next `apply`. |
 | `pending` | waiting for CTS | Ready to send. |
 | `in_flight` | result unknown | Committed just before the call. Seen at the start of the next command only if the previous one stopped. |
 | `applied` | reflected | trader-memory-core reported success, or the read-back showed exactly this call's entry. |
 | `unknown` | result unknown | The thesis changed, but not exactly as this call would, or it was not in the expected state. Never sent again by the bridge. |
-| `rejected` | (refused) | trader-memory-core refused and the thesis is unchanged. Not retried by itself. |
+| `rejected` | (refused) | trader-memory-core refused with the thesis unchanged, or the bridge saw it would refuse (below). Not retried by itself. |
+| `superseded` | (dropped) | A person dropped it with `memory drop`. Only a call never sent (`attempts` 0) can be dropped. |
+
+Before an `open-position` the bridge checks what the pinned lifecycle would
+refuse or record wrongly, and marks the call `rejected` with the manual path
+instead of sending it:
+
+- the thesis has an attached position-sizer position whose planned shares
+  differ from the broker quantity (trader-memory-core keeps the planned
+  `shares_remaining`);
+- the fill price is below the planned stop (a gap fill needs CTS
+  `--allow-gap-fill`, which the bridge never passes on its own).
+
+In both cases record the entry by hand with the CTS `thesis_store.py
+open-position`, then run `memory resolve <op> --outcome applied --by <name>`;
+or `memory drop` the call if it should not be recorded.
 
 ### Stops and retries
 
@@ -951,6 +981,8 @@ status`) reads the thesis back first:
 - unchanged since the stored copy: the call did not take effect, and the op
   goes back to `pending`;
 - the stored copy plus exactly one ledger entry matching this call: `applied`;
+- the thesis not found, or memory not readable: stays `in_flight` (most
+  often a wrong `--memory-dir`); checked again next time;
 - anything else: `unknown`. A person checks the thesis and runs `memory
   resolve <op> --outcome applied|not-applied --by <name>`.
 
@@ -960,8 +992,8 @@ command runs at a time per state dir (`runs/memory-bridge.lock`); a second
 is refused. The lifecycle process inherits that lock, so if the bridge is
 killed while trader-memory-core is still writing, the lock stays held until
 that process ends and no later command reads the thesis back too early.
-A thesis whose next call is `unknown`, `rejected` or held gets
-no further calls until that is settled; other theses continue.
+A thesis whose next call is `unknown`, `rejected` or held gets no further
+calls until that is settled; other theses continue.
 
 The read-back cannot tell this call's entry from an identical entry someone
 typed by hand in between; in that case the op is recorded as `applied`
@@ -972,11 +1004,14 @@ once, which still adds nothing twice.
 `memory status` compares, for each account and symbol with a managed
 thesis, the broker position in the newest complete, attributable capture
 (its stored, hash-checked `positions` pages), the thesis's remaining shares
-in memory, and the net quantity of the fills attributed to it.
+in memory (0 when `CLOSED`), and the net quantity of the fills attributed to
+it.
 
 - `matched` only when all three are present and equal, exactly one thesis
-  is involved, no fill of that symbol is unassigned, no order has a fill
-  gap and every derived call is `applied`.
+  is involved, every attributed fill is the source of an `applied` call, no
+  call of the thesis is outstanding, no fill of that symbol is unassigned,
+  no order has a fill gap, and memory lists no other open thesis on the
+  ticker.
 - `mismatch` when everything is present but the numbers differ. The
   differences are listed; an existing core holding shows up here rather
   than being dropped.
@@ -985,18 +1020,23 @@ in memory, and the net quantity of the fills attributed to it.
 
 Symbols the broker holds with no managed thesis are listed as unmanaged
 holdings, not reconciled. trader-memory-core has no account binding or
-complete export (CTS #493); the thesis-to-account association is the
-operator's link in the store, and the report says so every time.
+complete export (CTS #493): the thesis-to-account association is the
+operator's link in the store, and the report says so every time. The
+`list --ticker` index is used only to find other open theses on the same
+ticker (which makes the result `unverifiable`), never as a complete
+snapshot of memory.
 
 ### Correcting an association
 
 Broker records and theses stay separate: fills and orders live in the
 store, theses in trader-memory-core, and the link between them is the only
 join. `store trace fill:<id>` / `order:<id>` show the links; `store unlink`
-retracts a wrong one. A call not yet applied then goes back to
-`normalized`. A call already applied is not undone (trader-memory-core has
-no reversal call); fix the thesis by hand in CTS and record why with
-`store event record`.
+retracts a wrong one, and a call not yet applied goes back to `normalized`.
+If the entry came from the wrong order, `memory drop` its call; the next
+`plan` derives the entry from the orders linked now. A call already applied
+is not undone (trader-memory-core has no reversal call), and its fills are
+never sent to another thesis; fix the thesis by hand in CTS and record why
+with `store event record`.
 
 ### What CTS would need for automatic retries
 
@@ -1010,5 +1050,4 @@ Opening the store with this runtime migrates schema 1 to 2 in one
 transaction (new tables only; existing rows untouched). A runtime that
 knows only schema 1 refuses a schema-2 store, so roll back by reinstalling
 the newer runtime, or by moving `runs/store.sqlite3` aside as described for
-HERMES-05a. No setting is added; `memory` commands are run by hand and no
-cron job calls them.
+HERMES-05a. No setting is added.

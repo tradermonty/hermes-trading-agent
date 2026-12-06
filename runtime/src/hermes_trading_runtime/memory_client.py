@@ -13,6 +13,7 @@ read before the call (see ``memory_bridge``).
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -42,6 +43,9 @@ class MemoryClient(Protocol):
 
     def trim(self, thesis_id: str, *, shares_sold: str, price: str, date: str, reason: str) -> None:
         """Run the lifecycle trim call; MemoryError_ when it did not report success."""
+
+    def list_ticker(self, ticker: str) -> list[dict[str, Any]]:
+        """Index entries (thesis_id, status, ...) for one ticker; lightweight, not a complete export."""
 
 
 @dataclass
@@ -87,6 +91,18 @@ class CtsMemoryClient:
         if not isinstance(data, dict) or data.get("thesis_id") != thesis_id:
             raise MemoryError_(f"trader-memory-core get {thesis_id} returned something else")
         return data
+
+    def list_ticker(self, ticker: str) -> list[dict[str, Any]]:
+        proc = self._run("list", "--ticker", ticker)
+        if proc.returncode != 0:
+            raise MemoryError_(f"trader-memory-core list failed: {(proc.stderr or proc.stdout).strip()}")
+        try:
+            data = json.loads(proc.stdout)
+        except ValueError:
+            raise MemoryError_("trader-memory-core list did not return JSON") from None
+        if not isinstance(data, list):
+            raise MemoryError_("trader-memory-core list did not return a list")
+        return [d for d in data if isinstance(d, dict)]
 
     def open_position(self, thesis_id: str, *, shares: str, price: str, actual_date: str, reason: str) -> None:
         proc = self._run("open-position", thesis_id, "--shares", shares, "--actual-price", price,

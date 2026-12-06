@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from memory_fakes import FakeMemory, thesis
 from store_fakes import ORDER_A, make_capture, order
-from test_memory_bridge import ENTRY_FILLS, TH
+from test_memory_bridge import ENTRY, ENTRY_FILLS, TH
 
 from hermes_trading_runtime import memory_cli
 from hermes_trading_runtime.cli import main
@@ -54,7 +54,7 @@ def test_plan_apply_status_end_to_end(cli_env, fake, capsys):
     code, out, _ = run(capsys, "memory", "plan")
     assert code == 0 and "1 new" in out and "Nothing was sent" in out
     code, out, _ = run(capsys, "memory", "apply")
-    assert code == 0 and f"{TH}:open_position" in out
+    assert code == 0 and ENTRY in out
     code, out, _ = run(capsys, "memory", "apply", "--json")
     assert json.loads(out)["applied"] == []
     code, out, _ = run(capsys, "memory", "status")
@@ -83,7 +83,7 @@ def test_apply_needs_the_cts_checkout(cli_env, monkeypatch, tmp_path, capsys):
 
 def test_resolve_refuses_a_pending_op(cli_env, capsys):
     run(capsys, "memory", "plan")
-    code, _, err = run(capsys, "memory", "resolve", f"{TH}:open_position", "--outcome", "applied", "--by", "me")
+    code, _, err = run(capsys, "memory", "resolve", ENTRY, "--outcome", "applied", "--by", "me")
     assert code == 2 and "only unknown or rejected" in err
 
 
@@ -92,7 +92,7 @@ def test_apply_reports_unknown_with_exit_1(cli_env, fake, capsys):
     run(capsys, "memory", "plan")
     code, out, _ = run(capsys, "memory", "apply")
     assert code == 1 and "result unknown" in out
-    code, out, _ = run(capsys, "memory", "resolve", f"{TH}:open_position", "--outcome", "applied", "--by", "me")
+    code, out, _ = run(capsys, "memory", "resolve", ENTRY, "--outcome", "applied", "--by", "me")
     assert code == 0 and "applied" in out
 
 
