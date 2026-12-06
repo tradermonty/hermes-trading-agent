@@ -102,6 +102,13 @@ instruction: |
   invocations — every call emits a fresh ticket document; it
   does not assume the prior ticket is still on disk.
 
+  Run store (HERMES-05a): after saving, the operator can record
+  the file with `hermes-trading store ticket add <file>`. The
+  store keeps every distinct version and joins the ticket to
+  runs, captures, broker orders and fills only when the operator
+  links them (`hermes-trading store link`). APPROVED stays the
+  research review state there too.
+
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)
   - source provenance for each data point (which skill or data source produced it)

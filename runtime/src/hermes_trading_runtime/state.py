@@ -14,7 +14,7 @@ from pathlib import Path
 
 LAYOUT_VERSION = 1
 LAYOUT = (
-    "runs",      # run DB (HERMES-05a)
+    "runs",      # run / ticket / broker ID store and its originals (HERMES-05a)
     "raw",       # raw broker / data captures (HERMES-04a)
     "jobs",      # managed cron job registry (HERMES-03a)
     "outbox",    # pending deliveries

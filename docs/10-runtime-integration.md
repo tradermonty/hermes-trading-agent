@@ -14,7 +14,7 @@ and credential boundary (HERMES-02b, last section).
 | Path | Content |
 |---|---|
 | `runtime/pyproject.toml` | Package metadata, `hermes-trading` entry point, `alpaca` and `dev` extras |
-| `runtime/src/hermes_trading_runtime/` | `paths` (state/ticket dirs), `state` (layout), `cts` (CTS index and lock reader), `doctor`, `example`, `cli` |
+| `runtime/src/hermes_trading_runtime/` | `paths` (state/ticket dirs), `state` (layout), `cts` (CTS index and lock reader), `doctor`, `example`, `cli`; `store`, `ingest`, `store_cli` (HERMES-05a) |
 | `runtime/tests/` | Runtime unit and CLI tests |
 | `data/compatibility-lock.yaml` | Adds a `runtime:` section (package, version, requires_python, path) next to the CTS pin |
 | `scripts/check_runtime_wheel.sh` | Distribute → build wheel → clean venv → run outside the checkout → reinstall/uninstall check |
@@ -682,8 +682,10 @@ A real Paper GET check has **not** been run (NOT_RUN). Procedure and record:
 ### Open items
 
 - Handing captures to the research user: capture files are private to the
-  user who ran `capture` (the broker user). A read-only export or the run DB
-  ingestion (HERMES-05a) decides how the research side reads them.
+  user who ran `capture` (the broker user). HERMES-05a settles the store side
+  (see "Run, ticket and broker ID store" below): whoever runs
+  `store ingest-capture` must be able to read the capture directory; the
+  store then keeps its own verified copy.
 - `market.calendar.provider: alpaca` still reports not available: captures
   include `GET /v2/calendar`, but a provider that reads them is a follow-up.
 - Market data (bars, quotes, feed and adjustment): HERMES-04b.
@@ -695,3 +697,139 @@ A real Paper GET check has **not** been run (NOT_RUN). Procedure and record:
 
 None required. `raw/` already exists in the state layout; `layout_version`
 stays 1. Rolling back leaves `raw/alpaca/` on disk, unused.
+
+## Run, ticket and broker ID store (HERMES-05a)
+
+`hermes-trading store` keeps runs, trade tickets, Alpaca captures, broker
+orders, fills and operational events in one SQLite file, and records which
+of them belong together. It needs no keys and makes no broker request.
+
+### Where it lives
+
+```
+<state>/runs/store.sqlite3                                  # 0600
+<state>/runs/originals/alpaca_capture/<capture_id>/<file>   # verified byte copies, write-once
+<state>/runs/originals/ticket/<ticket_id>/v<NNN>-<hash>.ticket
+```
+
+`<state>` is `HERMES_TRADING_STATE_DIR` (outside the profile; the command
+refuses a state dir inside the profile or the Hermes home). SQLite was
+chosen as the single-host transactional store: every write is one
+transaction (`BEGIN IMMEDIATE`, `synchronous=FULL`), so two commands for the
+same state dir wait for each other instead of interleaving.
+
+### Originals and processing state are separate
+
+| Never changes once written (UPDATE/DELETE refused by triggers) | May change |
+|---|---|
+| `originals` (copied files with SHA-256), `captures`, `order_observations` (each order as seen in each capture), `fills`, `tickets` (one row per distinct version), `events`, `conflicts` | `runs.status` (`running` → `succeeded` / `failed` / `unknown`, once), `ingestions.stage`, `orders` (latest known state), `links.state` (`active` → `retracted`, once) |
+
+No row is ever deleted; a wrong link is retracted and stays in the history.
+
+### Commands
+
+```bash
+hermes-trading store run start --kind alpaca-capture [--run-id ID]
+hermes-trading store ingest-capture <state>/raw/alpaca/captures/<capture_id> [--run-id ID] [--json]
+hermes-trading store run finish <run_id> --status succeeded|failed|unknown [--detail TEXT]
+hermes-trading store ticket add <file>.ticket.yaml
+hermes-trading store link ticket:TKT-20261206-abc123 order:<alpaca order id> --by <person> [--note TEXT]
+hermes-trading store unlink <link_id> --by <person> [--note TEXT]
+hermes-trading store unassigned [--json]
+hermes-trading store trace capture:<id> | ticket:<id> | order:<id> | fill:<id> | run:<id>
+hermes-trading store event record --key <stable key> --kind <kind> [--run-id ID] --file payload.json
+```
+
+`ingest-capture` exits 0 when the capture is complete and attributable with
+nothing to look at, 1 when it is partial, not attributable, or reports a
+fill gap, conflict or skipped row, and 2 when it refuses (nothing written).
+
+### Capture ingestion
+
+1. Every file the manifest lists is checked against its SHA-256; one
+   difference refuses the whole capture. The manifest's `capture_id` must
+   match the directory name.
+2. The files and the manifest are copied under `originals/` (write-once; an
+   existing copy must be byte-identical) and the capture is registered.
+3. Orders (bracket legs keep their parent id) are recorded as observations
+   of this capture; the latest known state of an order moves forward only
+   when this capture saw it later than the store had, so ingesting an older
+   capture never rolls an order back.
+4. `FILL` activities become fills keyed by provider, environment, account id
+   and the activity id. A fill already known is not counted again. The same
+   id with different content keeps the first copy and logs a conflict.
+   Quantities and prices are exact decimal text.
+
+Each of steps 2-4 is one transaction and moves `ingestions.stage`
+(`registered` → `orders` → `fills` → `done`). A stop between steps leaves
+the stage; running the same command again continues from it (`resumed`). A
+stop inside a step rolls that step back. Running it on a finished capture
+changes nothing (`already_ingested`). A manifest that changed since the
+first ingest is refused.
+
+Fills are never derived from an order's cumulative `filled_qty`. When an
+order's `filled_qty` differs from the sum of the fills the store has (the
+missing fills may predate the activities window), the difference is
+reported as a fill gap and nothing is invented.
+
+Captures with `status: account_mismatch` or no account id keep their
+originals and capture row, but no orders or fills are taken from them.
+Orders and fills are scoped by provider, environment and account id: the
+same id in two accounts are two records, and a bare id that exists in more
+than one account must be written `provider/environment/account_id/id`.
+
+### Tickets
+
+`store ticket add` accepts the saved YAML/JSON ticket. It checks the fields
+the store keys on (`ticket_id` pattern, status, `approval.required`, approved
+exactly when `APPROVED`, required top-level blocks); a test keeps these equal
+to `schemas/trade-ticket.schema.json`. Full schema validation stays with the
+profile. The same content twice is one version; a status change is a new
+version and the old one is kept. Only the file name is stored, not the path.
+
+The ticket schema is unchanged: run, capture, order and fill IDs live in the
+store, not in the ticket, so existing tickets need no migration. `APPROVED`
+is recorded as the research review state (`research_status`); the store has
+no execution or submission state, and an approved ticket does not imply an
+order.
+
+### Links and unassigned IDs
+
+A link joins two of `run`, `capture`, `ticket`, `strategy`, `thesis`,
+`order`, `fill`, and needs `--by <person>`. Orders, fills, tickets, runs and
+captures must already be in the store; `strategy` and `thesis` IDs are free
+text (a CTS thesis id, for example). Ingestion never links anything: an
+order placed in the Alpaca web UI for the same symbol as an approved ticket
+stays unassigned until the operator links it. `store unassigned` lists
+orders and fills with no ticket, thesis or strategy link (a bracket leg and
+its fills count as linked when the parent order is), tickets with no broker
+link, and fill gaps. `store trace` shows, for one ID, its links (retracted
+ones included) and, for a capture, every copied original with a fresh hash
+check (`ok`, `modified`, `missing`), the orders it observed and the fills
+first seen in it, each with the original file it came from.
+
+### Events
+
+`store event record` keeps one operational event (a delivery, a job result)
+per `--key`. The same key with the same payload is a no-op; a different
+payload is refused, so a retried job cannot record two outcomes.
+
+### Not in HERMES-05a
+
+- Calling the trader-memory-core lifecycle, the memory-sync states and the
+  account-level comparison with managed theses are HERMES-05b.
+- Handing capture files between OS users is an operator step: the store
+  reads what the invoking user can read. A capture copied to the research
+  user keeps its manifest hashes, so a changed page is refused; the
+  manifest itself is not signed.
+
+### Migration and rollback
+
+The store is new. `store.sqlite3` is created on the first `store` command
+with schema version 1 (`PRAGMA user_version`); `layout_version` stays 1 and
+`runs/` already exists in the layout. Later schema versions are added as
+numbered migrations applied in one transaction. A runtime older than the
+store's schema refuses to open it rather than writing to it, so roll back
+by reinstalling the newer runtime, or by moving `runs/store.sqlite3` aside
+(captures and tickets on disk are unaffected; re-ingesting rebuilds the
+broker records, but links and events exist only in the store).
