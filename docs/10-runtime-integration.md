@@ -37,9 +37,22 @@ python3.11 -m venv ~/trading-research/venv
 
 The version a profile expects is `runtime.version` in
 `data/compatibility-lock.yaml`. `doctor --profile-root` reports `ERROR` when
-the installed runtime differs, which is what happens after a profile update
-without a runtime reinstall. No wheel is published to an index; the source in
-the profile is the pinned artifact.
+the installed runtime version differs from it. It compares version numbers
+only: if an update changes `runtime/` without bumping the version, doctor
+still says `OK` while the installed copy is stale. So reinstall the runtime
+after every `hermes profile update`, and bump the version in the same PR as
+any `runtime/` change. No wheel is published to an index; the source in the
+profile is the pinned artifact.
+
+`--profile-root` can also be given as `HERMES_TRADING_PROFILE_ROOT`. Without
+either, `profile_lock` is `NOT_CONFIGURED` and versions are not compared.
+
+The runtime is not called by Hermes in this version, so
+`terminal.env_passthrough` is unchanged. Set `HERMES_TRADING_STATE_DIR` in the
+shell that runs `hermes-trading` if you do not want the default. Passing it
+through from the profile `.env` is part of the HERMES-02b settings work. An
+existing profile keeps its `config.yaml` on `profile update`, so a later
+passthrough change needs `--force-config` or a manual edit.
 
 The venv path above is a suggestion. Keep it outside the profile directory:
 Hermes removes and replaces every distributed top-level directory on update,
@@ -71,8 +84,12 @@ Rules:
   the other. Setting `HERMES_TRADING_STATE_DIR` never moves existing tickets.
 - The runtime expands `${HOME}`, `$VAR` and `~` itself and rejects a relative
   path or an unset variable instead of guessing.
-- The state dir must be outside the Hermes profile. `doctor --profile-root`
-  reports `ERROR` if it is inside the profile or contains it.
+- The state dir and the ticket dir must be outside the Hermes home
+  (`$HERMES_HOME`, else `~/.hermes`) and outside `--profile-root` /
+  `HERMES_TRADING_PROFILE_ROOT`. `doctor` reports `ERROR` if either is inside
+  one of them or contains one; `state init` and `example --save` refuse with
+  exit code 2 before creating anything. A ticket dir path that is a file is
+  also an `ERROR`.
 - `hermes-trading state init` creates missing directories with mode 0700 and
   writes `layout.json` only if absent. It never rewrites, chmods or deletes
   existing files or directories. `doctor` only probes writability with a
@@ -87,11 +104,11 @@ then only for configured connections (none exist before HERMES-04a).
 | Status | Meaning | Exit code |
 |---|---|---|
 | `OK` | available | 0 |
-| `WARN` | works, but differs from the tested setup (CTS revision ≠ pin; running from source, not installed) | 0 (`--strict` turns the CTS case into `ERROR`) |
+| `WARN` | works, but differs from the tested setup (CTS revision ≠ pin, or CTS is not a git checkout so the pin cannot be compared; running from source, not installed) | 0 (`--strict` turns the CTS cases into `ERROR`) |
 | `NOT_CONFIGURED` | not set up; optional unless you need it | 0 |
 | `UPSTREAM_PENDING` | the required CTS skill is not in the CTS index (e.g. `vcp-intraday-entry` at the pinned revision) | 0 |
 | `CONNECTION_FAILED` | configured, but the connection check failed | 1 |
-| `ERROR` | local problem: Python too old, state not writable or inside the profile, CTS path without `skills-index.yaml`, runtime ≠ lock | 1 |
+| `ERROR` | local problem: Python too old, state not writable or inside the Hermes home/profile, ticket dir inside it or a file, CTS path without a valid `skills-index.yaml`, unreadable or malformed lock, runtime ≠ lock | 1 |
 
 Checks: `python`, `install`, `profile_lock`, `state_dir`, `ticket_dir`,
 `cts`, one `capability:*` per capability, and `network`. Each capability is
@@ -113,17 +130,37 @@ What each step touches:
 | Step | Touches | Leaves alone |
 |---|---|---|
 | `hermes profile update` | every top-level entry the repo ships (including `runtime/`, `cron/`, `data/`); `config.yaml` is kept | `.env`, `auth.json`, `memories/`, `sessions/`, `state.db` and the other Hermes user-owned names; the runtime state dir and ticket dir (outside the profile) |
-| `pip install --force-reinstall` / `pip uninstall` of the runtime | the venv's site-packages | state dir, ticket dir, profile files |
+| `pip install` (upgrade or downgrade), `pip uninstall` of the runtime | the venv's site-packages | state dir, ticket dir, profile files |
 | `hermes-trading state init` | creates missing state dirs and `layout.json` | every existing file |
 
-`scripts/check_runtime_wheel.sh` (CI job `runtime`) checks the runtime rows:
-it hashes a run DB, a job registry, a ticket, `.env`, `auth.json` and a
-memory file, reinstalls, uninstalls and reinstalls the wheel, runs
-`state init`, and requires identical hashes.
+How each row is verified:
 
-Rollback: check out the previous tag, `hermes profile install`/`update` from
-that directory, then reinstall the runtime from `$PROFILE/runtime`. Run
-`doctor --profile-root "$PROFILE"`; `profile_lock` must be `OK`.
+- pip rows: `scripts/check_runtime_wheel.sh` (CI job `runtime`). It builds a
+  second wheel with a higher version, then upgrades, downgrades, uninstalls
+  and reinstalls, running `state init` after each step. The run DB, job
+  registry, example output and ticket must hash identically. After the
+  upgrade, doctor must fail on `profile_lock`.
+- `hermes profile update` row: not automated, because CI has no Hermes.
+  Checked by hand on 2026-12-06 with Hermes v0.17.0 in an isolated
+  `HOME`/`HERMES_HOME`: install, `state init`, write a run DB and `.env`,
+  `profile update`. Both were unchanged and doctor stayed `OK`. The behavior
+  comes from Hermes' `USER_OWNED_EXCLUDE` list. `tests/test_runtime_distribution.py`
+  carries a copy of that list. The copy will not notice if Hermes changes it.
+
+Rollback to an earlier release:
+
+1. Back up `cron/jobs.json` and `cron/output/` (next section). Rollback
+   replaces `cron/` the same way update does.
+2. `hermes profile update` re-pulls the source recorded at install time.
+   - Installed from a local directory: `git checkout <previous tag>` in that
+     directory, then `hermes profile update trading-research-assistant -y`.
+   - Installed from a GitHub URL: update always takes the default branch.
+     Clone the repo, check out the tag, and install from that directory.
+     This needs `hermes profile install <dir> --name trading-research-assistant --force`.
+     `--force` replaces `config.yaml`, so save your copy first and put it back afterwards.
+3. Restore the cron backup.
+4. Reinstall the runtime: `pip install --force-reinstall "$PROFILE/runtime"`.
+5. `hermes-trading doctor --profile-root "$PROFILE"`: `profile_lock` must be `OK`.
 
 ### Known issue: profile update deletes `cron/jobs.json` and `cron/output/`
 
@@ -145,8 +182,8 @@ mkdir -p "$BACKUP"
 cp -p "$PROFILE/cron/jobs.json" "$BACKUP/" 2>/dev/null || true
 cp -Rp "$PROFILE/cron/output" "$BACKUP/" 2>/dev/null || true
 hermes profile update trading-research-assistant -y
-cp -p "$BACKUP/jobs.json" "$PROFILE/cron/jobs.json"
-cp -Rp "$BACKUP/output" "$PROFILE/cron/"
+[ -f "$BACKUP/jobs.json" ] && cp -p "$BACKUP/jobs.json" "$PROFILE/cron/jobs.json"
+[ -d "$BACKUP/output" ] && cp -Rp "$BACKUP/output" "$PROFILE/cron/"
 hermes -p trading-research-assistant cron list   # confirm the jobs are back
 ```
 
@@ -154,5 +191,8 @@ hermes -p trading-research-assistant cron list   # confirm the jobs are back
 
 - paper/live and read/execute validation, legacy `ALPACA_PAPER` migration,
   credential boundary and `terminal.env_passthrough` changes: HERMES-02b.
+- Detecting a stale install when `runtime/` changed without a version bump
+  (for example a content hash in the lock), and a doctor check that
+  `layout.json` matches the code's layout version: later runtime PRs.
 - Broker adapter and connection probes: HERMES-04a.
 - Run DB schema and ticket writes: HERMES-05a.

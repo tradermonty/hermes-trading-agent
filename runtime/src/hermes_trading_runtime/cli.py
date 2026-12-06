@@ -11,7 +11,15 @@ import sys
 from pathlib import Path
 
 from . import PACKAGE_NAME, __version__, doctor, example
-from .paths import PathConfigError, resolve_paths
+from .paths import (
+    PROFILE_ROOT_ENV,
+    STATE_DIR_ENV,
+    PathConfigError,
+    expand_path,
+    protected_roots,
+    resolve_paths,
+    state_dir_conflict,
+)
 from .state import init_state
 
 
@@ -34,20 +42,32 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return report.exit_code
 
 
+def _safe_state_dir() -> Path:
+    """The configured state dir, refusing one inside a Hermes profile/home."""
+    env = dict(os.environ)
+    paths = resolve_paths(env)
+    raw_root = (env.get(PROFILE_ROOT_ENV) or "").strip()
+    root = expand_path(raw_root, env, PROFILE_ROOT_ENV) if raw_root else None
+    conflict = state_dir_conflict(paths.state_dir, protected_roots(env, root))
+    if conflict:
+        raise PathConfigError(f"{STATE_DIR_ENV}: {conflict}")
+    return paths.state_dir
+
+
 def _cmd_example(args: argparse.Namespace) -> int:
     result = example.run_example()
     if args.save:
-        paths = resolve_paths(os.environ)
-        init_state(paths.state_dir)
-        result["saved_to"] = str(example.save_example(result, paths.state_dir / "examples"))
+        state_dir = _safe_state_dir()
+        init_state(state_dir)
+        result["saved_to"] = str(example.save_example(result, state_dir / "examples"))
     print(json.dumps(result, indent=2) if args.json else example.render_text(result))
     return 0
 
 
 def _cmd_state_init(args: argparse.Namespace) -> int:
-    paths = resolve_paths(os.environ)
-    report = init_state(paths.state_dir)
-    print(f"state dir: {paths.state_dir}")
+    state_dir = _safe_state_dir()
+    report = init_state(state_dir)
+    print(f"state dir: {state_dir}")
     if report.created:
         print("created: " + ", ".join(report.created))
     else:
@@ -86,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (PathConfigError, NotADirectoryError) as exc:
+    except (PathConfigError, OSError) as exc:  # OSError covers NotADirectoryError, PermissionError
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

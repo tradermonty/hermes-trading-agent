@@ -70,33 +70,66 @@ PYEOF
 "$VPY" -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["label"].startswith("SYNTHETIC"); print("example ok:", d["saved_to"])' "$WORK/example.json"
 say "doctor (no keys) and synthetic example passed outside the checkout"
 
-# 4. Upgrade / rollback: state and profile user files survive reinstall + uninstall.
-say "reinstall / uninstall / reinstall"
+# 4. Upgrade / downgrade / uninstall: state and tickets survive byte-for-byte.
+#    A second wheel with a higher version is built from a copy of runtime/.
+#    This covers the pip side only; what `hermes profile update` does to the
+#    profile directory is documented in docs/10-runtime-integration.md.
+say "build a higher-version wheel for the upgrade/downgrade check"
+CUR_VERSION="$("$VPY" -c 'import hermes_trading_runtime as m; print(m.__version__)')"
+NEXT_VERSION="${CUR_VERSION}.post9999"
+cp -R "$PROFILE/runtime" "$WORK/runtime-next"
+"$WORK/build-venv/bin/python" - "$WORK/runtime-next" "$CUR_VERSION" "$NEXT_VERSION" <<'PYEOF'
+import pathlib, sys
+root, cur, nxt = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+for rel, old, new in (
+    ("pyproject.toml", f'version = "{cur}"', f'version = "{nxt}"'),
+    ("src/hermes_trading_runtime/__init__.py", f'__version__ = "{cur}"', f'__version__ = "{nxt}"'),
+):
+    path = root / rel
+    text = path.read_text()
+    assert text.count(old) == 1, (rel, old)
+    path.write_text(text.replace(old, new))
+PYEOF
+"$WORK/build-venv/bin/python" -m build --wheel --outdir "$WORK/dist-next" "$WORK/runtime-next" >/dev/null
+NEXT_WHEEL="$(ls "$WORK"/dist-next/hermes_trading_runtime-*.whl)"
+
 STATE="$HOME/trading-research/state"
 TICKETS="$HOME/trading-research/tickets"
 mkdir -p "$TICKETS"
 printf 'SQLite format 3\0runs' > "$STATE/runs/runs.db"
 printf '{"jobs":["user-job"]}' > "$STATE/jobs/registry.json"
 printf 'ticket_id: T-1\n' > "$TICKETS/T-1.ticket.yaml"
-printf 'ALPACA_API_KEY=user\n' > "$PROFILE/.env"
-printf '{"user":"auth"}' > "$PROFILE/auth.json"
-mkdir -p "$PROFILE/memories" && printf 'memory\n' > "$PROFILE/memories/MEMORY.md"
 
 snapshot() {
   ( cd "$HOME" && find trading-research -type f -print0 | sort -z | xargs -0 shasum -a 256 )
-  ( cd "$PROFILE" && shasum -a 256 .env auth.json memories/MEMORY.md )
 }
 snapshot > "$WORK/before.sha"
+HT="$WORK/venv/bin/hermes-trading"
 
-"$VPY" -m pip install -q --force-reinstall --no-deps "$WHEEL"
-"$WORK/venv/bin/hermes-trading" state init >/dev/null
+say "upgrade $CUR_VERSION -> $NEXT_VERSION"
+"$VPY" -m pip install -q --no-deps "$NEXT_WHEEL"
+"$HT" version | grep -qF "$NEXT_VERSION" || fail "upgrade did not take"
+"$HT" state init >/dev/null
+# The profile still pins $CUR_VERSION, so doctor must flag the mismatch.
+if "$HT" doctor --profile-root "$PROFILE" --json > "$WORK/doctor-next.json"; then
+  fail "doctor passed although the runtime differs from the profile lock"
+fi
+grep -q '"name": "profile_lock"' "$WORK/doctor-next.json" || fail "no profile_lock check"
+
+say "downgrade $NEXT_VERSION -> $CUR_VERSION (rollback)"
+"$VPY" -m pip install -q --no-deps --force-reinstall "$WHEEL"
+"$HT" version | grep -qF "$CUR_VERSION " || fail "downgrade did not take"
+"$HT" state init >/dev/null
+"$HT" doctor --profile-root "$PROFILE" --json >/dev/null || fail "doctor failed after rollback"
+
+say "uninstall and reinstall"
 "$VPY" -m pip uninstall -q -y hermes-trading-runtime
 "$VPY" -c 'import importlib.util,sys; sys.exit(importlib.util.find_spec("hermes_trading_runtime") is not None)' \
   || fail "package still importable after uninstall"
 "$VPY" -m pip install -q --no-deps "$WHEEL"
-"$WORK/venv/bin/hermes-trading" state init >/dev/null
+"$HT" state init >/dev/null
 
 snapshot > "$WORK/after.sha"
-diff -u "$WORK/before.sha" "$WORK/after.sha" || fail "state or profile user files changed across reinstall"
-say "state, tickets, .env, auth.json and memories unchanged across reinstall/uninstall"
+diff -u "$WORK/before.sha" "$WORK/after.sha" || fail "state or tickets changed across upgrade/downgrade/reinstall"
+say "run DB, job registry, example output and tickets unchanged across upgrade, downgrade and reinstall"
 echo "OK: runtime wheel check passed"

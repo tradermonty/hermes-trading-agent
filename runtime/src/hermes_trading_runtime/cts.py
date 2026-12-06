@@ -55,8 +55,10 @@ def load_checkout(path: Path) -> CtsCheckout:
         raise CtsError(f"{path} has no skills-index.yaml")
     try:
         data = yaml.safe_load(index.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        raise CtsError(f"{index}: invalid YAML ({exc.__class__.__name__})") from exc
+    except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
+        raise CtsError(f"{index}: unreadable ({exc.__class__.__name__})") from exc
+    if not isinstance(data, dict):
+        raise CtsError(f"{index}: top level is not a mapping")
     skills = data.get("skills")
     if not isinstance(skills, list):
         raise CtsError(f"{index}: `skills` is not a list")
@@ -70,13 +72,23 @@ def load_profile_lock(profile_root: Path) -> ProfileLock:
         raise CtsError(f"{path} not found")
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        raise CtsError(f"{path}: invalid YAML ({exc.__class__.__name__})") from exc
+    except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
+        raise CtsError(f"{path}: unreadable ({exc.__class__.__name__})") from exc
+    if not isinstance(data, dict):
+        raise CtsError(f"{path}: top level is not a mapping")
     cts = data.get("claude_trading_skills") or {}
     runtime = data.get("runtime") or {}
+    for key, section in (("claude_trading_skills", cts), ("runtime", runtime)):
+        if not isinstance(section, dict):
+            raise CtsError(f"{path}: `{key}` is not a mapping")
+    revision = cts.get("revision")
+    version = runtime.get("version")
+    for key, value in (("claude_trading_skills.revision", revision), ("runtime.version", version)):
+        if value is not None and not isinstance(value, str):
+            raise CtsError(f"{path}: `{key}` must be a quoted string, got {value!r}")
     return ProfileLock(
         path=path,
-        cts_revision=(cts.get("revision") or None),
-        runtime_version=(str(runtime["version"]) if runtime.get("version") else None),
+        cts_revision=revision or None,
+        runtime_version=version or None,
         runtime_requires_python=runtime.get("requires_python"),
     )

@@ -232,7 +232,8 @@ python3.11 -m venv ~/trading-research/venv
 ~/trading-research/venv/bin/hermes-trading example                            # synthetic example
 ```
 
-Reinstall the runtime after every `hermes profile update`; `doctor` reports
+Reinstall the runtime after every `hermes profile update`. When the
+profile pins a different runtime version, `doctor --profile-root` reports
 `ERROR` on `profile_lock` until you do. **Before `hermes profile update`, back
 up `cron/jobs.json` and `cron/output/`**: Hermes v0.17.0 replaces the
 profile's `cron/` directory on update. Details and the backup commands are in

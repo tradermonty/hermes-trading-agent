@@ -234,8 +234,8 @@ python3.11 -m venv ~/trading-research/venv
 ~/trading-research/venv/bin/hermes-trading example                            # 合成データの例
 ```
 
-`hermes profile update` の後は runtime を入れ直してください。入れ直すまで、doctor は
-`profile_lock` を `ERROR` と表示します。**`hermes profile update` の前に `cron/jobs.json` と
+`hermes profile update` の後は、毎回 runtime を入れ直してください。profile が指定する runtime の版と
+入っている版が違う場合、入れ直すまで `doctor --profile-root` は `profile_lock` を `ERROR` と表示します。**`hermes profile update` の前に `cron/jobs.json` と
 `cron/output/` をバックアップしてください。** Hermes v0.17.0 は update のときに profile の
 `cron/` ディレクトリを置き換えます。詳細とバックアップの手順は
 [docs/10-runtime-integration.md](docs/10-runtime-integration.md) にあります。

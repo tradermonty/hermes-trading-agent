@@ -16,7 +16,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import MIN_PYTHON, PACKAGE_NAME, __version__, cts
-from .paths import PROFILE_ROOT_ENV, PathConfigError, expand_path, resolve_paths, state_dir_conflict
+from .paths import (
+    PROFILE_ROOT_ENV,
+    PathConfigError,
+    expand_path,
+    protected_roots,
+    resolve_paths,
+    state_dir_conflict,
+)
 from .state import probe_writable
 
 CTS_ENV = "CLAUDE_TRADING_SKILLS_REPO"
@@ -147,10 +154,10 @@ def _lock_check(root: Path | None) -> tuple[Check, cts.ProfileLock | None]:
 def _path_checks(env: Mapping[str, str], root: Path | None) -> list[Check]:
     try:
         paths = resolve_paths(env)
+        protected = protected_roots(env, root)
     except PathConfigError as exc:
         return [Check("state_dir", Status.ERROR, str(exc))]
     checks = []
-    protected = [root] if root is not None else []
     conflict = state_dir_conflict(paths.state_dir, protected)
     if conflict:
         checks.append(Check("state_dir", Status.ERROR, conflict))
@@ -161,10 +168,15 @@ def _path_checks(env: Mapping[str, str], root: Path | None) -> list[Check]:
             Check("state_dir", Status.OK if ok else Status.ERROR, f"{detail} [{source}]")
         )
     ticket = paths.ticket_dir
-    where = "exists" if ticket.is_dir() else "not created yet"
-    checks.append(
-        Check("ticket_dir", Status.OK, f"{ticket} ({where}) [{paths.sources['ticket_dir']}]")
-    )
+    ticket_src = paths.sources["ticket_dir"]
+    ticket_conflict = state_dir_conflict(ticket, protected)
+    if ticket_conflict:
+        checks.append(Check("ticket_dir", Status.ERROR, ticket_conflict))
+    elif ticket.exists() and not ticket.is_dir():
+        checks.append(Check("ticket_dir", Status.ERROR, f"{ticket} exists and is not a directory"))
+    else:
+        where = "exists" if ticket.is_dir() else "not created yet"
+        checks.append(Check("ticket_dir", Status.OK, f"{ticket} ({where}) [{ticket_src}]"))
     return checks
 
 
@@ -182,8 +194,12 @@ def _cts_check(
     summary = f"{len(checkout.skill_ids)} skills at {path}"
     pinned = lock.cts_revision if lock else None
     if checkout.revision is None:
-        status = Status.ERROR if (strict and pinned) else Status.OK
-        return Check("cts", status, f"{summary}; revision unknown (not a git checkout)"), checkout
+        if pinned:
+            status = Status.ERROR if strict else Status.WARN
+            note = f"revision unknown (not a git checkout); cannot compare with tested pin {pinned}"
+        else:
+            status, note = Status.OK, "revision unknown (not a git checkout)"
+        return Check("cts", status, f"{summary}; {note}"), checkout
     if pinned and checkout.revision != pinned:
         status = Status.ERROR if strict else Status.WARN
         return (
