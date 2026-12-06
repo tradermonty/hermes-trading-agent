@@ -47,7 +47,7 @@ def validate_distribution(root: Path) -> None:
     # strips them, so the source-side `skills/` and the installed-side
     # `skills` should both pass.
     owned_norm = {entry.rstrip("/") for entry in data.get("distribution_owned", [])}
-    for rel in ["SOUL.md", "config.yaml", "skills", "skill-bundles", "cron"]:
+    for rel in ["SOUL.md", "config.yaml", "skills", "skill-bundles", "cron-setup"]:
         if rel not in owned_norm:
             warn(f"distribution_owned does not include {rel}")
 

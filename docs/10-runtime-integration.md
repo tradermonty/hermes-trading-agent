@@ -128,7 +128,7 @@ What each step touches:
 
 | Step | Touches | Leaves alone |
 |---|---|---|
-| `hermes profile update` | every top-level entry the repo ships (including `runtime/`, `cron/`, `data/`); `config.yaml` is kept | `.env`, `auth.json`, `memories/`, `sessions/`, `state.db` and the other Hermes user-owned names; the runtime state dir and ticket dir (outside the profile) |
+| `hermes profile update` | every top-level entry the repo ships (including `runtime/`, `cron-setup/`, `data/`); `config.yaml` is kept. Since HERMES-03a the repo no longer ships `cron/`, so Hermes' `cron/jobs.json` and `cron/output/` stay | `.env`, `auth.json`, `memories/`, `sessions/`, `state.db` and the other Hermes user-owned names; the runtime state dir and ticket dir (outside the profile) |
 | `pip install` (upgrade or downgrade), `pip uninstall` of the runtime | the venv's site-packages | state dir, ticket dir, profile files |
 | `hermes-trading state init` | creates missing state dirs and `layout.json` | every existing file |
 
@@ -148,8 +148,9 @@ How each row is verified:
 
 Rollback to an earlier release:
 
-1. Back up `cron/jobs.json` and `cron/output/` (next section). Rollback
-   replaces `cron/` the same way update does.
+1. Back up `cron/jobs.json` and `cron/output/` (next section). A release
+   older than HERMES-03a ships `cron/`, so rolling back to it replaces the
+   profile's `cron/` and deletes both.
 2. `hermes profile update` re-pulls the source recorded at install time.
    - Installed from a local directory: `git checkout <previous tag>` in that
      directory, then `hermes profile update trading-research-assistant -y`.
@@ -161,18 +162,29 @@ Rollback to an earlier release:
 4. Reinstall the runtime: `pip install --force-reinstall "$PROFILE/runtime"`.
 5. `hermes-trading doctor --profile-root "$PROFILE"`: `profile_lock` must be `OK`.
 
-### Known issue: profile update deletes `cron/jobs.json` and `cron/output/`
+### Fixed in HERMES-03a: profile update deleted `cron/jobs.json` and `cron/output/`
 
-Hermes v0.17.0 `profile update` removes the profile's `cron/` directory and
-copies the repo's `cron/` in its place. Hermes itself stores registered jobs
-in `cron/jobs.json` and run output in `cron/output/`, so an update deletes
-them. Reproduced on 2026-12-06 in an isolated `HOME`/`HERMES_HOME`: a
-`cron/jobs.json` written after install was gone after `profile update`, while
-`.env` survived. This predates the runtime and is recorded as a strict
-`xfail` in `tests/test_runtime_distribution.py`. The fix belongs to
-HERMES-03a (cron sync), which will stop shipping a top-level `cron/`.
+Hermes v0.17.0 `profile update` removes each top-level directory the
+distribution ships and copies the new one in its place. Up to HERMES-02b the
+repo shipped `cron/`, and Hermes stores registered jobs in `cron/jobs.json`
+and run output in `cron/output/`, so an update deleted them.
 
-Until then, before `hermes profile update`:
+HERMES-03a moved the setup scripts to `cron-setup/`, so the repo no longer
+has a top-level `cron/` (it is also gone from `distribution_owned`). Checked
+on 2026-12-06 with Hermes v0.17.0 in an isolated `HOME`/`HERMES_HOME`: a
+profile installed from the old layout kept `cron/jobs.json` and `cron/output/`
+when updated to the new layout, and again on a second update. Update copies
+the new source's top-level entries, so the first update from 0.1.x is
+already safe. The old `cron/README.md`, `cron/create_cron_jobs.py`
+and `cron/create_cron_jobs.sh` copies stay in the profile's `cron/` after that
+update. They are unused; run `cron-setup/` instead. You may delete those
+three files, but never `cron/jobs.json` or `cron/output/`.
+
+`tests/test_runtime_distribution.py::test_no_tracked_dir_shadows_hermes_runtime_writes`
+keeps a top-level `cron/` out of the repo.
+
+Rolling back to a release older than HERMES-03a still deletes them. Back up
+first:
 
 ```bash
 PROFILE=~/.hermes/profiles/trading-research-assistant
@@ -180,11 +192,17 @@ BACKUP=~/trading-research/backup/cron-$(date +%Y%m%d%H%M%S)
 mkdir -p "$BACKUP"
 cp -p "$PROFILE/cron/jobs.json" "$BACKUP/" 2>/dev/null || true
 cp -Rp "$PROFILE/cron/output" "$BACKUP/" 2>/dev/null || true
-hermes profile update trading-research-assistant -y
+# ... roll back (steps above) ...
 [ -f "$BACKUP/jobs.json" ] && cp -p "$BACKUP/jobs.json" "$PROFILE/cron/jobs.json"
 [ -d "$BACKUP/output" ] && cp -Rp "$BACKUP/output" "$PROFILE/cron/"
-hermes -p trading-research-assistant cron list   # confirm the jobs are back
+hermes -p trading-research-assistant cron list --all   # confirm the jobs are back
 ```
+
+Stop the gateway while restoring, so no job fires against a half-restored
+`jobs.json`. After restoring, do not run the older release's
+`cron/create_cron_jobs.sh`: it creates jobs without checking what exists. When
+you roll forward again, run `cron-setup/create_cron_jobs.sh --dry-run` and
+resolve any `conflict` or `# WARNING` lines before applying.
 
 ## Not in HERMES-02a / 02b
 

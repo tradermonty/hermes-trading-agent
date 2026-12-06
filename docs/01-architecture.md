@@ -12,7 +12,7 @@ Hermes profile: trading-research-assistant
         +-- skill-bundles/: task-level slash commands
         +-- skills/: Hermes-native adapter/orchestrator skills
         +-- config.yaml: external skill dirs + env passthrough
-        +-- cron/: scheduled routine enablement
+        +-- cron-setup/: cron job sync (diff-based)
         +-- prompts/: long routine prompts
         +-- data/: skill mapping, schedules, guardrails
         |
@@ -68,7 +68,7 @@ There are three invocation surfaces:
    - Orchestrator selects a bundle or skill path.
 
 3. Scheduled cron:
-   - `cron/create_cron_jobs.sh` creates jobs.
+   - `cron-setup/create_cron_jobs.sh` creates jobs.
    - Each job attaches multiple skills and uses a prompt file.
    - Delivery target is controlled by `HERMES_CRON_DELIVER`.
 

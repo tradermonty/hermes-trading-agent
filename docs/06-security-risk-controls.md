@@ -64,4 +64,4 @@ Avoid:
 
 ## Distribution trust
 
-Profile distributions are powerful because they can package `SOUL.md`, skills, config, MCP, and cron assets. Users should be told to inspect the repo before installing, especially `SOUL.md`, `skills/`, `cron/`, and `mcp.json`.
+Profile distributions are powerful because they can package `SOUL.md`, skills, config, MCP, and cron assets. Users should be told to inspect the repo before installing, especially `SOUL.md`, `skills/`, `cron-setup/`, and `mcp.json`.

@@ -53,7 +53,7 @@ Acceptance:
 Tasks:
 
 1. Set `HERMES_CRON_DELIVER=local`.
-2. Run `bash cron/create_cron_jobs.sh`.
+2. Run `bash cron-setup/create_cron_jobs.sh`.
 3. Run `trading-research-assistant cron list`.
 4. Manually trigger pre-market and after-close jobs.
 5. Verify output structure.
