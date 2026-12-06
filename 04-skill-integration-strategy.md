@@ -23,7 +23,7 @@ Use these upstream files as the source of truth:
 - **drift test (`tests/test_upstream_workflow_adapter.py`) = 機械的
   ガード** — 上流 required/optional が mapping skills の subset、
   canonical_source marker が一致、upstream `workflows/` 全 slug が
-  overlap か ignore に classify されていることを検証。x-generated 値に
+  判断表 `UPSTREAM_WORKFLOW_DECISIONS` に classify されていることを検証。x-generated 値に
   関係なく drift check は走る (自動修正なし、operator 判断)。
 
 #### projection 対象 (v0.1.x)
@@ -46,25 +46,82 @@ Use these upstream files as the source of truth:
 
 #### Upstream workflow inventory classification
 
-`scripts/sync_claude_trading_skills.py:UPSTREAM_OVERLAP_SLUGS` と
-`UPSTREAM_IGNORED_WORKFLOW_SLUGS` の 2 frozenset で、上流
-`workflows/*.yaml` 全 slug を classify している。**新規 upstream workflow
-が追加された場合、どちらかへの分類が無いと drift test が fail する** —
-これは feature であり、上流の進化を見逃さないためのガード。
+`scripts/sync_claude_trading_skills.py:UPSTREAM_WORKFLOW_DECISIONS` に、上流
+`workflows/*.yaml` の slug ごとの判断と理由を記録している。HERMES-01 で、
+従来の 2 つの frozenset から、理由付きの判断表に置き換えた。
+`UPSTREAM_OVERLAP_SLUGS` と `UPSTREAM_IGNORED_WORKFLOW_SLUGS` は、この表から
+導出する。
 
-現在の classification:
+判断は次の 3 種類。
+
+- `adopted`: 同じ slug の Hermes bundle があり、上流 workflow と drift check する。
+- `reference-only`: 別の slug や既存 bundle で意図をカバーしている。上流 file は参照のみ。
+- `deferred`: 今は採用しない。理由に、採用を再検討する条件を書く。一括の ignore ではなく、slug ごとの判断として残す。
+
+**新規 upstream workflow が判断表に無いと drift test が fail する。** 上流の
+変化を見逃さないためのガード。`adopted` 以外の slug は、この表に status と
+理由を書かないと `test_non_adopted_slug_documented_in_docs04` が fail する。
+
+現在の classification は、compatibility lock の CTS
+`2c9bb61c85025dc02046e7c208605ab2264637df` に対するもの。
 
 | upstream slug | classification | 理由 |
 |---|---|---|
-| `market-regime-daily` | overlap | Hermes 同名 bundle として adopt |
-| `swing-opportunity-daily` | overlap | Hermes 同名 bundle として adopt |
-| `monthly-performance-review` | overlap | Hermes 同名 bundle として adopt |
-| `core-portfolio-weekly` | ignored | Hermes は slug を `weekly-portfolio-review` に rename + `required_outputs` を Hermes UX 用に refine。上流 file は reference-only。 |
-| `trade-memory-loop` | ignored | Hermes は bundle 化していない。operator が `trader-memory-core` を `/trade-journal` / `/monthly-performance-review` 経由 (or 直接) で駆動する想定。上流 file は reference-only。 |
+| `market-regime-daily` | adopted | Hermes 同名 bundle として adopt |
+| `swing-opportunity-daily` | adopted | Hermes 同名 bundle として adopt。HERMES-01 で、上流の required `drawdown-circuit-breaker` / `pre-trade-discipline-gate` と optional の Stockbee screener 2 件を mapping と bundle に追加した |
+| `monthly-performance-review` | adopted | Hermes 同名 bundle と cron preset として adopt。HERMES-01 で `trade-performance-coach` を bundle、cron preset、prompt に接続した |
+| `core-portfolio-weekly` | reference-only | Hermes は `weekly-portfolio-review` の bundle と cron preset でカバーし、`required_outputs` を Hermes UX 用に refine している |
+| `trade-memory-loop` | reference-only | Hermes は bundle 化していない。`trader-memory-core` は `/trade-journal` と `/monthly-performance-review` から使う。HERMES-05/06 で memory lifecycle を接続するときに再検討する |
+| `portfolio-holdings-review` | deferred | ローカルの CSV か、保存済みの Alpaca 保有 snapshot を、資格情報なしで確認する offline の保有レビュー。HERMES-06a の API キー不要な手動レビュー導線に合うため、手動レビューの入力ファイルと基準時刻の扱いを決めるときに採用する |
+| `earnings-weekly` | deferred | 決算は `earnings-movers-triage` と pre-market brief でカバーしている。circuit breaker と discipline gate を含む週次の決算 bundle は新規 bundle になるため、HERMES-01 の範囲外 |
+| `stockbee-ep-daily` | deferred | 新しい日次の候補生成 bundle になる。swing の risk gate 順序が入った後に、同じ順序を共有する形で別 PR として採用を検討する |
+| `stockbee-20pct-study-daily` | deferred | 日次 brief ではなく、研究・検証のループ。HERMES-06 の振り返り導線と合わせて再検討する |
+| `stockbee-fluency-loop` | deferred | セットアップ判別の訓練ループ。HERMES-06 の振り返り導線と合わせて再検討する |
+| `strategy-research-pipeline` | deferred | ad-hoc の edge 研究パイプラインで、対応する Hermes bundle も schedule もない。研究成果物の保存先を HERMES-05 で決めてから再検討する |
+| `kanchi-dividend-weekly` | deferred | 新しい配当候補の審査を行う。`weekly-portfolio-review` は同じ配当系スキルの一部で既存保有を確認するもので、役割が違う。採用すると週次 job が2つになるため、週次レビューを拡張するか、別 bundle にするかを先に決める |
+| `multi-asset-opportunity-daily` | deferred | マクロ局面とテーマの着想を、株式、コモディティ関連株、オプションで表現する workflow。この profile の bundle は米国株と ETF の研究に限られ、オプションは初期版の範囲外。マクロ・テーマの bundle を追加するときに再検討する |
+| `shapiro-contrarian` | deferred | `futures-position-sizer` を使う先物・COT の逆張り workflow。この profile の米国株の範囲外 |
 
-`x-generated: false` 維持 — 3 overlap bundles は operator owned
+`x-generated: false` 維持 — adopted の 3 bundle は operator owned
 (TICKET-009 で `swing-opportunity-daily` に escalation pointer 追加など)。
 adapter regen は走らず、drift test だけが両 SoT の整合をガードする。
+HERMES-01 の bundle 修正も `sync --write` ではなく対象 YAML の手編集で行い、
+`--force-overwrite` は使っていない。
+
+#### Mapping → bundle → cron containment (HERMES-01)
+
+`tests/test_skill_containment.py` が、`data/skill-mapping.yaml` の各 entry の
+skills が、同じ slug の bundle と、存在する場合は同じ slug の cron preset に
+すべて含まれることを検査する。比較は skill の集合で行い、並び順や文字列の
+コピーは問わない。`trading-research-orchestrator` のような Hermes 固有の
+追加スキルは許容する。ロジックは `skill_containment_gaps()` にあり、
+fixture テストで、bundle や preset からの脱落、bundle の欠落を検出できることを
+確認している。
+
+#### Compatibility lock (HERMES-01)
+
+`data/compatibility-lock.yaml` に、テスト済みの CTS revision を 1 か所で
+記録する。
+
+- CI の `validate` job は、この revision の CTS を checkout し、
+  `make check-upstream-lock` で一致を確認してから release gate を実行する。
+- `HERMES_REQUIRE_UPSTREAM=1` のとき、`tests/conftest.py` は
+  `CLAUDE_TRADING_SKILLS_REPO` か、その `skills/`・`workflows/`・
+  `skills-index.yaml` が無いと開始時に止まる。`upstream` marker か
+  `upstream_source` fixture を持つテストが理由を問わず skip した場合と、
+  テスト module が skip した場合は run を失敗にする。必須の連携検査が
+  skip で消えない。release job は `validate_upstream_index.py --strict` も実行する。
+- CI の `upstream-latest` job は、最新の上流 main に対して同じ drift 検査を
+  行う。失敗しても merge は止めない早期警告で、pin の更新は別 PR で行う。
+- pin を動かすときは、次の順に同じ PR で行う。既知の不整合を避けるために
+  古い revision へ戻さない。
+  1. 候補の revision の clean な checkout を `CLAUDE_TRADING_SKILLS_REPO` に
+     指定し、`HERMES_REQUIRE_UPSTREAM=1` で `make validate-all` を実行して、
+     この repo 側の drift を直す。
+  2. `data/compatibility-lock.yaml` の `revision` と `verified_at` を更新する。
+  3. `make check-upstream-lock` と、upstream 必須のリリース用テストを実行する。
+     lock の検査は checkout の HEAD と `revision` を比べるので、2 の前に
+     実行すると必ず不一致になる。
 
 ## Initial adapter strategy
 
