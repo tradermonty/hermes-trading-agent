@@ -21,7 +21,17 @@ What 09a provides:
 * ``entry``: ``prepare_entry`` (check, reserve, persist) and
   ``send_prepared`` (re-check, mark SUBMITTING, then send once).
 
-A research ticket's ``APPROVED`` is never an execution authorization. This
-release ships no broker sender: 09b adds the Alpaca Paper sender, order
-status, cancels and recovery; 09c adds exits, protection and stop modes.
+HERMES-09b adds:
+
+* ``broker``: the ``PaperBroker`` contract and what each broker answer may
+  be taken to mean (unknown, rejected, not found, unavailable).
+* ``alpaca_paper``: ``AlpacaPaperBroker``, the Alpaca Paper order client
+  (paper host and five order endpoints only; the POST is never retried).
+* ``lifecycle``: REST reconciliation of unsettled intents (partial fills,
+  conflicts, unknown broker orders), cancels, and the operator-only
+  NOT_FOUND resolution of unknown submissions.
+
+A research ticket's ``APPROVED`` is never an execution authorization. No
+command sends or cancels an order yet; 09c adds exits, protection and stop
+modes.
 """

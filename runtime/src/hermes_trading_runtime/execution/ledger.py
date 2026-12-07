@@ -16,17 +16,36 @@ never shares a table with it.
   UPDATE of those columns and every DELETE. Only status, status time,
   broker order id and detail move, along the transitions below, and every
   move is an append-only event.
-* **Reservations.** An intent in PREPARED, SUBMITTING, SUBMITTED or
-  SUBMIT_UNKNOWN reserves its notional. ABANDONED releases it. 09b releases
-  submitted reservations when the broker state is known.
+* **Reservations.** An intent in PREPARED, SUBMITTING, SUBMITTED,
+  SUBMIT_UNKNOWN, PARTIALLY_FILLED or CONFLICT reserves its whole notional
+  (a partial fill keeps the whole reservation: conservative, like 09a's
+  buying-power check). A final state (FILLED, CANCELED, EXPIRED, REJECTED,
+  NOT_FOUND, ABANDONED) releases it.
+* **Broker fields.** ``broker_order_id`` is set once and never changes.
+  ``broker_status``, ``filled_qty``, ``filled_avg_price`` and
+  ``broker_updated_at`` follow the broker. The lifecycle never lowers
+  ``filled_qty``: a decrease from the broker is a CONFLICT (code-level, not
+  a trigger).
 
-Transitions in 09a::
+Transitions (schema 2, HERMES-09b)::
 
-    PREPARED -> SUBMITTING -> SUBMITTED | SUBMIT_UNKNOWN
-    PREPARED -> ABANDONED
+    PREPARED         -> SUBMITTING | ABANDONED
+    SUBMITTING       -> SUBMITTED | SUBMIT_UNKNOWN | <broker state> | NOT_FOUND
+    SUBMIT_UNKNOWN   -> SUBMITTED | <broker state> | NOT_FOUND
+    SUBMITTED        -> <broker state>
+    PARTIALLY_FILLED -> FILLED | CANCELED | EXPIRED | CONFLICT
 
-SUBMITTING and SUBMIT_UNKNOWN are never sent again; 09b resolves them from
-broker state, not by resending.
+``<broker state>`` is PARTIALLY_FILLED, FILLED, CANCELED, EXPIRED, REJECTED
+or CONFLICT (the broker order does not match the intent). SUBMITTING and
+SUBMIT_UNKNOWN are never sent again; they are resolved from broker state.
+NOT_FOUND is only reached through ``lifecycle.resolve_not_found``: an
+operator's decision backed by a 404, a complete order listing without the
+order, and the end of the order's New York day. A 404 alone never gets
+there. CONFLICT leaves only through ``lifecycle.resolve_conflict`` (an
+operator, and a fresh broker read showing the order in a final state): to
+FILLED, CANCELED, EXPIRED or REJECTED when the order matches the intent
+again, otherwise to OPERATOR_CLOSED. ``move`` and ``record_broker`` refuse
+any other way out of CONFLICT. The final states have no way out.
 """
 from __future__ import annotations
 
@@ -48,17 +67,43 @@ from .policy import ExecutionPolicy
 
 LEDGER_FILE = "ledger.sqlite3"
 LOCK_FILE = "writer.lock"
-LEDGER_SCHEMA_VERSION = 1
+LEDGER_SCHEMA_VERSION = 2
 MARKET_TZ = ZoneInfo("America/New_York")
 
-STATUSES = ("PREPARED", "SUBMITTING", "SUBMITTED", "SUBMIT_UNKNOWN", "ABANDONED")
-RESERVING = ("PREPARED", "SUBMITTING", "SUBMITTED", "SUBMIT_UNKNOWN")
+STATUSES = (
+    "PREPARED", "SUBMITTING", "SUBMITTED", "SUBMIT_UNKNOWN", "ABANDONED",
+    "PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED", "REJECTED", "NOT_FOUND", "CONFLICT", "OPERATOR_CLOSED",
+)
+RESERVING = ("PREPARED", "SUBMITTING", "SUBMITTED", "SUBMIT_UNKNOWN", "PARTIALLY_FILLED", "CONFLICT")
+# Intents whose broker state the lifecycle still follows.
+UNSETTLED = ("SUBMITTING", "SUBMITTED", "SUBMIT_UNKNOWN", "PARTIALLY_FILLED")
+FINAL = ("ABANDONED", "FILLED", "CANCELED", "EXPIRED", "REJECTED", "NOT_FOUND", "OPERATOR_CLOSED")
+# The only event kind that may move an intent out of CONFLICT (lifecycle.resolve_conflict).
+CONFLICT_EXIT_KIND = "resolved_conflict"
+_BROKER_STATES = ("PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED", "REJECTED", "CONFLICT")
 TRANSITIONS = {
     ("PREPARED", "SUBMITTING"),
+    ("PREPARED", "ABANDONED"),
     ("SUBMITTING", "SUBMITTED"),
     ("SUBMITTING", "SUBMIT_UNKNOWN"),
-    ("PREPARED", "ABANDONED"),
+    ("SUBMITTING", "NOT_FOUND"),
+    ("SUBMIT_UNKNOWN", "SUBMITTED"),
+    ("SUBMIT_UNKNOWN", "NOT_FOUND"),
+    *(("SUBMITTING", s) for s in _BROKER_STATES),
+    *(("SUBMIT_UNKNOWN", s) for s in _BROKER_STATES),
+    *(("SUBMITTED", s) for s in _BROKER_STATES),
+    ("PARTIALLY_FILLED", "FILLED"),
+    ("PARTIALLY_FILLED", "CANCELED"),
+    ("PARTIALLY_FILLED", "EXPIRED"),
+    ("PARTIALLY_FILLED", "CONFLICT"),
+    # Only lifecycle.resolve_conflict: an operator, with a fresh broker read showing a final state.
+    ("CONFLICT", "FILLED"),
+    ("CONFLICT", "CANCELED"),
+    ("CONFLICT", "EXPIRED"),
+    ("CONFLICT", "REJECTED"),
+    ("CONFLICT", "OPERATOR_CLOSED"),
 }
+_BROKER_COLUMNS = ("broker_status", "filled_qty", "filled_avg_price", "broker_updated_at")
 _TERMS = (
     "intent_id", "client_order_id", "request_id", "provider", "environment", "account_id", "strategy",
     "symbol", "side", "order_type", "time_in_force", "quantity", "limit_price", "notional",
@@ -84,17 +129,9 @@ def iso(when: datetime) -> str:
     return when.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _schema() -> list[str]:
+def _intents_table(name: str) -> str:
     statuses = ", ".join(f"'{s}'" for s in STATUSES)
-    transitions = " OR ".join(f"(OLD.status = '{a}' AND NEW.status = '{b}')" for a, b in sorted(TRANSITIONS))
-    changed_terms = " OR ".join(f"NEW.{c} IS NOT OLD.{c}" for c in _TERMS)
-    statements = [
-        """CREATE TABLE binding (
-            only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
-            provider TEXT NOT NULL, environment TEXT NOT NULL,
-            account_id TEXT NOT NULL, account_alias TEXT, strategy TEXT NOT NULL,
-            bound_at TEXT NOT NULL)""",
-        f"""CREATE TABLE intents (
+    return f"""CREATE TABLE {name} (
             intent_id TEXT PRIMARY KEY,
             client_order_id TEXT NOT NULL UNIQUE,
             request_id TEXT NOT NULL UNIQUE,
@@ -109,17 +146,17 @@ def _schema() -> list[str]:
             status TEXT NOT NULL CHECK (status IN ({statuses})),
             status_at TEXT NOT NULL,
             broker_order_id TEXT,
-            detail TEXT)""",
-        """CREATE TABLE intent_events (
-            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            intent_id TEXT NOT NULL REFERENCES intents(intent_id),
-            at TEXT NOT NULL, kind TEXT NOT NULL,
-            from_status TEXT, to_status TEXT, detail TEXT NOT NULL)""",
-        """CREATE TABLE refusals (
-            refusal_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            at TEXT NOT NULL, request_id TEXT, request_json TEXT NOT NULL, reasons_json TEXT NOT NULL)""",
-        "CREATE TRIGGER binding_no_update BEFORE UPDATE ON binding BEGIN SELECT RAISE(ABORT, 'binding is fixed'); END",
-        "CREATE TRIGGER binding_no_delete BEFORE DELETE ON binding BEGIN SELECT RAISE(ABORT, 'binding is fixed'); END",
+            detail TEXT,
+            broker_status TEXT,
+            filled_qty TEXT NOT NULL DEFAULT '0',
+            filled_avg_price TEXT,
+            broker_updated_at TEXT)"""
+
+
+def _intents_triggers() -> list[str]:
+    transitions = " OR ".join(f"(OLD.status = '{a}' AND NEW.status = '{b}')" for a, b in sorted(TRANSITIONS))
+    changed_terms = " OR ".join(f"NEW.{c} IS NOT OLD.{c}" for c in _TERMS)
+    return [
         """CREATE TRIGGER intents_insert_bound BEFORE INSERT ON intents
             WHEN NEW.status != 'PREPARED'
               OR NOT EXISTS (SELECT 1 FROM binding WHERE provider = NEW.provider AND environment = NEW.environment
@@ -131,6 +168,31 @@ def _schema() -> list[str]:
         f"""CREATE TRIGGER intents_transitions BEFORE UPDATE OF status ON intents
             WHEN NEW.status IS NOT OLD.status AND NOT ({transitions})
             BEGIN SELECT RAISE(ABORT, 'transition not allowed'); END""",
+        """CREATE TRIGGER intents_broker_id_fixed BEFORE UPDATE OF broker_order_id ON intents
+            WHEN OLD.broker_order_id IS NOT NULL AND NEW.broker_order_id IS NOT OLD.broker_order_id
+            BEGIN SELECT RAISE(ABORT, 'broker order id never changes'); END""",
+    ]
+
+
+def _schema() -> list[str]:
+    statements = [
+        """CREATE TABLE binding (
+            only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+            provider TEXT NOT NULL, environment TEXT NOT NULL,
+            account_id TEXT NOT NULL, account_alias TEXT, strategy TEXT NOT NULL,
+            bound_at TEXT NOT NULL)""",
+        _intents_table("intents"),
+        """CREATE TABLE intent_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            intent_id TEXT NOT NULL REFERENCES intents(intent_id),
+            at TEXT NOT NULL, kind TEXT NOT NULL,
+            from_status TEXT, to_status TEXT, detail TEXT NOT NULL)""",
+        """CREATE TABLE refusals (
+            refusal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL, request_id TEXT, request_json TEXT NOT NULL, reasons_json TEXT NOT NULL)""",
+        "CREATE TRIGGER binding_no_update BEFORE UPDATE ON binding BEGIN SELECT RAISE(ABORT, 'binding is fixed'); END",
+        "CREATE TRIGGER binding_no_delete BEFORE DELETE ON binding BEGIN SELECT RAISE(ABORT, 'binding is fixed'); END",
+        *_intents_triggers(),
     ]
     for table in ("intent_events", "refusals"):
         statements.append(
@@ -140,6 +202,27 @@ def _schema() -> list[str]:
             f"CREATE TRIGGER {table}_no_delete BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END"
         )
     return statements
+
+
+# Columns of the intents table in schema 1 (HERMES-09a), in order.
+_V1_COLUMNS = (*_TERMS, "status", "status_at", "broker_order_id", "detail")
+
+
+def _migrate_1_to_2() -> list[str]:
+    """Rebuild intents with the schema 2 statuses, broker columns and triggers.
+
+    The status CHECK of schema 1 cannot be altered in place. Dropping the old
+    table drops its triggers; intent_events keeps referring to ``intents``
+    by name, so the rebuilt table satisfies it again.
+    """
+    cols = ", ".join(_V1_COLUMNS)
+    return [
+        _intents_table("intents_v2"),
+        f"INSERT INTO intents_v2 ({cols}) SELECT {cols} FROM intents",  # noqa: S608 - fixed column names
+        "DROP TABLE intents",
+        "ALTER TABLE intents_v2 RENAME TO intents",
+        *_intents_triggers(),
+    ]
 
 
 def _private_dir(directory: Path) -> None:
@@ -239,10 +322,25 @@ class ExecutionLedger:
             return
         if current > LEDGER_SCHEMA_VERSION:
             raise LedgerError(f"{self.path} has ledger schema {current}, newer than this runtime ({LEDGER_SCHEMA_VERSION})")
-        with self.tx() as db:
-            for statement in _schema():
-                db.execute(statement)
-            db.execute(f"PRAGMA user_version = {LEDGER_SCHEMA_VERSION}")
+        if current == 0:
+            with self.tx() as db:
+                for statement in _schema():
+                    db.execute(statement)
+                db.execute(f"PRAGMA user_version = {LEDGER_SCHEMA_VERSION}")
+            return
+        if current != 1:
+            raise LedgerError(f"{self.path} has unknown ledger schema {current}")
+        # foreign_keys can only change outside a transaction.
+        self.conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.tx() as db:
+                for statement in _migrate_1_to_2():
+                    db.execute(statement)
+                if db.execute("PRAGMA foreign_key_check").fetchall():
+                    raise LedgerError(f"{self.path}: events refer to missing intents after the schema 2 migration")
+                db.execute("PRAGMA user_version = 2")
+        finally:
+            self.conn.execute("PRAGMA foreign_keys = ON")
 
     def _bind(self, policy: ExecutionPolicy) -> None:
         with self.tx() as db:
@@ -362,10 +460,36 @@ class ExecutionLedger:
             raise LedgerError(f"no intent {intent_id}")
         if (current["status"], to) not in TRANSITIONS:
             raise LedgerError(f"intent {intent_id} is {current['status']}; cannot move to {to}")
+        _check_conflict_exit(current["status"], to, kind)
         db.execute(
             "UPDATE intents SET status = ?, status_at = ?, broker_order_id = COALESCE(?, broker_order_id), detail = ? "
             "WHERE intent_id = ?",
             (to, iso(now), broker_order_id, None if detail is None else str(detail), intent_id),
+        )
+        self._event(db, intent_id, now, kind, current["status"], to, detail)
+
+    def record_broker(self, db: sqlite3.Connection, intent_id: str, now: datetime, *, to: str, kind: str,
+                      detail: Any, broker_order_id: str, fields: dict[str, str | None]) -> None:
+        """Write what the broker reported; move the status when ``to`` differs.
+
+        ``fields`` holds the broker columns. ``filled_qty`` may not go down:
+        the caller checks it and routes a decrease to CONFLICT instead.
+        """
+        unknown = set(fields) - set(_BROKER_COLUMNS)
+        if unknown:
+            raise LedgerError(f"not broker columns: {sorted(unknown)}")
+        current = self.intent(intent_id)
+        if current is None:
+            raise LedgerError(f"no intent {intent_id}")
+        if to != current["status"] and (current["status"], to) not in TRANSITIONS:
+            raise LedgerError(f"intent {intent_id} is {current['status']}; cannot move to {to}")
+        _check_conflict_exit(current["status"], to, kind)
+        sets = ", ".join(f"{c} = ?" for c in fields)
+        db.execute(
+            f"UPDATE intents SET status = ?, status_at = ?, broker_order_id = COALESCE(?, broker_order_id), "  # noqa: S608
+            f"detail = ?{', ' + sets if sets else ''} WHERE intent_id = ?",
+            (to, iso(now) if to != current["status"] else current["status_at"], broker_order_id,
+             None if detail is None else str(detail), *fields.values(), intent_id),
         )
         self._event(db, intent_id, now, kind, current["status"], to, detail)
 
@@ -382,6 +506,11 @@ class ExecutionLedger:
         with self.tx() as db:
             self.move(db, intent_id, "ABANDONED", now, "abandoned", {"by": by, "reason": reason})
         return self.intent(intent_id)
+
+
+def _check_conflict_exit(frm: str, to: str, kind: str) -> None:
+    if frm == "CONFLICT" and to != "CONFLICT" and kind != CONFLICT_EXIT_KIND:
+        raise LedgerError("an intent leaves CONFLICT only through lifecycle.resolve_conflict")
 
 
 def parse_iso(text: str) -> datetime:

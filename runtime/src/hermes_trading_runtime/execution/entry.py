@@ -8,19 +8,21 @@ It sends nothing.
 ``SUBMITTING``, and only then calls the sender, exactly once. Any exception
 from the sender, or an answer without a broker order id, leaves the intent
 ``SUBMIT_UNKNOWN``: the order may or may not exist at the broker. It is never
-sent again under the same or a new ``client_order_id``; 09b resolves it from
-broker state. A ``client_order_id`` alone does not make a send exactly-once.
+sent again under the same or a new ``client_order_id``; ``lifecycle``
+resolves it from broker state. A ``client_order_id`` alone does not make a
+send exactly-once. Only ``OrderRejected`` (the broker answered 401/403, so
+no order exists) settles the intent as ``REJECTED`` at send time.
 
-The sender is any object with ``submit_order(OrderRequest) -> str``. This
-release ships none; tests use a fake. 09b adds the Alpaca Paper sender.
+The sender is any object with ``submit_order(OrderRequest) -> str``:
+``AlpacaPaperBroker`` for Alpaca Paper, or a fake in tests.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Protocol
 
+from .broker import OrderRejected, OrderRequest
 from .gate import EntryContext, EntryRequest, ExecutionAuthorization, evaluate_entry
 from .ledger import ExecutionLedger, market_date, parse_iso
 from .policy import ExecutionPolicy
@@ -32,17 +34,6 @@ class EntryRefused(Exception):
     def __init__(self, reasons: list[str]):
         super().__init__("; ".join(reasons))
         self.reasons = list(reasons)
-
-
-@dataclass(frozen=True)
-class OrderRequest:
-    client_order_id: str
-    symbol: str
-    side: str
-    quantity: int
-    limit_price: Decimal
-    order_type: str = "limit"
-    time_in_force: str = "day"
 
 
 class OrderSender(Protocol):
@@ -141,7 +132,12 @@ def send_prepared(ledger: ExecutionLedger, policy: ExecutionPolicy, intent_id: s
     )
     try:
         broker_order_id = sender.submit_order(order)
-    except Exception as exc:  # noqa: BLE001 - any failure leaves the outcome unknown
+    except OrderRejected as exc:
+        # The broker answered that it created no order (401/403). Nothing is resent.
+        with ledger.tx() as db:
+            ledger.move(db, intent_id, "REJECTED", now, "send_rejected", {"http_status": exc.status, "detail": exc.detail})
+        return ledger.intent(intent_id)
+    except Exception as exc:  # noqa: BLE001 - any other failure leaves the outcome unknown
         with ledger.tx() as db:
             ledger.move(db, intent_id, "SUBMIT_UNKNOWN", now, "send_failed", f"{type(exc).__name__}: {exc}")
         return ledger.intent(intent_id)
