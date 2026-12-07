@@ -24,6 +24,11 @@ def state(tmp_path):
     return path
 
 
+# The default fake activities hold a fill for an order these tests do not
+# list, which the capture would then read by id (FIX-R3). Keep only the
+# dividend so these tests stay about the order lists.
+NO_FILLS = [a for a in ACTIVITIES if a["activity_type"] != "FILL"]
+
 OLD_GTC = {"id": "gtc-old", "symbol": "FICTC", "side": "sell", "qty": "5", "filled_qty": "0", "status": "new",
            "time_in_force": "gtc", "submitted_at": "2026-06-01T15:00:00Z", "legs": None}
 BRACKET = {
@@ -40,7 +45,7 @@ def test_old_open_order_outside_the_window_is_read(state):
     def orders(query):
         return [OLD_GTC] if query.get("status") == "open" else [ORDER_FILLED]
 
-    fake = FakeAlpaca({"/v2/orders": orders})
+    fake = FakeAlpaca({"/v2/orders": orders, "/v2/account/activities": NO_FILLS})
     result = capture(state, fake)
     assert result.status == "complete"
     assert [o["id"] for o in result.manifest["summary"]["unresolved_orders"]] == ["gtc-old"]
@@ -61,7 +66,7 @@ def test_later_copy_of_an_order_replaces_the_earlier(state):
                "submitted_at": "2026-12-01T15:00:00Z"}
     filled = dict(partial, status="filled", filled_qty="2")
     earlier = dict(ORDER_FILLED, id="o0", submitted_at="2026-11-30T15:00:00Z")
-    fake = FakeAlpaca()
+    fake = FakeAlpaca({"/v2/account/activities": NO_FILLS})
     # Page 1 is full and ends with o1 still partially filled; the overlapping
     # page 2 returns o1 again, now filled.
     fake.queue("/v2/orders", [earlier, partial])
@@ -75,7 +80,7 @@ def test_later_copy_of_an_order_replaces_the_earlier(state):
 
 def test_numeric_quantities_do_not_lose_the_manifest(state):
     order = dict(OLD_GTC, qty=10.5)
-    result = capture(state, FakeAlpaca({"/v2/orders": [order]}))
+    result = capture(state, FakeAlpaca({"/v2/orders": [order], "/v2/account/activities": NO_FILLS}))
     assert result.status == "complete"
     assert (result.capture_dir / "manifest.json").is_file()
     assert json.loads((result.capture_dir / "manifest.json").read_text())["summary"]["unresolved_orders"][0]["qty"] == "10.5"

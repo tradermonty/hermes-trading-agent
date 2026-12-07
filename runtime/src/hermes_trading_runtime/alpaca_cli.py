@@ -64,6 +64,16 @@ def _render(result) -> str:  # noqa: ANN001 - adapters.alpaca.CaptureResult
         for name, op in m["operations"].items():
             err = f"  [{op['error']['kind']}]" if op.get("error") else ""
             lines.append(f"  {name:<11} {op['status']:<9} records {op['records']} pages {op['pages']}{err}")
+        by_id = (m["operations"].get("orders") or {}).get("by_id") or {}
+        if by_id.get("store") == "unreadable":
+            lines.append("store not readable by this user: older open orders tracked from the previous capture only")
+        if by_id.get("skipped"):
+            lines.append(f"older orders not read by id: {len(by_id['requested'])} ({by_id['skipped']}; next capture retries)")
+        elif by_id.get("requested"):
+            lines.append(
+                f"older orders read by id: {len(by_id.get('read') or [])} of {len(by_id['requested'])}"
+                + (f", {len(by_id['failed'])} failed (final state unknown)" if by_id.get("failed") else "")
+            )
         summary = m.get("summary") or {}
         if summary.get("unresolved_orders"):
             lines.append(

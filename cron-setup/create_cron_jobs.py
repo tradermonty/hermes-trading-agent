@@ -576,9 +576,42 @@ class Job:
 _DAMAGED_PRESET = re.compile(re.escape(MARKER_PREFIX) + r".*?\bpreset=([a-z0-9][a-z0-9-]*)")
 
 
+def hermes_root() -> Path:
+    """The Hermes root directory, as `hermes -p <profile>` resolves it.
+
+    Mirrors Hermes v0.17.0 `hermes_constants.get_default_hermes_root()`
+    (POSIX). HERMES_HOME is the root outside a profile but the selected
+    profile directory inside one (`hermes -p`, a profile wrapper, or a
+    terminal opened by the agent), so it cannot be used as the root as is:
+    - unset: ~/.hermes
+    - under ~/.hermes (the root itself or ~/.hermes/profiles/<name>): ~/.hermes
+    - elsewhere, with a parent directory named `profiles`: that parent's parent
+    - elsewhere otherwise (Docker/custom, e.g. /opt/data): HERMES_HOME itself
+    """
+    native = Path.home() / ".hermes"
+    env_home = os.environ.get("HERMES_HOME", "")
+    if not env_home:
+        return native
+    env_path = Path(env_home)
+    try:
+        env_path.resolve().relative_to(native.resolve())
+        return native
+    except ValueError:
+        pass
+    if env_path.parent.name == "profiles":
+        return env_path.parent.parent
+    return env_path
+
+
 def default_jobs_file(profile: str) -> Path:
-    home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
-    return Path(home) / "profiles" / profile / "cron" / "jobs.json"
+    """`<profile dir>/cron/jobs.json`, with the profile directory resolved like
+    Hermes `hermes_cli/profiles.get_profile_dir()`: the name is normalised
+    like `normalize_profile_name()` (any case of `default` is the root, other
+    names are lower-cased), then `<root>/profiles/<name>`. See docs/03 (FIX-R4)."""
+    root = hermes_root()
+    name = profile.strip()
+    profile_dir = root if name.casefold() == "default" else root / "profiles" / name.lower()
+    return profile_dir / "cron" / "jobs.json"
 
 
 def read_jobs_file(path: Path) -> list[Job]:
@@ -888,7 +921,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-create", action="store_true", help="Update managed jobs only; do not create missing ones.")
     parser.add_argument("--only", action="append", metavar="PRESET", help="Limit the sync to this preset slug. Repeatable.")
     parser.add_argument("--profile", help="Hermes profile name recorded in the ownership marker and used to find jobs.json. Default: basename of $HERMES_PROFILE_CMD.")
-    parser.add_argument("--jobs-file", type=Path, help="Hermes jobs.json to read. Default: $HERMES_HOME/profiles/<profile>/cron/jobs.json.")
+    parser.add_argument("--jobs-file", type=Path, help="Hermes jobs.json to read. Default: <Hermes root>/profiles/<profile>/cron/jobs.json (<Hermes root>/cron/jobs.json for the default profile), with the root found the way Hermes finds it (HERMES_HOME may be the root or a profile directory).")
     parser.add_argument("--adopt-legacy", action="store_true", help="Take over jobs registered before HERMES-03a that match a preset uniquely (same id; prompt, schedule and skills are replaced).")
     parser.add_argument("--overwrite-edited", action="store_true", help="Replace managed prompts that were edited by hand since the last sync (reported as conflicts otherwise).")
     parser.add_argument("--allow-unverified-hermes", action="store_true", help="Apply on a Hermes version other than the verified one.")
