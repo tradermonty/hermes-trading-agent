@@ -98,7 +98,8 @@ Rules:
 
 `hermes-trading doctor` reads local files only. It does not read broker
 credentials and opens no network connection unless `--network` is given, and
-then only for configured connections (none exist before HERMES-04a).
+then only for configured connections. The Alpaca adapter (HERMES-04a) adds no
+doctor probe: doctor never reads broker keys, and captures run as the broker user.
 
 | Status | Meaning | Exit code |
 |---|---|---|
@@ -209,7 +210,7 @@ resolve any `conflict` or `# WARNING` lines before applying.
 - Detecting a stale install when `runtime/` changed without a version bump
   (for example a content hash in the lock), and a doctor check that
   `layout.json` matches the code's layout version: later runtime PRs.
-- Broker adapter and connection probes: HERMES-04a.
+- Broker adapter: HERMES-04a (see "Alpaca account observation" below).
 - Run DB schema and ticket writes: HERMES-05a.
 
 ## Broker settings and the credential boundary (HERMES-02b)
@@ -264,8 +265,9 @@ refused.
 The runtime config is owned by the research user, so the agent can edit it.
 Treat it as the research side's statement of intent, not as an authority:
 doctor's `credential_boundary` checks the file named there, not the file the
-adapter will use. From HERMES-04a the adapter keeps its own config under the
-broker user, and doctor compares the two.
+adapter will use. In HERMES-04a the adapter reads the same runtime config,
+resolved for the user that runs `hermes-trading alpaca capture` (the broker
+user); a separate adapter-owned config is not implemented.
 
 ### Credential boundary
 
@@ -279,7 +281,8 @@ The boundary is an operating-system one:
    `terminal.env_passthrough`. The shipped `config.yaml` and `.env.EXAMPLE`
    no longer list them, and `mcp.example.json` no longer carries the
    placeholder Alpaca MCP entry that passed them to a child process. The
-   working connection path arrives with the adapter in HERMES-04a.
+   working connection path is the read-only adapter (HERMES-04a), run as the
+   broker user.
 2. The keys sit in `broker.credentials_file`, owned by a separate OS user
    (the broker adapter's user), mode `0600`. A directory the research user
    cannot traverse is recommended, not required.
@@ -313,7 +316,8 @@ that can `sudo` without a password if you want the boundary to hold against
 the agent's shell; doctor cannot detect sudo rights, so state this in your
 own setup notes.
 
-Until HERMES-04a ships the adapter, nothing reads the credentials file. With
+Only `hermes-trading alpaca capture` (HERMES-04a), run as the broker user,
+reads the credentials file. With
 the keys removed from the research side, CTS skills that read Alpaca keys
 directly (for example `portfolio-manager`) run in their documented degraded
 mode (CSV or saved snapshot).
@@ -413,7 +417,7 @@ A provider answers `sessions(start, end)` with the range it vouches for and the 
 
 - `none` (default): no calendar. Market-dependent results are `degraded`.
 - `fixture`: a YAML file in the same shape (see `runtime/tests/fixtures/us_equity_calendar_2026.yaml`). For tests and offline checks; doctor reports it as `WARN`, not a live calendar.
-- `alpaca`: reserved for HERMES-04a. Until then doctor reports it as `WARN` (not available) and results are `degraded`.
+- `alpaca`: not wired yet. HERMES-04a captures `GET /v2/calendar`, but a provider that reads those captures is a follow-up; until then doctor reports it as `WARN` (not available) and results are `degraded`.
 
 A provider that fails, breaks the contract, or does not cover the dates asked about gives `degraded`, never a guess from the weekday.
 
@@ -513,3 +517,181 @@ The `/portfolio-holdings-review` bundle (CTS workflow `portfolio-holdings-review
 ### Migration and rollback
 
 `state init`, and the `review` commands that write (`record`, `run`, `rules propose`, `rules set`), add `reviews/` to an existing state dir and leave the rest alone; `layout_version` stays 1. Rolling back to a runtime without `review` leaves `reviews/` on disk, unused.
+
+## Alpaca account observation (HERMES-04a)
+
+A thin, read-only adapter over the official `alpaca-py` SDK
+(`runtime/src/hermes_trading_runtime/adapters/alpaca/`). Personal Trading API
+only, not the Broker API. Install it where captures run:
+`pip install "<profile>/runtime[alpaca]"` (`alpaca-py>=0.43,<0.46`). Without
+the extra every other command works and `hermes-trading alpaca ...` exits 2
+naming the extra.
+
+### What it reads, and what it cannot do
+
+The public surface is a read allowlist, `OBSERVE_OPERATIONS`:
+
+| Operation | Request | Paging |
+|---|---|---|
+| `account` | `GET /v2/account` | single; read first and again last |
+| `positions` | `GET /v2/positions` | single |
+| `orders` | `GET /v2/orders?status=all&direction=asc&nested=true` (submitted in the last 30 days), then `status=open` with no start date (every order that can still fill, however old) | by `submitted_at`, from 1 µs before the last row; a row read again replaces the earlier copy (the later response is newer). Bracket and OCO legs are counted too |
+| `activities` | `GET /v2/account/activities?direction=asc` | `page_token`; later captures continue from the saved cursor, or, when no activity has been seen yet, from one day before the last complete capture; the very first capture starts 30 days back |
+| `calendar` | `GET /v2/calendar` | single; 7 days back, 30 ahead |
+| `clock` | `GET /v2/clock` | single |
+
+Account Activities have no TradingClient method in `alpaca-py`, so they use
+the SDK's generic GET, through the same guard.
+
+Nothing places, replaces or cancels orders, closes or liquidates positions,
+changes account configuration or watchlists, or exposes the SDK client, its
+session or arbitrary HTTP. This is enforced twice:
+
+- **Public API.** `AlpacaObserver` has exactly the six methods above; the
+  package exports no client, session or request function. Tests pin both.
+- **HTTP transport.** The SDK client's `requests` session is replaced by
+  `ReadOnlySession`. It refuses, before anything is sent, any method other
+  than GET, any host other than the configured trading host over HTTPS, and
+  any path outside the six above. The mounted transport adapter checks again,
+  and the session refuses another adapter. Tests call `submit_order`,
+  `cancel_orders`, `close_all_positions`, `set_account_configurations`,
+  watchlist methods and raw `post` / `delete` / `patch` through the private
+  SDK client and check that nothing reaches the transport.
+
+Every request gets a (10 s connect, 30 s read) timeout; the SDK sets none.
+The SDK's own 429 retry is switched off. Reads are retried here (429 with
+`Retry-After`, 500/502/503/504, connection errors; 4 attempts by default).
+401/403 and other 4xx are not retried. `broker.access` must be `read` and
+execution disabled, or the adapter refuses to start.
+
+### Credentials and who runs it
+
+`hermes-trading alpaca capture` reads the key pair from
+`broker.credentials_file` (`APCA_API_KEY_ID` / `APCA_API_SECRET_KEY`, or
+`ALPACA_API_KEY` / `ALPACA_SECRET_KEY`; two different pairs are refused).
+That file belongs to the broker adapter's OS user (HERMES-02b), so run
+`capture` as that user. Run as the research user it reports
+`not_configured` ("not readable by uid ...; run capture as the broker
+adapter's user") and sends nothing. Keys are never written to a capture,
+printed, or included in error messages.
+
+### Captures
+
+```
+<state>/raw/alpaca/captures/<capture_id>/manifest.json
+<state>/raw/alpaca/captures/<capture_id>/<operation>-<nnn>.json   # exact response bytes
+<state>/raw/alpaca/bindings.json                                  # alias -> observed account id
+<state>/raw/alpaca/cursors/alpaca-<environment>-<account_id>.json # activities cursor
+```
+
+Directories are 0700 and files 0600. Raw files and the manifest are written
+once and never replaced. The manifest records: provider, environment,
+endpoint, adapter and `alpaca-py` versions, `started_at` / `finished_at`,
+the account (id, number, status, currency, alias, binding, and the re-read at
+the end), per operation the status, `complete`, `pagination_complete`,
+record and page counts, attempts, first/last response time, request
+parameters and the error, every file with its SHA-256, size, HTTP status and
+receive time, and a summary (positions count, orders by status, open or
+partially filled orders, activities by type, unclassified activities).
+
+`atomic_snapshot` is always `false`: each operation is read at a different
+moment, and the manifest says so. Positions and orders can change in
+between.
+
+### Outcomes
+
+| `status` | Meaning | `complete` |
+|---|---|---|
+| `complete` | every requested operation read every page; the account read at the end is the same account | true |
+| `partial` | some operations succeeded, others failed or stopped part way (`error.kind`: `rate_limited`, `server_error`, `network`, `http_error`, `invalid_response`, `pagination_stalled`, `pagination_limit`) | false |
+| `failed` | the account could not be read (for example `auth_failed` on 401/403; nothing else is requested), no other operation returned data, or the capture stopped on an unexpected error (`error.kind: internal_error`, for example an unreadable `bindings.json`) | false |
+| `account_mismatch` | the alias is bound to another account, or the account changed during the capture; after a binding mismatch nothing else is requested | false |
+| `not_configured` | no credentials available to this process, or `alpaca-py` missing; nothing is requested and no capture is written (the CLI still creates the state layout) | — |
+
+An empty account is `complete` with `records: 0` and `empty: true`, never an
+error. An operation that stopped part way keeps the pages it read and is
+`partial`, never `complete`; so is a capture whose operations all finished but whose final account re-read failed. Unknown activity types are kept in the raw file
+and listed under `summary.unclassified_activities`. Orders placed elsewhere
+(the Alpaca web UI, another tool) and partial fills appear under
+`summary.unresolved_orders`; the adapter only reports them.
+
+### Account binding and cursors
+
+The account comes from `GET /v2/account`, not from configuration. With
+`broker.account_alias` set, the first capture binds
+`<provider>/<environment>/<alias>` to the observed account id in
+`bindings.json` (`binding: new`); later captures must see the same id
+(`verified`) or stop (`mismatch`). Compare `account_number` in the first
+manifest with the Alpaca dashboard once: the adapter records what the keys
+open, it cannot know which account you meant. Without an alias the binding
+is `unaliased` and positions cannot be handed to CTS.
+
+The activities cursor is stored per provider, environment and account id,
+so switching accounts or Paper/Live never reuses it. It moves only after a
+`complete` activities read, an unchanged account at the end, and after the
+manifest is written, so a failure can make the next capture re-read
+activities but never skip them. With the one-day overlap, an activity can
+appear in two captures; it never appears twice in one.
+
+Do not run two captures for the same state dir at the same time: bindings
+and cursors are not locked. If Alpaca rejects a saved cursor (activities
+read fails with `http_error` every time), delete that cursor file; the next
+capture starts from 30 days back.
+
+### Positions through CTS
+
+```bash
+export CLAUDE_TRADING_SKILLS_REPO=<pinned CTS checkout>
+hermes-trading alpaca normalize --capture <capture_id>
+hermes-trading alpaca reconcile --capture <capture_id> --memory <memory-snapshot.json> [--output-dir DIR]
+```
+
+`normalize` runs CTS `portfolio-manager/scripts/normalize_alpaca_positions.py`
+on the raw positions file. It passes `--confirm-complete` only when the
+manifest supports it: positions read completely, the alias bound to the
+observed account and the account unchanged at the end, and the raw file's
+hash unchanged. `as_of` is the time the positions response arrived;
+`account_scope` is the alias. The CTS snapshot gets no extra fields;
+provenance (capture id, account id, raw file hash, CTS revision) goes to
+`positions.cts-normalized.provenance.json` next to it. `reconcile` runs CTS
+`reconcile_positions.py` and prints its report unchanged; exit 0 only for
+`MATCH`. Building the memory snapshot (the same `as_of`, ACTIVE and
+PARTIALLY_CLOSED theses) stays the operator's step described in the CTS
+`position-reconciliation.md`, and joins the memory lifecycle in HERMES-05.
+
+### Doctor
+
+`capability:alpaca_observe` is `NOT_CONFIGURED` without `alpaca-py` or
+without `broker.credentials_file`, `OK` when both are present and
+`credential_boundary` is `OK`, and `WARN` otherwise. Doctor reads no keys and
+does not contact Alpaca.
+
+### Tests and real-API check
+
+`runtime/tests/test_alpaca_observe.py`, `test_alpaca_cts_contract.py` and
+`test_alpaca_cli.py` use a fake transport (`runtime/tests/alpaca_fakes.py`):
+success, empty, several pages, partial, expired auth, 429, network failure,
+account mismatch, orders placed elsewhere with partial fills, unknown
+activity types, cursor scoping, and the read-only checks above. The CTS
+contract tests run the pinned CTS scripts; CI sets `HERMES_REQUIRE_UPSTREAM=1`
+and `HERMES_REQUIRE_ALPACA=1` so they fail instead of skipping.
+
+A real Paper GET check has **not** been run (NOT_RUN). Procedure and record:
+`docs/verification/HERMES-04a-paper-get-check.md`.
+
+### Open items
+
+- Handing captures to the research user: capture files are private to the
+  user who ran `capture` (the broker user). A read-only export or the run DB
+  ingestion (HERMES-05a) decides how the research side reads them.
+- `market.calendar.provider: alpaca` still reports not available: captures
+  include `GET /v2/calendar`, but a provider that reads them is a follow-up.
+- Market data (bars, quotes, feed and adjustment): HERMES-04b.
+- The `alpaca-py` range is bounded because the guard replaces a private SDK
+  attribute (`TradingClient._session`); widen it only after the runtime tests
+  pass with the new version.
+
+### Migration and rollback
+
+None required. `raw/` already exists in the state layout; `layout_version`
+stays 1. Rolling back leaves `raw/alpaca/` on disk, unused.

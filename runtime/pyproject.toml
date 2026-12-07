@@ -14,10 +14,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Broker adapter dependencies. The Alpaca adapter itself arrives in
-# HERMES-04a; the extra is declared now so install commands stay stable.
+# Read-only Alpaca adapter (HERMES-04a). The adapter replaces the SDK
+# client's private HTTP session with a GET-only guard, so the SDK range is
+# bounded to versions whose tests passed here (0.43.2 and 0.45.0). Widen the
+# upper bound only after `make runtime-test` passes with the new version.
 alpaca = [
-  "alpaca-py>=0.30",
+  "alpaca-py>=0.43,<0.46",
 ]
 dev = [
   "pytest>=8.0.0",

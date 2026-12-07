@@ -313,6 +313,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--note")
     r.add_argument("--json", action="store_true")
     r.set_defaults(func=_cmd_review_rules_set)
+
+    from . import alpaca_cli  # imports no SDK; alpaca-py loads only when a capture runs
+
+    alpaca_cli.add_parser(sub)
     return parser
 
 

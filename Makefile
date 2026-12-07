@@ -28,7 +28,7 @@ test:
 	$(PYTHON) -m pytest -q
 
 # Runtime package (HERMES-02a). `make test` only collects tests/, so these
-# are separate. runtime-test needs `pip install ./runtime[dev]` (Python 3.11+).
+# are separate. runtime-test needs `pip install "./runtime[dev,alpaca]"` (Python 3.11+).
 runtime-test:
 	cd runtime && $(PYTHON) -m pytest -q -ra --import-mode=importlib
 

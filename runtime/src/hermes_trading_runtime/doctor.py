@@ -226,15 +226,29 @@ def _capability_checks(checkout: cts.CtsCheckout | None, cts_status: Status) -> 
                 )
             else:
                 checks.append(Check(label, Status.OK, f"uses {', '.join(needs)}"))
-    checks.append(
-        Check(
-            "capability:alpaca_observe",
-            Status.NOT_CONFIGURED,
-            f"no broker adapter in runtime {__version__} (planned: HERMES-04a); "
-            "doctor does not read broker credentials",
-        )
-    )
     return checks
+
+
+def _alpaca_observe_check(settings, boundary_status: Status | None) -> Check:  # noqa: ANN001 - BrokerSettings | None
+    """Can the read-only Alpaca adapter run? Never reads keys or contacts Alpaca."""
+    name = "capability:alpaca_observe"
+    try:
+        sdk = importlib.metadata.version("alpaca-py")
+    except importlib.metadata.PackageNotFoundError:
+        return Check(name, Status.NOT_CONFIGURED,
+                     "alpaca-py is not installed; install hermes-trading-runtime[alpaca] where captures run")
+    if settings is None:
+        return Check(name, Status.NOT_CONFIGURED, f"alpaca-py {sdk} installed; skipped: broker_config is invalid")
+    if settings.credentials_file is None:
+        return Check(name, Status.NOT_CONFIGURED,
+                     f"alpaca-py {sdk} installed; broker.credentials_file is not set, so no capture can run")
+    where = "credential_boundary OK" if boundary_status is Status.OK else "see credential_boundary"
+    return Check(
+        name,
+        Status.OK if boundary_status is Status.OK else Status.WARN,
+        f"alpaca-py {sdk} installed; read-only captures run as the broker adapter's user "
+        f"(`hermes-trading alpaca capture`); {where}. Doctor reads no keys and did not contact Alpaca",
+    )
 
 
 def _broker_checks(env: Mapping[str, str], root: Path | None) -> list[Check]:
@@ -296,13 +310,16 @@ def _broker_checks(env: Mapping[str, str], root: Path | None) -> list[Check]:
         )
         checks.append(Check("credential_exposure", Status.OK, f"no broker keys in the research {scope}"))
 
+    boundary_status = None
     if settings is not None:
         result = boundary.check_credentials_file(settings.credentials_file)
+        boundary_status = result.status
         checks.append(Check("credential_boundary", result.status, result.detail))
     else:
         checks.append(
             Check("credential_boundary", Status.NOT_CONFIGURED, "skipped: broker_config is invalid")
         )
+    checks.append(_alpaca_observe_check(settings, boundary_status))
     return checks
 
 
