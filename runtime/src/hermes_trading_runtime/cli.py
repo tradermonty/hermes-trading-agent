@@ -215,9 +215,12 @@ def _cmd_review_handoffs(args: argparse.Namespace) -> int:
     manifest = review_broker.export_handoffs(state_dir, out, start=args.date_from, end=args.date_to)
     lines = [f"hand-off files (not run by Hermes): {manifest['folder']}"]
     lines += [f"  {item['kind']}: {item['path']}" for item in manifest["files"]] or ["  nothing to hand off"]
+    lines += [f"  skipped: {item['reason']}" for item in manifest["skipped"]]
     lines.append(manifest["learning_note"])
+    if manifest["invalid_records"]:
+        lines.append(f"WARNING: {len(manifest['invalid_records'])} record(s) failed the integrity check and were left out")
     _print(manifest, args.json, "\n".join(lines))
-    return 0
+    return 1 if manifest["invalid_records"] else 0
 
 
 def _cmd_review_share_export(args: argparse.Namespace) -> int:
@@ -228,6 +231,10 @@ def _cmd_review_share_export(args: argparse.Namespace) -> int:
     result = review_broker.export_share_candidates(state_dir, out, start=args.date_from, end=args.date_to)
     _print(result, args.json, f"wrote {result['cases']} case(s) to {result['path']} (local only, nothing posted; "
                               "read every case before sharing it)")
+    if result["invalid_records"]:
+        print(f"WARNING: {len(result['invalid_records'])} record(s) failed the integrity check and were left out",
+              file=sys.stderr)
+        return 1
     return 0
 
 

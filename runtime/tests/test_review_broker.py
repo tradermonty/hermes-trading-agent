@@ -16,6 +16,7 @@ import os
 import stat
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,7 @@ from hermes_trading_runtime.store import Store, StoreError
 FIXTURES = Path(__file__).parent / "fixtures" / "manual_review"
 SCOPE = f"alpaca/paper/{ACCOUNT_ID}"
 SECRET_VALUE = "test-only-secret-value-0123456789abcdef"
+CAPTURE_DAY = datetime(2026, 12, 1, 21, 0, tzinfo=timezone.utc)  # 16:00 New York on the decision date
 
 
 @pytest.fixture
@@ -167,7 +169,8 @@ def test_a_fill_two_records_claim_is_contested_and_counted_for_neither(state: Pa
     by_id = {r["record_id"]: r for r in summary["records"]}
     assert summary["contested"] == {f"{SCOPE}/f-2": sorted([first, second])}
     assert summary["counts"]["contested_fills"] == 1
-    assert summary["counts"]["fills_counted"] == 2  # f-1 once, f-2 once
+    assert summary["counts"]["fills_counted"] == 1  # f-1; contested f-2 counts for neither
+    assert summary["counts"]["entered_with_fills"] == 1
     assert [f["fill"] for f in by_id[first]["broker"]["fills"]] == [f"{SCOPE}/f-1"]
     assert by_id[second]["broker"]["fills"] == []
     assert by_id[first]["broker_check"] != "consistent"
@@ -184,6 +187,12 @@ def test_a_correction_inherits_the_links_without_counting_twice(state: Path, tmp
     assert [r["record_id"] for r in summary["records"]] == [new]
     assert summary["counts"]["fills_counted"] == 2
     assert summary["contested"] == {}
+    entry = summary["records"][0]
+    # What was written at decision time stays the original's; the correction is flagged.
+    assert entry["at_decision"]["record_id"] == old
+    assert entry["at_decision"]["rationale"] != "corrected rationale"
+    assert entry["corrections"] == [new]
+    assert "decision_fields_corrected" in entry["flags"]
 
 
 def test_counts_are_recomputed_on_every_call(state: Path, tmp_path: Path):
@@ -257,6 +266,30 @@ def test_a_fill_gap_is_never_reported_as_consistent(state: Path, tmp_path: Path)
     entry = rb.broker_summary(state)["records"][0]
     assert entry["broker"]["complete"] is False
     assert "fills_incomplete" in entry["flags"]
+    assert entry["broker_check"] == "incomplete"
+
+
+def test_fills_of_another_symbol_are_flagged_and_never_consistent(state: Path, tmp_path: Path):
+    _ingest(state, tmp_path, "cap-1",
+            orders=[order(ORDER_A, filled="10", status="filled", symbol="OTHR"), _sell_order()],
+            activities=[fill("f-1", qty="10", cum="10", leaves="0", kind="fill", symbol="OTHR"), _sell_fill("f-3")])
+    rid = _enter(state, outcome={"status": "closed", "result_r": 1.0})
+    _link(state, rid, "order", ORDER_A)
+    _link(state, rid, "order", ORDER_B)
+    entry = rb.broker_summary(state)["records"][0]
+    assert "symbol_mismatch" in entry["flags"]
+    assert entry["broker_check"] == "inconsistent"
+    coach = json.loads((Path(rb.export_handoffs(state, tmp_path / "out")["folder"]) / "coach" / f"{rid}.json")
+                       .read_text())
+    assert "actual" not in coach
+
+
+def test_a_linked_order_with_no_fills_in_the_store_is_incomplete(state: Path, tmp_path: Path):
+    _ingest(state, tmp_path, "cap-1", orders=[order(ORDER_A, filled="10", status="filled")], activities=[])
+    rid = _enter(state)
+    _link(state, rid, "order", ORDER_A)
+    entry = rb.broker_summary(state)["records"][0]
+    assert entry["broker"]["complete"] is False
     assert entry["broker_check"] == "incomplete"
 
 
@@ -347,7 +380,7 @@ def test_handoffs_draft_replay_decisions_and_experiment_observations(state: Path
     review.set_rule_status(state, rule_id, "trial", decided_by="Pat", note=None)
     _record(state, ticker="FICTC", decision_date="2026-12-08")  # inside the trial window
 
-    manifest = rb.export_handoffs(state, tmp_path / "out")
+    manifest = rb.export_handoffs(state, tmp_path / "out", now=CAPTURE_DAY)
     folder = Path(manifest["folder"])
     decisions = json.loads((folder / "replay" / "decisions-2026-12-01.json").read_text())
     assert {d["symbol"]: d["decision"] for d in decisions} == {"FICTA": "enter", "FICTB": "pass"}
@@ -357,6 +390,52 @@ def test_handoffs_draft_replay_decisions_and_experiment_observations(state: Path
     # Hermes never decides whether the rule was followed.
     assert all(row["assessment"] is None for row in draft["observations"])
     assert rid not in json.dumps(draft)  # decided before the window
+
+
+def test_replay_decisions_are_written_only_while_capture_accepts_them(state: Path, tmp_path: Path):
+    _reviewed_round_trip(state, tmp_path)  # decided 2026-12-01, a Tuesday
+    late = rb.export_handoffs(state, tmp_path / "out", now=datetime(2026, 12, 2, 15, 0, tzinfo=timezone.utc))
+    assert not any(f["kind"] == "replay_decisions" for f in late["files"])
+    assert any(item.get("decision_date") == "2026-12-01" for item in late["skipped"])
+    on_time = rb.export_handoffs(state, tmp_path / "out", now=CAPTURE_DAY)
+    assert any(f["kind"] == "replay_decisions" for f in on_time["files"])
+
+
+def test_a_trial_rule_without_a_review_is_listed_as_skipped(state: Path, tmp_path: Path):
+    _reviewed_round_trip(state, tmp_path)
+    rule_id = review.propose_rule(state, text="test-only rule from the coach", proposed_by="human",
+                                  source_review=None)
+    review.set_rule_status(state, rule_id, "trial", decided_by="Pat", note=None)
+    manifest = rb.export_handoffs(state, tmp_path / "out")
+    assert any(item.get("rule_id") == rule_id for item in manifest["skipped"])
+
+
+def test_a_review_of_the_corrected_record_reaches_the_coach(state: Path, tmp_path: Path):
+    _round_trip(state, tmp_path)
+    old = _enter(state, next_hypothesis="test-only next step")
+    review.run_review(state, old, root_cause="thesis", lesson="test-only lesson", applicable_when="test-only",
+                      start="2026-12-07", proposed_by="human")
+    new = _enter(state, supersedes=old, outcome={"status": "closed", "result_r": -1.0})
+    manifest = rb.export_handoffs(state, tmp_path / "out")
+    coach = json.loads((Path(manifest["folder"]) / "coach" / f"{new}.json").read_text())
+    assert coach["postmortem"]["root_cause"] == "thesis_quality"
+    assert coach["outcome"] == "loss"
+
+
+def test_a_short_trade_reaches_the_coach_entered_at_the_sell(state: Path, tmp_path: Path):
+    entry = {**order(ORDER_A, filled="10", status="filled"), "side": "sell"}
+    cover = {**order(ORDER_B, filled="10", status="filled"), "side": "buy"}
+    _ingest(state, tmp_path, "cap-1", orders=[entry, cover], activities=[
+        {**fill("s-1", qty="10", cum="10", leaves="0", price="20.0", kind="fill"), "side": "sell"},
+        fill("b-1", order_id=ORDER_B, qty="10", cum="10", leaves="0", price="18.0", kind="fill",
+             when="2026-12-02T15:00:00Z"),
+    ])
+    rid = _enter(state, outcome={"status": "closed", "result_r": 1.0})
+    _link(state, rid, "order", ORDER_A)
+    _link(state, rid, "order", ORDER_B)
+    manifest = rb.export_handoffs(state, tmp_path / "out")
+    coach = json.loads((Path(manifest["folder"]) / "coach" / f"{rid}.json").read_text())
+    assert coach["actual"] == {"entry": 20.0, "exit": 18.0}
 
 
 def test_handoff_folders_are_never_overwritten(state: Path, tmp_path: Path):
@@ -444,6 +523,22 @@ def test_share_candidates_say_they_are_not_a_formal_case_schema(state: Path, tmp
         rb.export_share_candidates(state, out, env={})
 
 
+@pytest.mark.parametrize("text", [
+    "had $25k free", "about $1.5M in the account", "$ 30,000 cash", "25,000 USD on hand", "1,500 dollars",
+    "\u00a53,000,000 yen side", "AU$25,000 there", "account 123456789 at the broker",
+    "alias Alpaca-Paper-Main", "number PA3TEST00001",
+])
+def test_share_candidates_redact_more_amount_and_id_forms(state: Path, tmp_path: Path, text: str):
+    _round_trip(state, tmp_path)
+    _enter(state, rationale=f"test-only: {text}.")
+    out = tmp_path / "share.json"
+    rb.export_share_candidates(state, out, env={})
+    rationale = json.loads(out.read_text())["cases"][0]["rationale"]
+    for piece in ("25k", "1.5M", "30,000", "25,000", "1,500", "3,000,000", "123456789", "Alpaca-Paper-Main",
+                  "PA3TEST00001"):
+        assert piece not in rationale, rationale
+
+
 def test_share_export_refuses_when_a_known_value_survives(state: Path, tmp_path: Path, monkeypatch):
     _leaky(state, tmp_path)
     monkeypatch.setattr(rb, "redact_text", lambda text, known: text)
@@ -478,6 +573,13 @@ def test_cli_link_summary_handoffs_and_share(cli_env: Path, capsys, tmp_path: Pa
     capsys.readouterr()
     assert main(["review", "broker-summary", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["counts"]["fills_counted"] == 1
+
+
+def test_the_generic_store_link_refuses_records(cli_env: Path, capsys, tmp_path: Path):
+    _round_trip(cli_env, tmp_path)
+    rid = _enter(cli_env)
+    assert main(["store", "link", f"record:{rid}", f"order:{ORDER_A}", "--by", "Pat"]) == 2
+    assert "review link" in capsys.readouterr().err
 
 
 def test_cli_link_needs_exactly_one_target(cli_env: Path, capsys):

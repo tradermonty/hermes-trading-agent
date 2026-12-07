@@ -78,6 +78,9 @@ def _cmd_ticket_add(args: argparse.Namespace) -> int:
 
 
 def _cmd_link(args: argparse.Namespace) -> int:
+    if "record" in (args.a[0], args.b[0]):
+        # `review link` checks the record is intact and current, and links only to an order, fill or ticket.
+        raise StoreError("link a decision record with `hermes-trading review link`")
     with _open() as store:
         result = store.link(args.a, args.b, created_by=args.by, note=args.note)
     _out(result, args.json, f"{result['link_id']}: {'linked' if result['created'] else 'already linked'}")

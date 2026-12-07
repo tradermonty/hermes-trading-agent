@@ -32,7 +32,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -123,6 +123,25 @@ def _head_map(records: list[dict]) -> dict[str, str]:
     return heads
 
 
+DECISION_TIME_FIELDS = ("ticker", "setup", "decision_date", "decision", "evidence_as_of", "evidence_ref",
+                        "rationale", "skip_reason")
+
+
+def _chains(records: list[dict], heads: dict[str, str]) -> dict[str, list[str]]:
+    """Live record id -> its supersedes chain, oldest first."""
+    by_id = {r["record_id"]: r for r in records}
+    out: dict[str, list[str]] = {}
+    for head in set(heads.values()):
+        chain = [head]
+        while True:
+            prev = by_id[chain[0]].get("supersedes")
+            if not prev or prev not in by_id or prev in chain:
+                break
+            chain.insert(0, prev)
+        out[head] = chain
+    return out
+
+
 class _Broker:
     """Read-only lookups of fills behind links."""
 
@@ -159,6 +178,34 @@ class _Broker:
             return out
         return []
 
+    def orders_of(self, kind: str, key: str) -> set[str]:
+        """Order keys a link reaches: the order and its bracket legs, a fill's order, a ticket's orders."""
+        if kind == "order":
+            provider, environment, account_id, oid = key.split("/", 3)
+            legs = self.db.execute(
+                "SELECT order_id FROM orders WHERE provider = ? AND environment = ? AND account_id = ? "
+                "AND parent_order_id = ?", (provider, environment, account_id, oid)).fetchall()
+            return {key} | {f"{provider}/{environment}/{account_id}/{r['order_id']}" for r in legs}
+        if kind == "fill":
+            row = self.fill_row(key)
+            if row is None:
+                return set()
+            return {f"{row['provider']}/{row['environment']}/{row['account_id']}/{row['order_id']}"}
+        if kind == "ticket":
+            out: set[str] = set()
+            for link in self.store.links_of("ticket", key):
+                if link["kind"] in ("order", "fill"):
+                    out |= self.orders_of(link["kind"], link["id"])
+            return out
+        return set()
+
+    def order_symbol(self, order_key: str) -> str | None:
+        provider, environment, account_id, oid = order_key.split("/", 3)
+        row = self.db.execute(
+            "SELECT symbol FROM orders WHERE provider = ? AND environment = ? AND account_id = ? AND order_id = ?",
+            (provider, environment, account_id, oid)).fetchone()
+        return row["symbol"] if row else None
+
     def gap_orders(self) -> set[str]:
         return {gap["order"] for gap in self.store.fill_gaps()}
 
@@ -180,7 +227,8 @@ def _fill_view(row: dict) -> dict:
     }
 
 
-def _broker_block(fills: list[dict], contested: list[str], gaps: set[str]) -> dict:
+def _broker_block(fills: list[dict], contested: list[str], gaps: set[str], orders_reached: set[str],
+                  symbols: set[str]) -> dict:
     buys = [f for f in fills if f["side"] in BUY_SIDES]
     sells = [f for f in fills if f["side"] in SELL_SIDES]
     buy_qty = sum((Decimal(f["qty"]) for f in buys), Decimal(0))
@@ -194,7 +242,9 @@ def _broker_block(fills: list[dict], contested: list[str], gaps: set[str]) -> di
         position = "flat"
     else:
         position = "net_short"
-    orders = sorted({f["order"] for f in fills})
+    # Linked orders with no fills in the store are checked too: an order that
+    # reports filled_qty > 0 and has no fill here is a gap, not "no data".
+    orders = sorted({f["order"] for f in fills} | orders_reached)
     order_gaps = sorted(o for o in orders if o in gaps)
     buy_vwap, sell_vwap = _vwap(buys), _vwap(sells)
     return {
@@ -209,19 +259,26 @@ def _broker_block(fills: list[dict], contested: list[str], gaps: set[str]) -> di
         "first_fill_at": fills[0]["transaction_time"] if fills else None,
         "last_fill_at": fills[-1]["transaction_time"] if fills else None,
         "captures": sorted({f["first_capture_id"] for f in fills}),
+        "symbols": sorted(symbols | {f["symbol"] for f in fills}),
+        "orders": orders,
         "orders_with_fill_gaps": order_gaps,
         "complete": not order_gaps,
     }
 
 
-def _flags(record: dict, broker: dict) -> list[str]:
+def _flags(record: dict, broker: dict, corrected: bool) -> list[str]:
     flags = []
     any_fills = bool(broker["fills"] or broker["contested_fills"])
     outcome = record["outcome"]["status"]
+    if corrected:
+        flags.append("decision_fields_corrected")
     if broker["contested_fills"]:
         flags.append("contested_fills")
     if not broker["complete"]:
         flags.append("fills_incomplete")
+    ticker = record["ticker"].strip().upper()
+    if any((s or "").strip().upper() != ticker for s in broker["symbols"]):
+        flags.append("symbol_mismatch")
     if record["decision"] == "enter" and not any_fills:
         flags.append("entered_without_fills")
     if record["decision"] != "enter" and any_fills:
@@ -239,10 +296,10 @@ def _flags(record: dict, broker: dict) -> list[str]:
 
 def _check(record: dict, broker: dict, flags: list[str]) -> str:
     """consistent only when every linked fill is known, uncontested and agrees with the record."""
-    if not broker["fills"] and not broker["contested_fills"]:
-        return "inconsistent" if "entered_without_fills" in flags else "no_broker_data"
     if not broker["complete"]:
         return "incomplete"
+    if not broker["fills"] and not broker["contested_fills"]:
+        return "inconsistent" if "entered_without_fills" in flags else "no_broker_data"
     return "consistent" if not flags else "inconsistent"
 
 
@@ -256,6 +313,8 @@ def broker_summary(state_dir: Path, start: str | None = None, end: str | None = 
 
     claims: dict[str, set[str]] = {}
     via: dict[str, dict[str, set[str]]] = {}
+    reached: dict[str, set[str]] = {}
+    order_symbols: dict[str, set[str]] = {}
     unlinked: list[dict] = []
     with Store(state_dir) as store:
         broker = _Broker(store)
@@ -266,6 +325,11 @@ def broker_summary(state_dir: Path, start: str | None = None, end: str | None = 
                 for key in broker.fills_of(link["kind"], link["id"]):
                     claims.setdefault(key, set()).add(head)
                     via.setdefault(head, {}).setdefault(key, set()).add(link["kind"])
+                for order_key in broker.orders_of(link["kind"], link["id"]):
+                    reached.setdefault(head, set()).add(order_key)
+                    symbol = broker.order_symbol(order_key)
+                    if symbol:
+                        order_symbols.setdefault(head, set()).add(symbol)
         rows = {key: broker.fill_row(key) for key in claims}
         first, last = base["window"]["from"], base["window"]["to"]
         for row in broker.all_fills():
@@ -278,13 +342,17 @@ def broker_summary(state_dir: Path, start: str | None = None, end: str | None = 
             unlinked.append(view)
 
     contested = {key: sorted(owners) for key, owners in claims.items() if len(owners) > 1}
+    chains = _chains(records, heads)
     out_records = []
     for rid in base["record_ids"]["candidates"]:
         record = by_id[rid]
+        root = by_id[chains[rid][0]]
+        corrected = any(root.get(f) != record.get(f) for f in DECISION_TIME_FIELDS)
         mine = sorted((k for k, owners in claims.items() if rid in owners), key=lambda k: (rows[k]["transaction_time"], k))
         fills = [_fill_view(rows[k]) for k in mine if k not in contested]
-        broker_block = _broker_block(fills, [k for k in mine if k in contested], gaps)
-        flags = _flags(record, broker_block)
+        broker_block = _broker_block(fills, [k for k in mine if k in contested], gaps, reached.get(rid, set()),
+                                     order_symbols.get(rid, set()))
+        flags = _flags(record, broker_block, corrected)
         out_records.append({
             "record_id": rid,
             "ticker": record["ticker"],
@@ -292,15 +360,15 @@ def broker_summary(state_dir: Path, start: str | None = None, end: str | None = 
             "decision": record["decision"],
             "evaluability": record["evaluability"],
             "outcome": record["outcome"],
-            # Copied from the write-once record; later broker data is shown beside it.
+            # From the first record of the supersedes chain, written at decision
+            # time; corrections and later broker data are shown beside it.
             "at_decision": {
-                "decision_date": record["decision_date"],
-                "evidence_as_of": record.get("evidence_as_of"),
-                "evidence_ref": record.get("evidence_ref"),
-                "rationale": record["rationale"],
-                "recorded_at": record["recorded_at"],
-                "record_sha256": review.sha256_file(review._record_path(state_dir, rid)),
+                "record_id": root["record_id"],
+                **{f: root.get(f) for f in DECISION_TIME_FIELDS},
+                "recorded_at": root["recorded_at"],
+                "record_sha256": review.sha256_file(review._record_path(state_dir, root["record_id"])),
             },
+            "corrections": chains[rid][1:],
             "broker": broker_block,
             "linked_via": {k: sorted(v) for k, v in sorted(via.get(rid, {}).items())},
             "flags": flags,
@@ -311,12 +379,14 @@ def broker_summary(state_dir: Path, start: str | None = None, end: str | None = 
         return [r["record_id"] for r in out_records if pred(r)]
 
     def has_fills(r: dict) -> bool:
-        return bool(r["broker"]["fills"] or r["broker"]["contested_fills"])
+        # Contested fills count for neither record; they have their own count.
+        return bool(r["broker"]["fills"])
 
     extra = {
         "records_with_fills": ids(has_fills),
         "entered_with_fills": ids(lambda r: r["decision"] == "enter" and has_fills(r)),
-        "entered_without_fills": ids(lambda r: r["decision"] == "enter" and not has_fills(r)),
+        "entered_without_fills": ids(lambda r: r["decision"] == "enter" and not has_fills(r)
+                                     and not r["broker"]["contested_fills"]),
         "not_entered_with_fills": ids(lambda r: r["decision"] != "enter" and has_fills(r)),
         "broker_consistent": ids(lambda r: r["broker_check"] == "consistent"),
         "broker_incomplete": ids(lambda r: r["broker_check"] == "incomplete"),
@@ -325,7 +395,7 @@ def broker_summary(state_dir: Path, start: str | None = None, end: str | None = 
     counts = dict(base["counts"])
     counts.update({name: len(v) for name, v in extra.items()})
     counts.update({
-        "fills_counted": len({k for k, owners in claims.items() if owners & in_window}),
+        "fills_counted": len({k for k, owners in claims.items() if owners & in_window and k not in contested}),
         "contested_fills": len([k for k, owners in contested.items() if set(owners) & in_window]),
         "unlinked_fills_in_window": len(unlinked),
     })
@@ -410,7 +480,11 @@ def _coach_input(entry: dict, record: dict, rev: dict | None) -> dict:
     }
     broker = entry["broker"]
     if entry["broker_check"] == "consistent" and broker["buy_vwap"] and broker["sell_vwap"]:
-        data["actual"] = {"entry": float(broker["buy_vwap"]), "exit": float(broker["sell_vwap"])}
+        # The first fill opens the trade: a sell first is a short, entered at the sell price.
+        short = broker["fills"][0]["side"] in SELL_SIDES
+        entry_px, exit_px = (broker["sell_vwap"], broker["buy_vwap"]) if short else (broker["buy_vwap"],
+                                                                                     broker["sell_vwap"])
+        data["actual"] = {"entry": float(entry_px), "exit": float(exit_px)}
     if rev:
         data["postmortem"] = {"root_cause": COACH_ROOT_CAUSE.get(rev.get("root_cause"), "unknown"),
                               "notes": [rev["lesson"]] if rev.get("lesson") else []}
@@ -419,11 +493,26 @@ def _coach_input(entry: dict, record: dict, rev: dict | None) -> dict:
     return data
 
 
-def export_handoffs(state_dir: Path, out_dir: Path, start: str | None = None, end: str | None = None) -> dict:
+def _replay_open(decision_date: str, now: datetime) -> bool:
+    """CTS decision_replay.py capture accepts decisions only from the decision date
+    until the next weekday starts (New York): a guard against hindsight."""
+    day = date.fromisoformat(decision_date)
+    nxt = day + timedelta(days=1)
+    while nxt.weekday() >= 5:
+        nxt += timedelta(days=1)
+    return day <= now.astimezone(ZoneInfo(NEW_YORK)).date() < nxt
+
+
+def export_handoffs(state_dir: Path, out_dir: Path, start: str | None = None, end: str | None = None,
+                    *, now: datetime | None = None) -> dict:
     """Write CTS input files to a new folder under *out_dir*. Runs nothing."""
+    now = now or review._now()
     summary = broker_summary(state_dir, start=start, end=end)
-    records = {r["record_id"]: r for r in review._all_records(state_dir)[0]}
-    reviews = _latest_reviews(state_dir)
+    all_records = review._all_records(state_dir)[0]
+    records = {r["record_id"]: r for r in all_records}
+    heads = _head_map(all_records)
+    # A review of an earlier record in the chain still belongs to the current one.
+    reviews = {heads.get(rid, rid): rev for rid, rev in _latest_reviews(state_dir).items()}
     folder = _new_dir(Path(out_dir), "handoff")
     files: list[dict] = []
     skipped: list[dict] = []
@@ -451,23 +540,35 @@ def export_handoffs(state_dir: Path, out_dir: Path, start: str | None = None, en
         day[record["ticker"]] = {"symbol": record["ticker"], "decision": record["decision"],
                                  "reason": _one_line(record["skip_reason"] or record["rationale"])}
     for day, rows in sorted(by_date.items()):
+        if not _replay_open(day, now):
+            skipped.append({"decision_date": day, "symbols": sorted(rows),
+                            "reason": "decision_replay.py capture accepts decisions only until the next weekday "
+                                      "after the decision date (New York); this date has passed"})
+            continue
         path = folder / "replay" / f"decisions-{day}.json"
         _write_json(path, list(rows.values()))
         files.append({"kind": "replay_decisions", "path": str(path), "decision_date": day})
 
-    live = [records[rid] for rid in summary["record_ids"]["candidates"]]
+    # Every current record, whatever --from/--to say: the rule's own window decides.
+    live = [records[rid] for rid in review.summarize(state_dir)["record_ids"]["candidates"]]
     for rule in review.load_rules(state_dir).values():
-        if rule.status != "trial" or not rule.source_review:
+        if rule.status != "trial":
+            continue
+        if not rule.source_review:
+            skipped.append({"rule_id": rule.rule_id,
+                            "reason": "proposed without a review, so it has no experiment window; start one with "
+                                      "review_rule_experiment.py start and record occasions there"})
             continue
         source = (state_dir / "reviews" / "reviews" / f"{rule.source_review}.json")
         try:
             window = json.loads(source.read_text(encoding="utf-8"))["next_experiment"]["window"]
+            first_day, last_day = str(window["start"]), str(window["end"])
         except (OSError, ValueError, KeyError, TypeError):
             skipped.append({"rule_id": rule.rule_id, "reason": "source review unreadable; no window"})
             continue
         rows = [{"occasion_id": r["record_id"], "date": r["decision_date"], "decision": r["decision"],
                  "assessment": None, "session": None, "evidence_ref": r["record_id"]}
-                for r in live if window["start"] <= r["decision_date"] <= window["end"]]
+                for r in live if first_day <= r["decision_date"] <= last_day]
         path = folder / "experiments" / f"{rule.rule_id}.observations.draft.json"
         _write_json(path, {
             "draft": True,
@@ -476,7 +577,9 @@ def export_handoffs(state_dir: Path, out_dir: Path, start: str | None = None, en
             "window": window,
             "note": ("Draft only. Fill assessment (followed, exception, not_applicable, unassessed) and session "
                      "for each occasion yourself, drop occasions the rule does not cover, then pass the "
-                     "observations list to review_rule_experiment.py review. CTS refuses a null assessment."),
+                     "observations list to review_rule_experiment.py review. CTS refuses a null assessment, and "
+                     "rows outside the plan's own start_date..end_date (set by review_rule_experiment.py start "
+                     "on the day you run it), so align the plan with this window or drop those rows."),
             "observations": rows,
         })
         files.append({"kind": "rule_experiment_draft", "path": str(path), "rule_id": rule.rule_id})
@@ -489,6 +592,7 @@ def export_handoffs(state_dir: Path, out_dir: Path, start: str | None = None, en
         "window": summary["window"],
         "files": files,
         "skipped": skipped,
+        "invalid_records": summary["invalid_records"],
         "handoffs": [
             {"skill": "trade-performance-coach", "delivery": "handoff_only",
              "command": "python3 skills/trade-performance-coach/scripts/review_trade_performance.py "
@@ -496,7 +600,10 @@ def export_handoffs(state_dir: Path, out_dir: Path, start: str | None = None, en
             {"skill": "stockbee-setup-fluency-trainer", "delivery": "handoff_only",
              "command": "python3 skills/stockbee-setup-fluency-trainer/scripts/decision_replay.py capture "
                         "--screener-json <vcp-screener report for that date> --decisions "
-                        "<replay/decisions-DATE.json> --market-gate <gate>"},
+                        "<replay/decisions-DATE.json> --market-gate <gate>",
+             "requirements": ("Run capture on the decision date or before the next weekday starts (New York); "
+                              "the file lists only the symbols you recorded, and capture needs one row for "
+                              "every candidate in the screener report, so add the rest first.")},
             {"skill": "pre-trade-discipline-gate", "delivery": "handoff_only",
              "command": "python3 skills/pre-trade-discipline-gate/scripts/review_rule_experiment.py review "
                         "--plan <plan.json> --observations <your completed observations list>"},
@@ -520,17 +627,28 @@ _REDACTIONS = (
     (re.compile(r"\b(?:PK|AK|CK|SK)[A-Z0-9]{12,}\b"), "[credential]"),
     (re.compile(r"\b[A-Z]{2}\d[A-Z0-9]{6,}\b"), "[account]"),
     (re.compile(r"\b[A-Za-z0-9_\-+/=]{32,}\b"), "[token]"),
-    # Account-size amounts: $1,000 and up, or USD followed by four or more digits.
-    (re.compile(r"(?:\$|USD\s?|US\$\s?)\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?:\$|USD\s?|US\$\s?)\d{4,}(?:\.\d+)?"),
+    # Long digit runs: numeric account numbers and similar identifiers.
+    (re.compile(r"(?<![\d.,])\d{8,}(?![\d.,])"), "[number]"),
+    # Account-size amounts: a currency sign or code with 1,000 and up, or with a
+    # k / m / bn suffix, and numbers of that size followed by a currency word.
+    (re.compile(
+        r"(?i)(?:[A-Z]{0,2}[$\u20ac\u00a3\u00a5]|\b(?:USD|EUR|GBP|JPY|CAD|AUD)\b)\s?"
+        r"(?:\d{1,3}(?:[,.\s]\d{3})+(?:[.,]\d+)?|\d{4,}(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s?(?:k|m|mm|bn|b|million|billion)\b)"
+        r"|\b(?:\d{1,3}(?:,\d{3})+|\d{4,})(?:\.\d+)?\s?(?:USD|EUR|GBP|JPY|dollars?|yen)\b"
+        r"|\b\d+(?:\.\d+)?\s?(?:k|m|million|billion)\s?(?:USD|dollars?)\b"),
      "[amount]"),
 )
+
+
+def _value_pattern(value: str) -> re.Pattern:
+    return re.compile(r"(?<![A-Za-z0-9])" + re.escape(value) + r"(?![A-Za-z0-9])", re.IGNORECASE)
 
 
 def redact_text(text: str | None, known: set[str]) -> str | None:
     if text is None:
         return None
     for value in sorted(known, key=len, reverse=True):
-        text = text.replace(value, "[redacted]")
+        text = _value_pattern(value).sub("[redacted]", text)
     for pattern, label in _REDACTIONS:
         text = pattern.sub(label, text)
     return text
@@ -538,6 +656,8 @@ def redact_text(text: str | None, known: set[str]) -> str | None:
 
 def _known_sensitive(state_dir: Path, env: Mapping[str, str]) -> set[str]:
     values = {str(state_dir), str(Path.home())}
+    if len(Path.home().name) >= 3:
+        values.add(Path.home().name)  # the OS user name, also outside a path
     for name in BROKER_SECRET_ENV_NAMES:
         if len(env.get(name, "")) >= 8:
             values.add(env[name])
@@ -548,6 +668,15 @@ def _known_sensitive(state_dir: Path, env: Mapping[str, str]) -> set[str]:
                 for row in store.conn.execute(f"SELECT DISTINCT {col} FROM {table}"):  # noqa: S608
                     if row[0] and len(str(row[0])) >= 4:
                         values.add(str(row[0]))
+        # Account numbers are only in the capture manifests kept as originals.
+        for row in store.conn.execute("SELECT stored_path FROM originals WHERE name = 'manifest.json'"):
+            try:
+                manifest = json.loads(Path(row[0]).read_text(encoding="utf-8"))
+                number = manifest["account"]["account_number"]
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if isinstance(number, str) and len(number) >= 4:
+                values.add(number)
     return {v for v in values if v and v != "/"}
 
 
@@ -589,13 +718,19 @@ def export_share_candidates(state_dir: Path, out_path: Path, start: str | None =
         "window": summary["window"],
         "posted": False,
         "review_before_sharing": True,
-        "removed": ("record ids, source and evidence references, account ids and numbers, aliases, "
-                    "credentials, personal paths, e-mail addresses, quantities, prices and account-size "
-                    "amounts ($1,000 and up). Free text is redacted by pattern: read every case before sharing."),
+        "removed": ("Left out: record ids, source and evidence references, account ids, aliases, quantities, "
+                    "prices and fills. Free text is redacted by pattern (known account values, broker secrets, "
+                    "ids, tokens, e-mail, personal paths, long numbers, currency amounts of 1,000 and up). "
+                    "Patterns can miss things: read every case before sharing."),
+        "invalid_records": len(summary["invalid_records"]),
         "cases": cases,
     }
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    leaked = sorted(v for v in known if v in text) + sorted(
+    # Check the free text the operator wrote, where a value can hide; keys and
+    # fixed notes are this module's own words.
+    free = json.dumps([[c["setup"], c["rationale"], c["skip_reason"], c["outcome"]["notes"], c["next_hypothesis"]]
+                       for c in cases], ensure_ascii=False)
+    leaked = sorted(v for v in known if _value_pattern(v).search(free)) + sorted(
         rid for rid in records if rid in text)
     if leaked:
         raise ReviewError(f"refusing to write {out_path}: {len(leaked)} sensitive value(s) survived redaction")
@@ -606,7 +741,8 @@ def export_share_candidates(state_dir: Path, out_path: Path, start: str | None =
         fh.write(text)
         fh.flush()
         os.fsync(fh.fileno())
-    return {"path": str(out_path), "cases": len(cases), "format": SHARE_FORMAT, "posted": False}
+    return {"path": str(out_path), "cases": len(cases), "format": SHARE_FORMAT, "posted": False,
+            "invalid_records": summary["invalid_records"]}
 
 
 def default_export_dir(state_dir: Path) -> Path:
