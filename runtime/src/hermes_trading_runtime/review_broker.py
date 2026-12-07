@@ -653,7 +653,7 @@ _REDACTIONS = (
     # k / m / bn suffix, and numbers of that size followed by a currency word.
     (re.compile(
         r"(?i)(?:[A-Z]{0,2}[$\u20ac\u00a3\u00a5]|\b(?:USD|EUR|GBP|JPY|CAD|AUD)\b)\s?"
-        r"(?:\d{1,3}(?:[,.]\d{3})+(?:[.,]\d+)?|\d{4,}(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s?(?:k|m|mm|bn|b|million|billion)\b)"
+        r"(?:\d{1,3}(?:[,.\s]\d{3}(?!\d))+(?:[.,]\d+)?|\d{4,}(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s?(?:k|m|mm|bn|b|million|billion)\b)"
         r"|\b(?:\d{1,3}(?:,\d{3})+|\d{4,})(?:\.\d+)?\s?(?:USD|EUR|GBP|JPY|dollars?|yen)\b"
         r"|\b\d+(?:\.\d+)?\s?(?:k|m|million|billion)\s?(?:USD|dollars?)\b"),
      "[amount]"),
@@ -664,6 +664,8 @@ _REDACTIONS = (
 # anywhere, also inside a longer word; shorter ones (an alias, the user name)
 # only as whole words, so ordinary words that contain them survive.
 SUBSTRING_MIN = 8
+GENERIC_ALIAS_WORDS = frozenset({"paper", "live", "main", "test", "default", "primary", "account", "trading",
+                                 "broker", "alpaca", "personal"})
 
 
 def _value_pattern(value: str) -> re.Pattern:
@@ -695,9 +697,9 @@ def _known_sensitive(state_dir: Path, env: Mapping[str, str]) -> set[str]:
             for col in cols:
                 for row in store.conn.execute(f"SELECT DISTINCT {col} FROM {table}"):  # noqa: S608
                     value = str(row[0] or "")
-                    # An alias that is an ordinary word ("paper") would erase that word everywhere.
-                    if len(value) >= 4 and (col == "account_id" or len(value) >= SUBSTRING_MIN
-                                            or re.search(r"[\d_-]", value)):
+                    # A few generic alias words ("paper") would erase that word everywhere;
+                    # every other alias is redacted as a whole word.
+                    if len(value) >= 4 and value.lower() not in GENERIC_ALIAS_WORDS:
                         values.add(value)
         # Account numbers are only in the capture manifests kept as originals.
         for row in store.conn.execute("SELECT stored_path FROM originals WHERE name = 'manifest.json'"):

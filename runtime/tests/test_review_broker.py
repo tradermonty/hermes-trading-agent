@@ -639,8 +639,8 @@ def test_an_ordinary_word_alias_does_not_erase_text(state: Path, tmp_path: Path)
     (folder / "manifest.json").write_text(json.dumps(manifest))
     with Store(state) as s:
         ingest_capture(s, folder)
-    _enter(state, rationale="test-only: Paper trading first, then a $2 500 share check.")
+    _enter(state, rationale="test-only: Paper trading first, then $2 500 in cash.")
     out = tmp_path / "share.json"
     rb.export_share_candidates(state, out, env={})
     rationale = json.loads(out.read_text())["cases"][0]["rationale"]
-    assert "Paper trading" in rationale and "$2 500" in rationale
+    assert "Paper trading" in rationale and "2 500" not in rationale
