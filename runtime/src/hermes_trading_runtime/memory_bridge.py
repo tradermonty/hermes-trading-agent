@@ -493,7 +493,8 @@ def _attribution_problem(store: Store, op: dict) -> str | None:
                                  "f.provider || '/' || f.environment || '/' || f.account_id = ? AND f.fill_id = ?",
                                  (scope, fill_id)).fetchone()
         if row is None:
-            problem = "is no longer in the store"
+            return (f"source fill {key} is no longer in the store; this call was derived with it. Held: check "
+                    "the store, then `memory drop` this call and run `memory plan` again")
         else:
             fill = Fill(key=key, scope=scope, fill_id=fill_id, order_id=row["order_id"],
                         root_order=f"{scope}/{row['parent_order_id'] or row['order_id']}", symbol=op["symbol"],
@@ -660,6 +661,13 @@ def _apply_one(store: Store, client: MemoryClient, op: dict, report: ApplyReport
     if ticker != op["symbol"].upper():
         return _hold_on_memory(store, op, f"thesis ticker {ticker or '(none)'} is not the fill symbol "
                                           f"{op['symbol']}; check the link", report)
+    # Links can change from another process (store CLI) since the last refresh; check again just before sending.
+    reason = _precondition(store, op)
+    if reason:
+        with store.tx() as db:
+            _set_state(store, db, op["op_key"], "normalized", actor="apply", hold_reason=reason, hold_source="plan")
+        report.held.append({"op": op["op_key"], "reason": reason})
+        return "normalized"
     outcome = _thesis_problem(op, args, before)
     if outcome:
         state, problem = outcome

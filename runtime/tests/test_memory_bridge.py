@@ -789,6 +789,46 @@ def test_retracting_one_fill_link_holds_the_entry_derived_from_both(world):
     assert "only 4 of the 10" in again.held[0]["reason"]
 
 
+def test_one_fill_linked_to_a_second_thesis_holds_the_entry(world):
+    world.memory.theses[TH2] = thesis(TH2)
+    world.capture(orders=[order(ORDER_A, qty="10", filled="10", status="filled")], activities=ENTRY_FILLS)
+    world.link(("fill", f"{SCOPE}/f-1"), ("thesis", TH))
+    world.link(("fill", f"{SCOPE}/f-2"), ("thesis", TH))
+    mb.plan(world.store)
+    world.link(("fill", f"{SCOPE}/f-2"), ("thesis", TH2))
+    result = mb.apply(world.store, world.memory)
+    assert world.memory.calls == []
+    assert world.ops()[ENTRY] == "normalized"
+    (held,) = [h for h in result.held if h["op"] == ENTRY]
+    assert f"{SCOPE}/f-2 is linked to {TH}, {TH2}" in held["reason"]
+
+
+class RetractOnRead(FakeMemory):
+    """Another process retracts a link after apply's refresh, while apply reads the thesis."""
+
+    def __init__(self, world: World, link_id: str) -> None:
+        super().__init__(thesis(TH))
+        self.world, self.link_id = world, link_id
+
+    def get(self, thesis_id: str) -> dict:
+        if self.link_id:
+            self.world.store.retract_link(self.link_id, retracted_by="operator")
+            self.link_id = ""
+        return super().get(thesis_id)
+
+
+def test_link_retracted_just_before_the_send_is_not_sent(world):
+    world.capture(orders=[order(ORDER_A, qty="10", filled="10", status="filled")], activities=ENTRY_FILLS)
+    world.link(("fill", f"{SCOPE}/f-1"), ("thesis", TH))
+    six = world.store.link(("fill", f"{SCOPE}/f-2"), ("thesis", TH), created_by="operator")
+    mb.plan(world.store)
+    memory = RetractOnRead(world, six["link_id"])
+    result = mb.apply(world.store, memory)
+    assert memory.calls == []
+    assert world.ops()[ENTRY] == "normalized"
+    assert any(f"{SCOPE}/f-2" in h["reason"] for h in result.held)
+
+
 def test_retracting_a_trim_fill_link_holds_the_trim(world):
     entered(world)
     world.capture(orders=[sell_order(ORDER_SELL, qty="3", filled="3")],
