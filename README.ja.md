@@ -26,7 +26,28 @@ Claude Trading Skills を使う、米国株の個人トレーダーのための�
 
 - Hermes alias: `trading-research-assistant`
 - 動作確認済み Hermes バージョン: **v0.14.0** (2026.5.16)。cron の同期 (`cron-setup/`) は **v0.17.0** で確認済みで、それ以外の版では明示の指定がない限り書き込みません
-- デフォルトのスケジュールと表示の timezone: `America/Los_Angeles`。市場の取引日は `America/New_York` で判定 ([タイムゾーンの扱い](#タイムゾーンの扱い重要) 参照)
+- デフォルトのスケジュールと表示の timezone: `America/Los_Angeles`。市場の取引日は `America/New_York` で判定 ([タイムゾーンの扱い](#タイムゾーンの扱い-重要) 参照)
+
+### キーなしの導入から口座の参照までの順路
+
+上から順に進めます。各段階は、次の段階がなくても使えます。最初に runtime を導入してください ([runtime パッケージ](#runtime-パッケージ任意python-311-以上))。手順の全体、最小の設定、0.1.x からの移行と戻し方は [docs/11-getting-started.md](docs/11-getting-started.md) にあります。
+
+1. **合成例**: `hermes-trading example`。キー、ブローカー、市場データは不要です。
+2. **doctor**: `hermes-trading doctor --profile-root <profile>`。ローカルのファイルだけを読み、使える能力を表示します。
+3. **Alpaca の参照** (任意): `hermes-trading alpaca capture` で口座を読み取り専用で取得します。キーは別のブローカー用ユーザーが持ちます。
+4. **記録と振り返り**: `hermes-trading review` のコマンドはキーなしで使えます。CTS と取得データがあれば、ticket、約定、memory lifecycle を結び付けます。
+5. **VCP の shadow 監視** (任意): 固定版の claude-trading-skills が `vcp-intraday-entry` を提供するまでは無効です。注文は出しません。
+
+doctor は各能力を次のどれかで表示します。止まるのは使えない能力だけで、ほかの能力はそのまま使えます。
+
+| 状態 | doctor の表示 | 意味 |
+|---|---|---|
+| 利用可能 | `OK` | 導入済みの部品と設定で動きます |
+| 未設定 | `NOT_CONFIGURED` | 任意の能力で、まだ設定していません |
+| 上流待ち | `UPSTREAM_PENDING` | 固定版の claude-trading-skills に必要なスキルがありません |
+| 実接続未検証 | `capability:alpaca_observe` が `OK` | 設定と資格情報の境界は正しいものの、doctor は Alpaca に接続しません。`alpaca capture` が状態 `complete` で終われば、接続を確認できたことになります |
+
+`WARN` は、動くものの検証済みの構成と異なる点や、確認が必要な点があることを示します。`ERROR` は修正が必要です。`CONNECTION_FAILED` は接続の検査用ですが、このリリースは接続の検査をしません。何をどの種類の証拠で確かめたかは [docs/verification/](docs/verification/) に記録しています。証拠の種類は、offline fixture、clean install、実 GET、モデル実行、配送、Paper 注文を区別しています。
 
 ---
 

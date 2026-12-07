@@ -28,6 +28,27 @@ The name covers the whole path the project is growing toward. What you can use i
 - Hermes version verified: **v0.14.0** (2026.5.16); the cron sync (`cron-setup/`) is verified on **v0.17.0** and refuses to write on other versions unless told to
 - Default schedule and display timezone: `America/Los_Angeles`; market sessions in `America/New_York` (see [Timezone semantics](#timezone-semantics-important))
 
+### One path from a key-free install to account observation
+
+Follow these in order; each step works without the next one. First install the runtime ([Runtime package](#runtime-package-optional-python-311)). The full walkthrough, minimal settings, migration from 0.1.x and rollback are in [docs/11-getting-started.md](docs/11-getting-started.md).
+
+1. **Synthetic example**: `hermes-trading example`. No keys, no broker, no market data.
+2. **doctor**: `hermes-trading doctor --profile-root <profile>`. Reads local files only and shows what is available.
+3. **Alpaca observation** (optional): read-only captures with `hermes-trading alpaca capture`, keys kept by a separate broker user.
+4. **Records and reviews**: `hermes-trading review` commands work without keys. With CTS and captures, tickets, fills and the memory lifecycle are tied together.
+5. **VCP shadow monitoring** (optional): off until the pinned claude-trading-skills ships `vcp-intraday-entry`. It never places orders.
+
+doctor reports each capability in one of these states. Only a capability that is not available is stopped; the rest keep working.
+
+| State | doctor shows | Meaning |
+|---|---|---|
+| Available | `OK` | Works with what is installed and configured |
+| Not configured | `NOT_CONFIGURED` | Optional and not set up yet |
+| Upstream pending | `UPSTREAM_PENDING` | The pinned claude-trading-skills revision does not ship the skill it needs |
+| Connection not verified | `OK` on `capability:alpaca_observe` | Settings and the credential boundary are valid, but doctor never contacts Alpaca; the first `alpaca capture` with status `complete` verifies the connection |
+
+`WARN` means it works but something differs from the tested setup or needs a look. `ERROR` needs fixing. `CONNECTION_FAILED` is reserved for connection checks, which this release does not run. What has been verified, and with which kind of evidence (offline fixture, clean install, real GET, model run, delivery, Paper order), is recorded in [docs/verification/](docs/verification/).
+
 ---
 
 ## Quick Start (5 minutes)
