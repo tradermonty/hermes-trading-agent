@@ -1,0 +1,27 @@
+# Reference runtime config: every section the runtime reads, with the default
+# value written out. Copy only what you change. Unknown keys are refused, so a
+# typo stops `hermes-trading doctor` instead of being ignored.
+# Details: docs/10-runtime-integration.md and docs/11-getting-started.md.
+broker:
+  provider: alpaca
+  environment: paper
+  access: read
+  account_alias: alpaca-paper-main     # label only
+  # credentials_file: /srv/hermes-broker/alpaca.env   # owned by the broker user; set when you add Alpaca
+execution:
+  enabled: false
+market:
+  timezone: America/New_York           # fixed; market sessions are always New York time
+  calendar:
+    provider: none                     # none | fixture | alpaca
+display:
+  timezone: America/Los_Angeles        # report labels only; cron firing follows the profile config.yaml
+market_data:
+  provider: alpaca
+  feed: null                           # iex | sip | delayed_sip; null keeps VCP monitoring and bar captures off
+strategies:
+  vcp_intraday:
+    enabled: false                     # stays off until the pinned CTS ships vcp-intraday-entry
+    mode: shadow                       # the only mode; never places orders
+delivery:
+  default: local                       # the only channel

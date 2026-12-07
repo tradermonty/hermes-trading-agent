@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### HERMES-08: install, update and acceptance evidence
+
+- **One entry path.** `docs/11-getting-started.md` (linked from both READMEs) goes from the synthetic example to doctor, read-only Alpaca observation, records and reviews, and optional VCP shadow monitoring. Each step works without the next one.
+- **Capability states.** Available / not configured / upstream pending / connection not verified, mapped onto the doctor statuses (`OK`, `NOT_CONFIGURED`, `UPSTREAM_PENDING`, and settings `OK` with `network` not requested). Only the capability that is not available stops.
+- **Settings examples and migration.** `docs/examples/runtime-config.minimal.yaml` and `runtime-config.reference.yaml` (every section the runtime reads, with defaults). Migration from 0.1.x for Alpaca settings, hand-saved tickets and pre-HERMES-03a cron jobs, and rollback per part, collected in one place with links to the details in `docs/10`.
+- **Docs kept equal to the runtime.** `runtime/tests/test_docs_consistency.py` fails when the doctor statuses, capability names, CLI commands, environment variable names or settings examples in `docs/11`, the READMEs and `runtime/README.md` drift from the implementation.
+- **Verification record.** `docs/verification/2026-12-06-hermes-08-install-acceptance.md`: clean wheel install run outside the checkout, isolated `hermes profile install` / `update` with state and `cron/jobs.json` hashes unchanged, the CTS pin, and the settings examples. Real Alpaca GET, model run, delivery and Paper order are `NOT_RUN`. Release acceptance added to `docs/07` and `docs/08`. No tag or release is created.
+
 - Reconcile PR #3 input-freshness rules with the merged morning/evening provenance contract: shared table and status vocabulary, timestamp/calendar semantics, current-format acceptance audit, and exact-source snapshots for historical inference evidence.
 
 ### HERMES-07: VCP shadow monitoring scaffold (capability off: BLOCKED_UPSTREAM)

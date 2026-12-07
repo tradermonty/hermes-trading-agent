@@ -1,0 +1,10 @@
+# Minimal runtime config: ~/trading-research/config.yaml (or $HERMES_TRADING_CONFIG).
+# Without this file the runtime uses exactly these values. Write the file when
+# you want them on record, then add sections from runtime-config.reference.yaml
+# one at a time. No keys or account numbers go in this file.
+broker:
+  provider: alpaca       # the only broker
+  environment: paper     # paper | live (live is read-only observation here)
+  access: read           # read | execute; execute is refused by this runtime
+execution:
+  enabled: false         # no execution component ships in this release

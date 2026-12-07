@@ -129,6 +129,27 @@ Notes:
 
 ## Release acceptance
 
+### Runtime install, update and documentation (HERMES-08)
+
+The entry path is `docs/11-getting-started.md`. Acceptance for a release
+candidate of the research-and-review stage:
+
+| Check | How | Kind of evidence |
+|---|---|---|
+| Doctor statuses, capability names, CLI commands, environment variables and settings examples in `docs/11`, `README.md`, `README.ja.md` and `runtime/README.md` match the runtime | `make runtime-test` runs `runtime/tests/test_docs_consistency.py` | Offline fixture |
+| Key-free install from a wheel, run from outside the checkout | `env -i HOME=<temp>` install, then `version`, `example`, `doctor`, `state init`, `review template` from another directory | Clean install |
+| State and `cron/jobs.json` survive `hermes profile update` and a runtime reinstall | Isolated `HOME` and `HERMES_HOME`, no alias; hash every file under `~/trading-research/` before and after | Isolated profile |
+| The CTS revision matches the pin | `doctor --profile-root <profile>` shows `cts OK … matches tested pin` and `profile_lock OK` | Clean install |
+| A capability waiting on upstream is stopped alone | `capability:vcp_intraday UPSTREAM_PENDING` with `Result: PASS` | Clean install |
+
+Record each run under `docs/verification/` with the date, profile, runtime,
+CTS and Hermes versions, settings mode, kind of evidence, result and open
+items, and without credentials or account numbers. Real Alpaca GETs, model
+runs, delivery and Paper orders are separate kinds of evidence: list them as
+`NOT_RUN` until they are run, and do not count an offline result for them.
+The first record is
+`docs/verification/2026-12-06-hermes-08-install-acceptance.md`.
+
 ### Morning/evening provenance acceptance (Issue #1)
 
 Run `python3 -m pytest -q tests/test_brief_provenance.py`. Synthetic fixtures

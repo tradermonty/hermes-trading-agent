@@ -454,3 +454,26 @@ pursued: read-only w.r.t. skill files; no mutation slash commands
 (apply / pull stay terminal-only behind explicit gates); the "thin
 operator-helper that wraps a script" bundle pattern is not yet
 established here. Not predicated — TICKET-015 ships without it.
+
+## HERMES-08 — Install, update and acceptance evidence
+
+Work-order task (2026-12-06), not a GitHub issue. Scope: the documentation
+and checks that let a new user go from a key-free install to read-only
+Alpaca observation, and the record of what was verified with which evidence.
+
+- One entry path, `docs/11-getting-started.md`: synthetic example, doctor,
+  Alpaca observation, records and reviews, optional VCP shadow monitoring.
+- Capability states (available / not configured / upstream pending /
+  connection not verified) mapped onto the doctor statuses.
+- Settings examples in `docs/examples/`; migration from 0.1.x (Alpaca
+  settings, hand-saved tickets, pre-HERMES-03a cron jobs) and rollback.
+- `runtime/tests/test_docs_consistency.py` keeps the docs, README and doctor
+  names equal to the implementation.
+- `docs/verification/2026-12-06-hermes-08-install-acceptance.md`: clean
+  install, isolated profile update, CTS pin. Real GET, model run, delivery
+  and Paper order are `NOT_RUN`.
+
+Not in scope: tags, GitHub Releases, the production profile, cron jobs.
+Open: an upgrade test from the v0.1.6 tag with state, a Linux run of the
+credential boundary outside CI, and the real-connection checks listed in the
+verification record.
