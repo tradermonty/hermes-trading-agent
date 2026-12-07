@@ -36,7 +36,11 @@ POLICY_VERSION = 1
 ENVIRONMENTS = ("paper",)
 INSTRUMENTS = ("us_equity_long",)
 
-DECIMAL_LIMITS = ("max_order_notional", "max_reserved_notional", "min_equity")
+# max_daily_loss and max_gross_exposure (HERMES-09c) are mechanical limits on
+# broker figures (last_equity - equity, and the market value of positions plus
+# reserved entries). They are separate from the CTS circuit breaker, which
+# reads the realized-P&L journal.
+DECIMAL_LIMITS = ("max_order_notional", "max_reserved_notional", "min_equity", "max_daily_loss", "max_gross_exposure")
 INT_LIMITS = (
     "max_quantity",
     "max_open_positions",
@@ -47,6 +51,10 @@ INT_LIMITS = (
     "max_limit_above_ask_bps",
     "max_gate_report_age_minutes",
     "authorization_ttl_minutes",
+    # HERMES-09c: the mechanical protective stop below the average entry price,
+    # and how far below the bid an exit limit may be.
+    "protective_stop_bps",
+    "max_limit_below_bid_bps",
 )
 REQUIRED_LIMITS = DECIMAL_LIMITS + INT_LIMITS
 
@@ -76,6 +84,8 @@ class Limits:
     max_order_notional: Decimal
     max_reserved_notional: Decimal
     min_equity: Decimal
+    max_daily_loss: Decimal
+    max_gross_exposure: Decimal
     max_quantity: int
     max_open_positions: int
     max_new_entries_per_day: int
@@ -85,6 +95,8 @@ class Limits:
     max_limit_above_ask_bps: int
     max_gate_report_age_minutes: int
     authorization_ttl_minutes: int
+    protective_stop_bps: int
+    max_limit_below_bid_bps: int
 
     def as_text(self) -> dict[str, str]:
         return {f.name: str(getattr(self, f.name)) for f in fields(self)}

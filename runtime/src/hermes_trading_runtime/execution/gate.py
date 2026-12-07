@@ -77,6 +77,11 @@ class AccountView:
     positions: Mapping[str, Decimal]
     open_order_symbols: frozenset[str]
     observed_at: datetime
+    # HERMES-09c: the broker's equity at the previous close and the market
+    # value of each position. None means not observed: the daily-loss and
+    # exposure limits then cannot be checked, which refuses a new entry.
+    last_equity: Decimal | None = None
+    market_values: Mapping[str, Decimal] | None = None
 
 
 @dataclass(frozen=True)
@@ -114,6 +119,9 @@ class LedgerView:
     reserved_notional: Decimal
     active_symbols: frozenset[str]
     entries_today: int
+    # HERMES-09c: shares the ledger attributes to this component, and the stop mode.
+    holdings: Mapping[str, Decimal] = field(default_factory=dict)
+    stop_mode: str = "NORMAL"
 
 
 @dataclass
@@ -290,8 +298,42 @@ def _check_money(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContext, 
     available = acct.buying_power - view.reserved_notional
     if amount > available:
         out.reasons.append(f"buying power {acct.buying_power} less reserved {view.reserved_notional} is below {amount}")
+    out.reasons.extend(account_breaches(policy, acct, view.reserved_notional + amount))
+
+
+def account_breaches(policy: ExecutionPolicy, acct: AccountView | None, reserved: Decimal) -> list[str]:
+    """Mechanical limits on broker figures (HERMES-09c). An empty list means none is breached.
+
+    These read the broker account, never the CTS journal: equity floor, the
+    loss since the previous close (``last_equity - equity``), and gross
+    exposure (market value of every position plus ``reserved``, the notional
+    of entries not yet filled). A figure that was not observed is a breach:
+    the limit cannot be shown to hold.
+    """
+    lim = policy.limits
+    if acct is None:
+        return ["no account view: the broker limits cannot be checked"]
+    found = []
     if acct.equity < lim.min_equity:
-        out.reasons.append(f"broker equity {acct.equity} is below min_equity {lim.min_equity}")
+        found.append(f"broker equity {acct.equity} is below min_equity {lim.min_equity}")
+    if acct.last_equity is None:
+        found.append("broker last_equity was not observed; the daily loss limit cannot be checked")
+    elif acct.last_equity - acct.equity > lim.max_daily_loss:
+        found.append(
+            f"broker equity fell {acct.last_equity - acct.equity} since the previous close "
+            f"({acct.last_equity} -> {acct.equity}); max_daily_loss is {lim.max_daily_loss}"
+        )
+    held = [s for s, q in acct.positions.items() if q != 0]
+    values = acct.market_values
+    missing = [s for s in held if values is None or s not in values]
+    if missing:
+        found.append(f"no market value observed for {', '.join(sorted(missing))}; exposure cannot be checked")
+    else:
+        gross = sum((abs(values[s]) for s in held), Decimal(0)) + reserved
+        if gross > lim.max_gross_exposure:
+            found.append(f"gross exposure {gross} (positions plus reserved entries) exceeds max_gross_exposure "
+                         f"{lim.max_gross_exposure}")
+    return found
 
 
 def _check_exposure(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContext, view: LedgerView, out: GateResult) -> None:
@@ -315,7 +357,8 @@ def _check_exposure(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContex
         )
 
 
-def _check_reports(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContext, now: datetime, out: GateResult) -> None:
+def _check_reports(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContext, view: LedgerView, now: datetime,
+                   out: GateResult) -> None:
     limit = timedelta(minutes=policy.limits.max_gate_report_age_minutes)
     today = now.astimezone(MARKET_TZ).date().isoformat()
 
@@ -353,10 +396,21 @@ def _check_reports(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContext
     if _report_date(breaker.get("as_of_date")) != today:
         out.reasons.append(f"circuit breaker as_of_date {breaker.get('as_of_date')!r} is not today ({today}, New York)")
     metrics = breaker.get("metrics") if isinstance(breaker.get("metrics"), Mapping) else {}
-    if metrics.get("theses_scanned") == 0:
+    scanned = metrics.get("theses_scanned")
+    held = sorted({s for s, q in (ctx.account.positions.items() if ctx.account else []) if q != 0}
+                  | {s for s, q in view.holdings.items() if q != 0})
+    if (scanned == 0 or scanned is None) and held:
+        # HERMES-09c: shares are held, yet the journal the breaker read has no
+        # theses. Its loss limits did not see those positions.
+        out.reasons.append(
+            f"circuit breaker read {'no' if scanned == 0 else 'an unknown number of'} theses while "
+            f"{', '.join(held)} {'is' if len(held) == 1 else 'are'} held; an empty journal is not evidence that "
+            "the account is healthy. Register the theses in trader-memory-core and rerun the breaker"
+        )
+    elif scanned == 0:
         out.notes.append(
             "circuit breaker read an empty journal; that says nothing about the account, "
-            "so only the broker equity and buying-power checks speak for it"
+            "so only the broker equity, daily loss, exposure and buying-power checks speak for it"
         )
 
 
@@ -370,6 +424,11 @@ def evaluate_entry(
     if not _aware(now):
         raise ValueError("now must be timezone-aware")
     out = GateResult()
+    if view.stop_mode != "NORMAL":
+        out.reasons.append(
+            f"stop mode is {view.stop_mode}: no new entry. Held shares stay protected; an operator returns the "
+            "mode to NORMAL"
+        )
     _check_authorization(policy, req, now, out)
     shape_ok = _check_shape(policy, req, out)
     _check_account(policy, ctx, now, out)
@@ -378,5 +437,5 @@ def evaluate_entry(
     if shape_ok:
         _check_money(policy, req, ctx, view, out)
     _check_exposure(policy, req, ctx, view, out)
-    _check_reports(policy, req, ctx, now, out)
+    _check_reports(policy, req, ctx, view, now, out)
     return out

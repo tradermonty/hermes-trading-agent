@@ -38,6 +38,10 @@ LIMITS = {
     "max_limit_above_ask_bps": 25,
     "max_gate_report_age_minutes": 60,
     "authorization_ttl_minutes": 30,
+    "max_daily_loss": "1500",
+    "max_gross_exposure": "30000",
+    "protective_stop_bps": 500,
+    "max_limit_below_bid_bps": 50,
 }
 
 
@@ -140,6 +144,8 @@ def context(**overrides) -> EntryContext:
         positions={},
         open_order_symbols=frozenset(),
         observed_at=NOW - timedelta(seconds=10),
+        last_equity=Decimal("50200"),
+        market_values={},
     )
     values = {
         "account": account,

@@ -359,7 +359,7 @@ def test_empty_journal_is_refused_not_taken_as_a_healthy_account(ledger, policy)
 
 def test_breaker_allowing_trading_does_not_waive_the_broker_equity_floor(ledger, policy):
     ctx = context()
-    low = replace(ctx, account=replace(ctx.account, equity=Decimal("1000")))
+    low = replace(ctx, account=replace(ctx.account, equity=Decimal("1000"), last_equity=Decimal("1000")))
     assert _reasons(ledger, policy, request(), low) == ["broker equity 1000 is below min_equity 20000"]
 
 

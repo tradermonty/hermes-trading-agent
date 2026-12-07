@@ -31,7 +31,14 @@ HERMES-09b adds:
   conflicts, unknown broker orders), cancels, and the operator-only
   NOT_FOUND resolution of unknown submissions.
 
+HERMES-09c adds:
+
+* ``protection``: stop modes (``NORMAL``, ``ENTRIES_HALTED``, ``FROZEN``)
+  that never cancel or liquidate, mechanical limits on broker figures with an
+  automatic entry halt, and protective stops below the average entry price.
+* ``exits``: the CTS exit-manager JSON, exit planning, and exit intents for
+  held, attributed shares (partial holdings included).
+
 A research ticket's ``APPROVED`` is never an execution authorization. No
-command sends or cancels an order yet; 09c adds exits, protection and stop
-modes.
+command sends or cancels an order; ``stop-mode`` only records a mode.
 """
