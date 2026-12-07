@@ -21,6 +21,14 @@ instruction: |
 
   If information is missing, ask for the smallest set of missing fields required to create the entry.
 
+  Passes and waits are decisions too: when the user did not enter, record
+  the reason for not entering, and whether the case could be assessed
+  (assessable, not assessable, data issue, expired). For a key-free record
+  the user keeps, offer the fields of `hermes-trading review template` so
+  the user can save it with `hermes-trading review record`; do not run
+  that command or write files without the user's confirmation.
+  If you draft a rule candidate, label it `--proposed-by llm`.
+
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)
   - source provenance for each data point (which skill or data source produced it)

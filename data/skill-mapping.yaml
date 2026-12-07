@@ -191,6 +191,19 @@ workflows:
       - dividend_review_queue
       - human_actions
 
+  portfolio-holdings-review:
+    title: Offline holdings review
+    category: core-portfolio
+    cadence: manual
+    canonical_source: claude-trading-skills-workflow
+    skills:
+      - portfolio-manager
+    required_outputs:
+      - holdings_allocation_report
+      - input_scope_and_source_time
+      - limitations
+      - human_actions
+
   monthly-performance-review:
     title: Monthly performance review
     category: trade-memory

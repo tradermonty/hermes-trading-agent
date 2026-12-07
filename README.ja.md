@@ -135,7 +135,7 @@ trading-research-assistant chat
 
 ---
 
-## スラッシュコマンド (10個)
+## スラッシュコマンド (11個)
 
 | スラッシュコマンド | デフォルト cron | 用途 |
 |---|---|---|
@@ -148,6 +148,7 @@ trading-research-assistant chat
 | `/trade-journal` | 手動 | トレードメモを仮説 / 否定条件 / リスク記録付きの構造化ジャーナルへ |
 | `/trade-ticket` | 手動 | 候補を JSON-Schema 検証付きの trade ticket として記録、明示的な human approval gate (`DRAFT` / `REVIEW_READY` / `APPROVED` / `REJECTED` / `EXPIRED`) を伴う。ticket 出力のみで **発注は一切しない**。保存は operator-confirmed (`HERMES_TRADE_TICKET_DIR`、推奨 basename `<ticket_id>.ticket.yaml`)、optional な `journal_bridge` block で APPROVED ticket を `trader-memory-core` に handoff。`schemas/trade-ticket.schema.json` と `docs/04-skill-integration-strategy.md` の "Trade ticket primitive" / "Ticket persistence and journal bridge" 節を参照 |
 | `/weekly-portfolio-review` | 土曜 09:00 PT | 長期保有・配当・アロケーションドリフト・要レビュー銘柄 |
+| `/portfolio-holdings-review` | 手動 | ローカルの保有 CSV か、保存済みの Alpaca 保有 JSON の配分を、資格情報なしで確認する。取得元の時刻は利用者が渡す |
 | `/monthly-performance-review` | 月初 09:00 PT | プロセスレビュー、シグナル postmortem、来月の運用ルール |
 
 すべての bundle の instruction は **データ鮮度 / 出典 (どの skill / data source か) / 仮説 / 否定条件 / リスク考察 / 人間の最終判断ゲート** を出力に含めることを強制します (`tests/test_required_sections.py`)。
@@ -250,6 +251,8 @@ python3.11 -m venv ~/trading-research/venv
 ~/trading-research/venv/bin/hermes-trading doctor --profile-root "$PROFILE"   # API キー不要
 ~/trading-research/venv/bin/hermes-trading example                            # 合成データの例
 ```
+
+API キーなしで、初日から自分の判断を振り返れます。`hermes-trading review template`、`review record`、`review run`、`review summary` で、判断の記録を1件保存し、レビューし、次の小さな実験をルール候補として提案し、分母（候補数、判定可能数、見送り数、データ不備数など）を再計算します。ルール候補の状態（`proposed`、`trial`、`adopted`、`rejected`）は、`review rules set --decided-by <あなたの名前>` を実行したときだけ変わります。手順は [docs/10-runtime-integration.md](docs/10-runtime-integration.md#manual-review-without-api-keys-hermes-06a) にあります。
 
 `hermes profile update` の後は、毎回 runtime を入れ直してください。profile が指定する runtime の版と
 入っている版が違う場合、入れ直すまで `doctor --profile-root` は `profile_lock` を `ERROR` と表示します。HERMES-03a 以降、`profile update` は登録済みの job を記録した

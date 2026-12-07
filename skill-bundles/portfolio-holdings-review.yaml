@@ -1,0 +1,51 @@
+name: portfolio-holdings-review
+description: Offline holdings allocation review from a local CSV or a saved Alpaca
+  positions snapshot; no credentials, no broker calls.
+x-generated: false
+skills:
+- trading-research-orchestrator
+- portfolio-manager
+instruction: |
+  Run the offline holdings review (claude-trading-skills workflow
+  `portfolio-holdings-review`). No API keys, broker connection or market-data
+  provider is used.
+
+  Inputs the operator supplies:
+  - a local USD-equity holdings CSV, or a positions JSON the operator saved
+    from Alpaca earlier;
+  - the source timestamp with a UTC offset (for example
+    2026-12-04T16:00:00-05:00). Do not infer freshness or completeness; ask
+    for the timestamp if it is missing.
+
+  Run portfolio-manager's `review_csv.py --input PATH --as-of TIMESTAMP
+  --output-dir "$HOME/trading-research/reports/<new-run-name>"` (a new directory,
+  outside the profile and the claude-trading-skills checkout), adding
+  `--input-format alpaca-json` only for saved Alpaca data. Read the JSON and Markdown limitations before
+  summarizing.
+
+  Output:
+  1. Input identity, source timestamp, prices and single-account scope as
+     the operator stated them; the operator confirms them, the script does
+     not.
+  2. Gross holdings allocation and concentration observations.
+  3. Limitations: gross holdings weights are not account exposure; cash,
+     equity, leverage, performance and dividend health are not covered.
+  4. Holdings to look at in `/weekly-portfolio-review` or
+     `/portfolio-risk-check`.
+
+  Do not call broker tools, write trader-memory records, or bypass the
+  reconciliation gate of the full weekly review. Keep the input file and
+  reports local. Replay inputs bundled with claude-trading-skills are
+  fictional, not the operator's holdings.
+
+  This review covers existing holdings, not new candidates: where the
+  sections below ask for a thesis and invalidation per candidate, write
+  "no candidates in this review" instead of inventing one.
+
+  Output must always include:
+  - data freshness (as-of timestamps for each input and any stale data warnings)
+  - source provenance for each data point (which skill or data source produced it)
+  - thesis behind each watchlist or candidate item
+  - invalidation criteria for each thesis
+  - risk considerations (exposure impact, drawdown sensitivity, event risk)
+  - a human decision gate — the human reviewer makes all entry and exit decisions; this bundle does not place orders

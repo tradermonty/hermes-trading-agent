@@ -12,7 +12,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import PACKAGE_NAME, __version__, doctor, example, market_calendar, market_settings
+import yaml
+
+from . import PACKAGE_NAME, __version__, doctor, example, market_calendar, market_settings, review
 from .paths import (
     PROFILE_ROOT_ENV,
     STATE_DIR_ENV,
@@ -74,6 +76,101 @@ def _cmd_state_init(args: argparse.Namespace) -> int:
         print("created: " + ", ".join(report.created))
     else:
         print("nothing to create; existing files were left as they are")
+    return 0
+
+
+def _print(data: dict, as_json: bool, text: str) -> None:
+    print(json.dumps(data, indent=2, ensure_ascii=False) if as_json else text)
+
+
+def _cmd_review_template(args: argparse.Namespace) -> int:
+    draft = review.template_from_ticket(Path(args.from_ticket)) if args.from_ticket else review.template()
+    header = (
+        "# Decision record for `hermes-trading review record --file`.\n"
+        "# decision: enter | wait | pass; evaluability: assessable | not_assessable | data_issue | expired\n"
+        "# outcome.status: open | closed | not_taken | unknown. Times need a UTC offset.\n"
+    )
+    print(header + yaml.safe_dump(draft, sort_keys=False, allow_unicode=True), end="")
+    return 0
+
+
+def _cmd_review_record(args: argparse.Namespace) -> int:
+    record = review.validate_record(review.load_record_file(args.file))
+    saved = review.save_record(_safe_state_dir(), record)
+    result = {"record_id": saved.record_id, "path": str(saved.path)}
+    _print(result, args.json, f"recorded {saved.record_id}\n  {saved.path}")
+    return 0
+
+
+def _cmd_review_run(args: argparse.Namespace) -> int:
+    result = review.run_review(
+        _safe_state_dir(),
+        args.record_id,
+        root_cause=args.root_cause,
+        lesson=args.lesson,
+        applicable_when=args.applicable_when,
+        start=args.start,
+        proposed_by=args.proposed_by,
+    )
+    data = dict(result.data, saved_to=str(result.path), markdown=str(result.markdown_path))
+    _print(data, args.json, review.render_review_markdown(result.data) + f"\nSaved to: {result.path}")
+    return 0
+
+
+def _cmd_review_summary(args: argparse.Namespace) -> int:
+    summary = review.summarize(_safe_state_dir(), start=args.date_from, end=args.date_to)
+    _print(summary, args.json, review.render_summary_text(summary))
+    return 1 if summary["invalid_records"] else 0
+
+
+def _cmd_review_rules_list(args: argparse.Namespace) -> int:
+    rules = [r.to_dict() for r in review.load_rules(_safe_state_dir()).values()]
+    text = "\n".join(f"{r['rule_id']}  {r['status']:<9} {r['proposed_by']:<6} {r['text']}" for r in rules)
+    _print({"rules": rules}, args.json, text or "no rule candidates")
+    return 0
+
+
+def _cmd_review_rules_propose(args: argparse.Namespace) -> int:
+    rule_id = review.propose_rule(_safe_state_dir(), text=args.text, proposed_by=args.proposed_by,
+                                  source_review=None)
+    _print({"rule_id": rule_id, "status": "proposed"}, args.json, f"proposed {rule_id}")
+    return 0
+
+
+def _confirm_on_terminal(rule_id: str, status: str, decided_by: str) -> None:
+    """Ask the person at the terminal to type the rule id back.
+
+    Refuses unattended runs where stdin is not a terminal (a scheduled job,
+    most tool calls). A process that drives a pseudo-terminal can still pass
+    it: this is a guard against unattended changes, not authentication.
+    """
+    if not sys.stdin.isatty():
+        raise review.ReviewError(
+            "review rules set needs a person at a terminal: stdin is not a terminal. "
+            "Run it yourself in a shell."
+        )
+    print(f"{decided_by} sets {rule_id} to {status}. Type the rule id to confirm:", file=sys.stderr)
+    try:
+        typed = input().strip()
+    except (EOFError, KeyboardInterrupt):
+        raise review.ReviewError("no confirmation was typed; nothing changed") from None
+    if typed != rule_id:
+        raise review.ReviewError("confirmation did not match the rule id; nothing changed")
+
+
+def _cmd_review_rules_set(args: argparse.Namespace) -> int:
+    state_dir = _safe_state_dir()
+    # Check the request before asking for confirmation, so a bad id or move
+    # fails without a prompt.
+    review.check_rule_transition(state_dir, args.rule_id, args.status, decided_by=args.decided_by)
+    _confirm_on_terminal(args.rule_id, args.status, args.decided_by)
+    rule = review.set_rule_status(state_dir, args.rule_id, args.status,
+                                  decided_by=args.decided_by, note=args.note)
+    note = ""
+    if rule.status == "adopted":
+        note = ("\nRecorded in Hermes only. To enforce it in pre-trade checks, activate it in the CTS "
+                "approved-rule ledger (manage_approved_rules.py activate).")
+    _print(rule.to_dict(), args.json, f"{rule.rule_id}: {rule.status}{note}")
     return 0
 
 
@@ -172,6 +269,50 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--target", choices=("before-open", "after-close"), help="also show which session a job of this kind works on")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_market_session)
+
+    p = sub.add_parser("review", help="manual decision review; no API keys, broker or market data")
+    review_sub = p.add_subparsers(dest="review_command", required=True)
+    q = review_sub.add_parser("template", help="print a blank decision record, or a draft from a trade ticket")
+    q.add_argument("--from-ticket", help="saved trade ticket (APPROVED, REJECTED or EXPIRED)")
+    q.set_defaults(func=_cmd_review_template)
+    q = review_sub.add_parser("record", help="save a decision record (write-once)")
+    q.add_argument("--file", required=True, help="YAML/JSON record, or - for stdin")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_record)
+    q = review_sub.add_parser("run", help="review one record and propose the next small experiment")
+    q.add_argument("record_id")
+    q.add_argument("--root-cause", required=True, choices=review.ROOT_CAUSES,
+                   help="your classification of what drove the outcome")
+    q.add_argument("--lesson", required=True)
+    q.add_argument("--applicable-when", required=True,
+                   help="condition, checkable at decision time, under which the experiment applies")
+    q.add_argument("--start", required=True, help="first day of the 14-day window (YYYY-MM-DD, New York)")
+    q.add_argument("--proposed-by", choices=review.PROPOSERS, required=True,
+                   help="who drafted the rule candidate (use llm for a model draft)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_run)
+    q = review_sub.add_parser("summary", help="recompute the denominators from saved records")
+    q.add_argument("--from", dest="date_from", help="first decision_date (YYYY-MM-DD)")
+    q.add_argument("--to", dest="date_to", help="last decision_date (YYYY-MM-DD)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_summary)
+    q = review_sub.add_parser("rules", help="rule candidates: proposed, trial, adopted, rejected")
+    rules_sub = q.add_subparsers(dest="rules_command", required=True)
+    r = rules_sub.add_parser("list")
+    r.add_argument("--json", action="store_true")
+    r.set_defaults(func=_cmd_review_rules_list)
+    r = rules_sub.add_parser("propose", help="register a candidate; it starts as proposed")
+    r.add_argument("--text", required=True)
+    r.add_argument("--proposed-by", choices=review.PROPOSERS, required=True)
+    r.add_argument("--json", action="store_true")
+    r.set_defaults(func=_cmd_review_rules_propose)
+    r = rules_sub.add_parser("set", help="record a human decision about a candidate")
+    r.add_argument("rule_id")
+    r.add_argument("status", choices=("trial", "adopted", "rejected"))
+    r.add_argument("--decided-by", required=True, help="the person who decided")
+    r.add_argument("--note")
+    r.add_argument("--json", action="store_true")
+    r.set_defaults(func=_cmd_review_rules_set)
     return parser
 
 
@@ -179,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (PathConfigError, OSError, market_settings.MarketConfigError, _UsageError) as exc:
+    except (PathConfigError, OSError, market_settings.MarketConfigError, review.ReviewError, _UsageError) as exc:
         # OSError covers NotADirectoryError, PermissionError
         print(f"error: {exc}", file=sys.stderr)
         return 2

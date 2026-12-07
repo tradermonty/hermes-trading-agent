@@ -1,0 +1,16 @@
+# Fictional test data (SYN-* ticker). Not market data, not a recommendation.
+ticker: SYN-A
+setup: breakout
+decision_date: "2026-12-04"
+decision: pass
+evaluability: assessable
+alerted: false
+rationale: Breakout attempt on volume below the 50-day average; the written plan requires volume confirmation.
+skip_reason: Price opened above the written entry range, so the plan said to pass.
+evidence_as_of: "2026-12-04T09:45:00-05:00"
+evidence_ref: notes/2026-12-04-syn-a.md
+outcome:
+  status: not_taken
+  result_r: null
+  notes: Price faded back into the base by the close.
+next_hypothesis: Passing on entries above the written range avoids late entries without missing more winners than it saves.

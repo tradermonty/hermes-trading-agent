@@ -33,6 +33,13 @@ instruction: |
      pre-trade-discipline-gate (`manage_approved_rules.py activate`). Do not
      report a rule as active unless that step has been run.
 
+  When the user keeps manual decision records, read the denominators
+  from `hermes-trading review summary` (candidates, assessable, passed,
+  data issues, expired) instead of counting only trades taken, and list
+  rule candidates by their recorded state (proposed, trial, adopted,
+  rejected). A rule you draft is a proposal. Never run
+  `hermes-trading review rules set`: the human runs it at a terminal.
+
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)
   - source provenance for each data point (which skill or data source produced it)

@@ -146,6 +146,7 @@ Every key is **optional** at install time (`distribution.yaml` marks them `requi
 | `/trade-journal` | Manual | Structures trade notes into journal entries with thesis / invalidation / risk record. |
 | `/trade-ticket` | Manual | Captures a candidate as a JSON-Schema-validated trade ticket with an explicit human approval gate (`DRAFT` / `REVIEW_READY` / `APPROVED` / `REJECTED` / `EXPIRED`). Ticket output only — **never executes orders**. Persistence is operator-confirmed (`HERMES_TRADE_TICKET_DIR`, suggested save basename `<ticket_id>.ticket.yaml`); optional `journal_bridge` block hands off APPROVED tickets to `trader-memory-core`. See `schemas/trade-ticket.schema.json` and `docs/04-skill-integration-strategy.md` "Trade ticket primitive" / "Ticket persistence and journal bridge". |
 | `/weekly-portfolio-review` | Saturday 09:00 PT | Long-term holdings, dividends, allocation drift, forced-review triggers. |
+| `/portfolio-holdings-review` | Manual | Offline allocation review of a local holdings CSV or a saved Alpaca positions JSON; no credentials. You supply the source timestamp. |
 | `/monthly-performance-review` | First of month 09:00 PT | Process review, signal postmortem, next-month operating rules. |
 
 Each bundle's instruction enforces that the output include **data freshness**, **source provenance**, **thesis**, **invalidation**, **risk considerations**, and a **human decision gate**. See `tests/test_required_sections.py`.
@@ -249,6 +250,8 @@ python3.11 -m venv ~/trading-research/venv
 ~/trading-research/venv/bin/hermes-trading example                            # synthetic example
 ```
 
+To start reviewing your own decisions on day one, without API keys: `hermes-trading review template`, `review record`, `review run` and `review summary` save one decision record, review it, propose the next small experiment as a rule candidate, and recompute the denominators (candidates, assessable, passed, data issues and more). A rule candidate changes state (`proposed`, `trial`, `adopted`, `rejected`) only when you run `review rules set --decided-by <you>`. See [docs/10-runtime-integration.md](docs/10-runtime-integration.md#manual-review-without-api-keys-hermes-06a).
+
 Reinstall the runtime after every `hermes profile update`. When the
 profile pins a different runtime version, `doctor --profile-root` reports
 `ERROR` on `profile_lock` until you do. Since HERMES-03a, `profile update`
@@ -288,7 +291,7 @@ Recommended: leave `mcp.json` empty, add real servers with `hermes mcp add ...` 
 ├── mcp.json                   Safe empty MCP config
 ├── mcp.example.json           MCP server examples to adapt
 ├── .env.EXAMPLE               Required / optional keys and toggles
-├── skill-bundles/             Hermes bundle YAMLs (9 slash commands)
+├── skill-bundles/             Hermes bundle YAMLs (11 slash commands)
 ├── skills/                    Profile-local adapter/orchestrator skills
 ├── cron-setup/                Cron sync script and notes (Hermes owns `cron/` in a profile)
 ├── prompts/                   Self-contained prompts used by scheduled routines

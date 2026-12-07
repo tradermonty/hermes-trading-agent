@@ -71,18 +71,18 @@ Use these upstream files as the source of truth:
 | `swing-opportunity-daily` | adopted | Hermes 同名 bundle として adopt。HERMES-01 で、上流の required `drawdown-circuit-breaker` / `pre-trade-discipline-gate` と optional の Stockbee screener 2 件を mapping と bundle に追加した |
 | `monthly-performance-review` | adopted | Hermes 同名 bundle と cron preset として adopt。HERMES-01 で `trade-performance-coach` を bundle、cron preset、prompt に接続した |
 | `core-portfolio-weekly` | reference-only | Hermes は `weekly-portfolio-review` の bundle と cron preset でカバーし、`required_outputs` を Hermes UX 用に refine している |
-| `trade-memory-loop` | reference-only | Hermes は bundle 化していない。`trader-memory-core` は `/trade-journal` と `/monthly-performance-review` から使う。HERMES-05/06 で memory lifecycle を接続するときに再検討する |
-| `portfolio-holdings-review` | deferred | ローカルの CSV か、保存済みの Alpaca 保有 snapshot を、資格情報なしで確認する offline の保有レビュー。HERMES-06a の API キー不要な手動レビュー導線に合うため、手動レビューの入力ファイルと基準時刻の扱いを決めるときに採用する |
+| `trade-memory-loop` | reference-only | Hermes は bundle 化していない。`trader-memory-core` は `/trade-journal` と `/monthly-performance-review` から使う。HERMES-06a の手動レビュー（`hermes-trading review`）は、このループの skill への引き継ぎ先を示すだけで、skill は実行しない。HERMES-05b で memory lifecycle を接続するときに再検討する |
+| `portfolio-holdings-review` | adopted | HERMES-06a で Hermes 同名 bundle として adopt。手動実行で、資格情報は使わない。入力ファイルとタイムゾーン付きの取得元時刻は利用者が渡し、鮮度や網羅性は推測しない |
 | `earnings-weekly` | deferred | 決算は `earnings-movers-triage` と pre-market brief でカバーしている。circuit breaker と discipline gate を含む週次の決算 bundle は新規 bundle になるため、HERMES-01 の範囲外 |
 | `stockbee-ep-daily` | deferred | 新しい日次の候補生成 bundle になる。swing の risk gate 順序が入った後に、同じ順序を共有する形で別 PR として採用を検討する |
-| `stockbee-20pct-study-daily` | deferred | 日次 brief ではなく、研究・検証のループ。HERMES-06 の振り返り導線と合わせて再検討する |
-| `stockbee-fluency-loop` | deferred | セットアップ判別の訓練ループ。HERMES-06 の振り返り導線と合わせて再検討する |
+| `stockbee-20pct-study-daily` | deferred | 日次 brief ではなく、市場データを使う研究・検証のループ（api_profile は mixed）。HERMES-06a の振り返り導線は利用者自身の判断記録から始まり、データ提供元を使わないため、ここでは採用しない。HERMES-06b で再検討する |
+| `stockbee-fluency-loop` | deferred | momentum-burst screener の結果から始まるセットアップ判別の訓練ループ。HERMES-06a の振り返り導線は利用者自身の判断記録から始まるため、ここでは採用しない。HERMES-06b で再検討する |
 | `strategy-research-pipeline` | deferred | ad-hoc の edge 研究パイプラインで、対応する Hermes bundle も schedule もない。研究成果物の保存先を HERMES-05 で決めてから再検討する |
 | `kanchi-dividend-weekly` | deferred | 新しい配当候補の審査を行う。`weekly-portfolio-review` は同じ配当系スキルの一部で既存保有を確認するもので、役割が違う。採用すると週次 job が2つになるため、週次レビューを拡張するか、別 bundle にするかを先に決める |
 | `multi-asset-opportunity-daily` | deferred | マクロ局面とテーマの着想を、株式、コモディティ関連株、オプションで表現する workflow。この profile の bundle は米国株と ETF の研究に限られ、オプションは初期版の範囲外。マクロ・テーマの bundle を追加するときに再検討する |
 | `shapiro-contrarian` | deferred | `futures-position-sizer` を使う先物・COT の逆張り workflow。この profile の米国株の範囲外 |
 
-`x-generated: false` 維持 — adopted の 3 bundle は operator owned
+`x-generated: false` 維持 — adopted の 4 bundle は operator owned
 (TICKET-009 で `swing-opportunity-daily` に escalation pointer 追加など)。
 adapter regen は走らず、drift test だけが両 SoT の整合をガードする。
 HERMES-01 の bundle 修正も `sync --write` ではなく対象 YAML の手編集で行い、
