@@ -73,20 +73,23 @@ def memory_dir(cts: Path, tmp_path: Path) -> tuple[Path, str]:
     return folder, thesis_id
 
 
-def _world(tmp_path: Path, thesis_id: str, *, sell: bool = False) -> Store:
+def _world(tmp_path: Path, thesis_id: str, *, sell: bool = False, sell_qty: str = "3") -> Store:
     caps = tmp_path / "caps"
     caps.mkdir()
     store = Store(tmp_path / "state")
+    left = str(10 - int(sell_qty))
     make_capture(caps, "cap-1", orders=[order(ORDER_A, qty="10", filled="10", status="filled")],
                  activities=ENTRY_FILLS, extra_files={"positions-001.json": ("positions", [{"symbol": "FICTA", "qty": "7"}])})
     ingest_capture(store, caps / "cap-1")
     store.link(("order", ORDER_A), ("thesis", thesis_id), created_by="operator")
     if sell:
-        make_capture(caps, "cap-2", orders=[sell_order(ORDER_SELL, qty="3", filled="3")],
-                     activities=[fill("s-1", order_id=ORDER_SELL, side="sell", qty="3", price="14",
+        held = [{"symbol": "FICTA", "qty": left}] if left != "0" else []
+        make_capture(caps, "cap-2", orders=[sell_order(ORDER_SELL, qty=sell_qty, filled=sell_qty)],
+                     activities=[fill("s-1", order_id=ORDER_SELL, side="sell", qty=sell_qty, price="14",
                                       when="2026-12-03T15:00:00Z")],
-                     extra_files={"positions-001.json": ("positions", [{"symbol": "FICTA", "qty": "7"}])},
-                     received_at="2026-12-03T21:00:00Z")
+                     extra_files={"positions-001.json": ("positions", held)},
+                     # After cap-1 (make_capture's default 2026-12-06), so cap-2 holds the latest positions.
+                     received_at="2026-12-07T21:00:00Z")
         ingest_capture(store, caps / "cap-2")
         store.link(("order", ORDER_SELL), ("thesis", thesis_id), created_by="operator")
     return store
@@ -133,6 +136,36 @@ def test_stop_after_the_real_call_is_not_sent_again(cts, memory_dir, tmp_path):
         t = client.get(thesis_id)
         assert t["status"] == "ACTIVE"
         assert [h["status"] for h in t["status_history"]].count("ACTIVE") == 1
+
+
+class StopAfterRealTrim(CtsMemoryClient):
+    """The real trim runs, then the process 'stops' before the bridge records it."""
+
+    def trim(self, *args, **kwargs) -> None:  # noqa: ANN002, ANN003
+        super().trim(*args, **kwargs)
+        raise Stop("stopped after the real trim")
+
+
+@pytest.mark.parametrize("first", ["apply", "status"])
+def test_stop_after_the_real_full_exit_recovers(cts, memory_dir, tmp_path, first):
+    # Review finding 2 (FIX-R1): the real lifecycle leaves CLOSED with shares_remaining 0.
+    folder, thesis_id = memory_dir
+    with _world(tmp_path, thesis_id, sell=True, sell_qty="10") as store:
+        mb.plan(store)
+        with pytest.raises(Stop):
+            mb.apply(store, StopAfterRealTrim(cts, folder))
+        client = CtsMemoryClient(cts, folder)
+        t = client.get(thesis_id)
+        assert t["status"] == "CLOSED"
+        assert t["position"]["shares_remaining"] == 0
+        if first == "apply":
+            result = mb.apply(store, client)
+            assert result.recovered[0]["state"] == "applied", result.to_dict()
+        report = mb.status(store, client)
+        assert {o["state"] for o in report["ops"]} == {"applied"}, report["ops"]
+        (group,) = report["groups"]
+        assert group["status"] == "matched", group
+        assert len(client.get(thesis_id)["status_history"]) == len(t["status_history"])
 
 
 def test_real_refusal_is_rejected_with_the_thesis_unchanged(cts, memory_dir, tmp_path):
