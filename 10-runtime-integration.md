@@ -689,7 +689,8 @@ A real Paper GET check has **not** been run (NOT_RUN). Procedure and record:
   store then keeps its own verified copy.
 - `market.calendar.provider: alpaca` still reports not available: captures
   include `GET /v2/calendar`, but a provider that reads them is a follow-up.
-- Market data (bars, quotes, feed and adjustment): HERMES-04b.
+- Market data (bars, quotes, feed and adjustment): see "Market data with an
+  explicit feed (HERMES-04b)" below.
 - The `alpaca-py` range is bounded because the guard replaces a private SDK
   attribute (`TradingClient._session`); widen it only after the runtime tests
   pass with the new version.
@@ -698,6 +699,208 @@ A real Paper GET check has **not** been run (NOT_RUN). Procedure and record:
 
 None required. `raw/` already exists in the state layout; `layout_version`
 stays 1. Rolling back leaves `raw/alpaca/` on disk, unused.
+
+## Market data with an explicit feed (HERMES-04b)
+
+Stock bars (history), the latest quote and the latest bar, from Alpaca's
+market data API (`https://data.alpaca.markets`) through the official
+`alpaca-py` `StockHistoricalDataClient`, with the same GET-only guard as the
+account adapter. Same `[alpaca]` extra, same credentials file, same broker
+user. Market data is optional: holdings review, orders and account captures
+(HERMES-04a) never read it.
+
+### Settings
+
+In the runtime config file (`HERMES_TRADING_CONFIG`, default
+`~/trading-research/config.yaml`):
+
+```yaml
+market_data:
+  provider: alpaca                  # the only provider
+  feed: null                        # null | iex | sip | delayed_sip
+  adjustment: null                  # null | raw | split | dividend | all (bars only)
+  require_explicit_feed: true       # must stay true
+  allow_silent_feed_fallback: false # must stay false
+  stale_after_seconds: 300          # runtime default; labels a latest value "stale"
+```
+
+| Feed | Coverage | Declared delay | Note |
+|---|---|---|---|
+| `iex` | IEX exchange only | none | Not the consolidated tape: prices and volume differ from SIP |
+| `sip` | consolidated tape | none | Recent data needs a paid data subscription |
+| `delayed_sip` | consolidated tape | 15 minutes | Not for intraday entry decisions |
+
+Alpaca's other stock feeds (`boats`, `overnight`, `otc`) are refused until
+their coverage and delay are described here. Values are exact and lowercase;
+unknown keys are errors. With `feed: null` (the default) market data is
+`not_configured` and nothing is requested. With `adjustment: null`, bars are
+`not_configured` unless the command passes `--adjustment`.
+
+An invalid `market_data` section is reported by doctor as `ERROR`, but
+`load_broker_settings` ignores the section, so account captures and the
+holdings review keep working.
+
+### The feed is never chosen for you
+
+- Every request names the configured feed. Alpaca picks the best feed the
+  key is entitled to when `feed` is missing; the guard refuses such a
+  request before it is sent, and also refuses a request naming any other
+  feed or repeating a query key (a second `feed` or `adjustment` could
+  otherwise slip past). Bars must name their adjustment, or the guard
+  refuses them.
+- A key without the subscription for a feed gets `403 ... subscription does
+  not permit ...` from Alpaca. That is reported as `not_entitled` (not
+  `auth_failed`), after one request. Nothing is retried and no other feed is
+  tried. Change `market_data.feed` or the subscription.
+- The response does not echo the feed, so manifests record
+  `feed_source: request`: the feed that was asked for.
+- Paper keys can read market data, but a working Paper account is not
+  evidence that real-time SIP data is available. Only `market-data check`
+  (below) says what the key can read, and only for the feed checked.
+
+### What a capture records
+
+```
+<state>/raw/alpaca/market-data/<capture_id>/manifest.json
+<state>/raw/alpaca/market-data/<capture_id>/<operation>-<nnn>.json   # exact response bytes
+<state>/raw/alpaca/market-data/entitlement.json                      # last `market-data check`
+```
+
+Directories 0700, files 0600, written once. Current and history share one
+manifest shape (`kind: market_data`): provider, endpoint, operation,
+symbols, `feed`, `feed_profile` (coverage, declared delay, note),
+`adjustment` (null for quotes and latest bars, with
+`adjustment_applies: false`), timeframe, start/end, `price_basis:
+market_data`, the key's environment (`credentials_environment`), adapter and
+SDK versions, start/finish, pages, attempts, `complete`,
+`pagination_complete`, the error, every file with SHA-256 and receive time,
+per-symbol record counts with the first and last provider timestamp,
+`missing_symbols` (every page read, nothing returned for them; `bars: null`
+for an empty window counts as empty) and, after a partial read,
+`not_reached_symbols` (possibly on pages never read). `atomic_snapshot` is
+`false`.
+
+For latest quotes and bars, `delay` holds the feed's declared delay and, per
+symbol, the observed age (receive time minus the provider timestamp `t`) and
+a label: `stale` (older than the feed's declared delay plus
+`stale_after_seconds`; normal outside market hours, but also what a halted
+symbol looks like), `delayed` (a delayed feed, within its delay),
+`current`, or `unknown` (no usable timestamp). Bars keep their provider timestamps; their freshness
+is not labelled.
+
+Values Alpaca did not send stay `null`; nothing is filled in. Prices
+(`o h l c vw bp ap`) are exact decimal strings: `"12.30"` stays `"12.30"`,
+and a whole-number price sent as a JSON integer becomes `"12"`. Counts
+(`v`, `n`, sizes) stay as sent. Fields the runtime does
+not know are kept under `extra`.
+
+Outcomes: `complete`, `partial` (some pages read, then a failure or a
+repeated page token), `failed` (no data, or a response not in the documented
+shape: nothing is interpreted), `not_entitled`, `not_configured`. Retries are
+the same as the account adapter (429 with `Retry-After`, 5xx, connection
+errors).
+
+### One OHLCV series
+
+`verified_ohlcv(captures, symbol)` is the only way to turn captures into one
+bar series. It accepts only complete bars captures with one provider, feed,
+adjustment and timeframe; the same bar with different values in two
+captures is refused, and so is a bar without a valid `t` or with `o`, `h`,
+`l`, `c` or `v` missing. Each capture needs an explicit end that had
+already passed when it ran (minus the feed's declared delay), so no bar in
+it was still forming; an open-ended capture is refused. Capture windows
+must overlap or touch: a gap between them is refused, not hidden (this is
+conservative: windows that touch only outside market hours are refused too). The series lists each source window
+(start, end, feed profile, key environment) and its overall start and end. A latest quote is not a bar. An account capture is not
+market data: a position's `current_price` and `market_value` are account
+valuation, and `load_market_data_capture` refuses an account capture
+directory. Reading a capture back (`load_market_data_capture`) re-checks
+every page's hash and that each page's recorded request matches the
+manifest (path, feed, adjustment, symbols, timeframe, start, end, page
+count, plain file names). That
+catches damaged or mismatched files; it is not tamper-proof against someone
+who can rewrite both the pages and the manifest.
+
+### Commands
+
+Run as the broker adapter's user (the one that can read
+`broker.credentials_file`):
+
+```bash
+hermes-trading alpaca market-data check [--symbol SPY]
+hermes-trading alpaca market-data latest --kind quote --symbols AAPL MSFT
+hermes-trading alpaca market-data bars --symbols AAPL --timeframe 1Day \
+  --start 2026-11-01 --end 2026-12-01 [--adjustment split]
+```
+
+`--start` / `--end` take a date (UTC midnight) or an RFC 3339 time with an
+offset. Each command prints the feed, its coverage note and per-symbol
+counts; `--json` prints the manifest and the records. Exit 0 only for
+`complete`.
+
+`check` sends one latest-bar request with the configured feed and saves the
+outcome (`entitled`, `not_entitled`, `auth_failed`, `unknown`) with the
+time, feed and key environment to `entitlement.json`.
+
+### Doctor
+
+Doctor still reads no keys and opens no connection.
+
+- `market_data`: `NOT_CONFIGURED` without a feed (holdings review is not
+  affected), `OK` with the feed's coverage note (and a reminder when bars
+  have no adjustment), `ERROR` for an invalid section.
+- `market_data_entitlement`: reads `entitlement.json`. `OK` when the last
+  check for this feed was `entitled` and is at most 7 days old; `WARN` when
+  it was `not_entitled`, did not settle, was for another feed, or is older;
+  `NOT_CONFIGURED` when never checked. None of these fail doctor.
+
+`entitlement.json` is written by the broker adapter's user and is private
+to it (0600 in 0700 directories), like the captures. Doctor run as the
+research user therefore reports `WARN` (naming the owner, or saying a
+directory on the way is closed) when it points at the same state dir, or `NOT_CONFIGURED` when it uses its own.
+To see the saved result, run doctor as the broker adapter's user with the
+same `HERMES_TRADING_STATE_DIR`.
+
+### Tests and real-API check
+
+`runtime/tests/test_alpaca_market_data.py` and
+`test_market_data_settings.py`, with the fake transport: feed not set
+(nothing sent), every request naming the feed, SIP not entitled without an
+IEX retry, the guard refusing a missing or different feed and a missing
+adjustment, several pages, a failure on a later page, a repeated page token,
+429, network failure, an unexpected body, symbols without data, exact
+decimals and missing fields, current / delayed / stale / unknown latest
+values, mixed feeds and adjustments refused, account capture prices refused
+as OHLCV, edited pages detected, the entitlement file read by doctor, and an
+account capture plus the CTS normalizer running with `feed: null`.
+
+A real request has **not** been sent (NOT_RUN). Procedure and record:
+`docs/verification/HERMES-04b-market-data-check.md`.
+
+### Open items
+
+- VCP monitoring (HERMES-07) consumes `verified_ohlcv` and the latest
+  values; which feed and timeframe it requires is decided there and in the
+  CTS `vcp-intraday-entry` contract.
+- `boats`, `overnight` and `otc` feeds, trades, snapshots, streaming and
+  options data are not included.
+- Handing the entitlement result (and market data captures) to the
+  research user is not solved here; it is the same open item as for
+  account captures in HERMES-04a.
+- An invalid `market_data` section makes doctor exit 1 even for a user who
+  only reviews holdings. That is deliberate (a typo should be seen), and
+  nothing else reads doctor's exit code.
+- The entitlement check covers latest bars only. Historical SIP bars older
+  than 15 minutes may work on a key that `check` reports as `not_entitled`
+  for `sip`; the runtime does not rely on that.
+
+### Migration and rollback
+
+None required. The `market_data` section was already accepted (and ignored)
+by 0.2.0 broker settings; it is now validated by doctor. `raw/` already
+exists; `layout_version` stays 1. Rolling back leaves
+`raw/alpaca/market-data/` on disk, unused, and doctor stops listing the two
+market data checks.
 
 ## Run, ticket and broker ID store (HERMES-05a)
 
