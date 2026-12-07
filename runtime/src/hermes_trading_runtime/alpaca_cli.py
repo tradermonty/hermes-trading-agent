@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from .broker_config import BrokerConfigError, load_broker_settings
@@ -80,6 +81,23 @@ def _state_dir() -> Path:
     return _safe_state_dir()
 
 
+def _credentials(alpaca, settings):  # noqa: ANN001, ANN202 - adapter module, BrokerSettings
+    """(credentials or None, why there are none). Messages never contain values."""
+    if settings.credentials_file is None:
+        return None, "broker.credentials_file is not set; nothing was requested"
+    try:
+        return alpaca.load_credentials(settings.credentials_file), None
+    except PermissionError:
+        return None, (
+            f"{settings.credentials_file} is not readable by uid {os.geteuid()}; "
+            "run this as the broker adapter's user. Nothing was requested"
+        )
+    except FileNotFoundError:
+        return None, f"{settings.credentials_file} does not exist; nothing was requested"
+    except alpaca.CredentialsError as exc:
+        raise _CliError(str(exc)) from None
+
+
 def _capture(args: argparse.Namespace) -> int:
     alpaca, _ = _adapter()
     try:
@@ -98,21 +116,7 @@ def _capture(args: argparse.Namespace) -> int:
 
     state_dir = _state_dir()
     init_state(state_dir)
-    credentials, reason = None, None
-    if settings.credentials_file is None:
-        reason = "broker.credentials_file is not set; nothing was requested"
-    else:
-        try:
-            credentials = alpaca.load_credentials(settings.credentials_file)
-        except PermissionError:
-            reason = (
-                f"{settings.credentials_file} is not readable by uid {os.geteuid()}; "
-                "run capture as the broker adapter's user. Nothing was requested"
-            )
-        except FileNotFoundError:
-            reason = f"{settings.credentials_file} does not exist; nothing was requested"
-        except alpaca.CredentialsError as exc:
-            raise _CliError(str(exc)) from None
+    credentials, reason = _credentials(alpaca, settings)
     result = alpaca.run_capture(settings, credentials, state_dir, options=options)
     if reason and result.status == "not_configured":
         result.detail = reason
@@ -170,6 +174,87 @@ def _reconcile(args: argparse.Namespace) -> int:
     return 0 if outcome.exit_code == 0 else 1
 
 
+def _when(raw: str) -> datetime:
+    """A date (midnight UTC) or an RFC 3339 time with an offset."""
+    try:
+        if len(raw) == 10:
+            return datetime.combine(date.fromisoformat(raw), datetime.min.time(), tzinfo=timezone.utc)
+        value = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{raw!r} is not YYYY-MM-DD or an RFC 3339 time") from None
+    if value.tzinfo is None:
+        raise argparse.ArgumentTypeError(f"{raw!r} has no UTC offset")
+    return value
+
+
+def _render_md(result) -> str:  # noqa: ANN001 - adapters.alpaca.MarketDataResult
+    lines = [f"status: {result.status}", f"  {result.detail}"]
+    m = result.manifest
+    if result.capture_dir:
+        lines.append(f"capture: {result.capture_dir}")
+    if m:
+        adj = m["adjustment"] if m.get("adjustment_applies") else "n/a"
+        lines.append(f"provider {m['provider']}  feed {m['feed']} ({m['feed_profile']['coverage']})  "
+                     f"adjustment {adj}  timeframe {m.get('timeframe') or '-'}")
+        lines.append(f"  {m['feed_profile']['note']}")
+        lines.append(f"pages {m['pages']}  window {m['started_at']} .. {m['finished_at']}")
+        for sym, info in m.get("per_symbol", {}).items():
+            fresh = m["delay"]["freshness"].get(sym)
+            age = m["delay"]["observed_age_seconds"].get(sym)
+            extra = f"  {fresh}, age {age}s" if fresh else ""
+            lines.append(f"  {sym:<8} {info['records']} record(s) {info['first_t']} .. {info['last_t']}{extra}")
+        if m.get("missing_symbols"):
+            lines.append(f"no data returned for: {', '.join(m['missing_symbols'])} (not filled in)")
+    lines.append("Read-only market data; account valuation prices are never used as bars.")
+    return "\n".join(lines)
+
+
+def _market_data(args: argparse.Namespace) -> int:
+    alpaca, _ = _adapter()
+    from .market_data_settings import MarketDataConfigError, load_market_data_settings
+    from .state import init_state
+
+    env = dict(os.environ)
+    try:
+        md = load_market_data_settings(env)
+    except MarketDataConfigError as exc:
+        raise _CliError(f"market_data settings: {exc}") from None
+    try:
+        settings = load_broker_settings(env)
+    except BrokerConfigError as exc:
+        raise _CliError(f"broker settings: {exc}") from None
+    symbols = tuple(args.symbols) if args.md_command != "check" else (args.symbol,)
+    try:
+        if args.md_command == "bars":
+            request = alpaca.MarketDataRequest(operation="bars", symbols=symbols, timeframe=args.timeframe,
+                                               start=args.start, end=args.end, adjustment=args.adjustment,
+                                               limit=args.limit)
+        elif args.md_command == "latest":
+            request = alpaca.MarketDataRequest(operation=f"latest_{args.kind}", symbols=symbols)
+        else:
+            request = alpaca.MarketDataRequest(operation="latest_bar", symbols=symbols)
+    except ValueError as exc:
+        raise _CliError(str(exc)) from None
+    state_dir = _state_dir()
+    init_state(state_dir)
+    credentials, reason = (None, None) if md.feed is None else _credentials(alpaca, settings)
+    if args.md_command == "check":
+        result = alpaca.check_entitlement(md, credentials, state_dir, args.symbol,
+                                          broker_environment=settings.environment)
+    else:
+        result = alpaca.run_market_data_capture(md, credentials, state_dir, request,
+                                                broker_environment=settings.environment)
+    if reason and result.status == "not_configured" and result.detail.startswith("no broker credentials"):
+        result.detail = reason
+    if args.json:
+        print(json.dumps({"status": result.status, "detail": result.detail,
+                          "capture_dir": str(result.capture_dir) if result.capture_dir else None,
+                          "manifest": result.manifest, "records": result.records}, indent=2, default=str))
+    else:
+        print(_render_md(result))
+    return 0 if result.status == "complete" else 1
+
+
 def _guarded(func):
     def run(args: argparse.Namespace) -> int:
         try:
@@ -201,3 +286,25 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     q.add_argument("--memory", required=True, help="normalized trader-memory snapshot (CTS contract)")
     q.add_argument("--output-dir", help="write the CTS JSON and Markdown reports here")
     q.set_defaults(func=_guarded(_reconcile))
+
+    md = alpaca_sub.add_parser("market-data", help="stock bars and latest quote/bar with the configured feed")
+    md_sub = md.add_subparsers(dest="md_command", required=True)
+    q = md_sub.add_parser("bars", help="historical bars (feed and adjustment are always explicit)")
+    q.add_argument("--symbols", nargs="+", required=True)
+    q.add_argument("--timeframe", required=True, help="e.g. 5Min, 1Hour, 1Day")
+    q.add_argument("--start", type=_when, required=True, help="YYYY-MM-DD (UTC midnight) or RFC 3339")
+    q.add_argument("--end", type=_when, help="YYYY-MM-DD (UTC midnight) or RFC 3339")
+    q.add_argument("--adjustment", choices=("raw", "split", "dividend", "all"),
+                   help="overrides market_data.adjustment for this request")
+    q.add_argument("--limit", type=int, default=10000, help="bars per page (1..10000)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_guarded(_market_data))
+    q = md_sub.add_parser("latest", help="latest quote or bar")
+    q.add_argument("--kind", choices=("quote", "bar"), required=True)
+    q.add_argument("--symbols", nargs="+", required=True)
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_guarded(_market_data))
+    q = md_sub.add_parser("check", help="one latest-bar read to record whether this key may use the feed")
+    q.add_argument("--symbol", default="SPY", help="symbol to read (default SPY)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_guarded(_market_data))

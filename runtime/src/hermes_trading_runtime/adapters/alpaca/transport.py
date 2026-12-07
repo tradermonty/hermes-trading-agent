@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 from requests.adapters import BaseAdapter, HTTPAdapter
@@ -43,6 +43,11 @@ class MutationRefused(RuntimeError):
     """A request outside the read allowlist was attempted and not sent."""
 
 
+# Called with (path, query as a dict of first values); raises MutationRefused
+# to stop the request. The market data client uses it to insist on the feed.
+QueryCheck = Callable[[str, dict], None]
+
+
 @dataclass
 class RecordedResponse:
     status: int
@@ -53,7 +58,9 @@ class RecordedResponse:
     received_at: datetime
 
 
-def check_request(method: str | None, url: str | None, host: str) -> None:
+def check_request(method: str | None, url: str | None, host: str,
+                  allowed_paths: frozenset[str] = ALLOWED_GET_PATHS,
+                  query_check: QueryCheck | None = None) -> None:
     method = (method or "").upper()
     if method != "GET":
         raise MutationRefused(f"{method or '?'} refused: the Alpaca adapter is read-only (GET only)")
@@ -62,21 +69,25 @@ def check_request(method: str | None, url: str | None, host: str) -> None:
         raise MutationRefused(f"GET {parts.scheme}://{parts.netloc} refused: only https://{host} is allowed")
     if parts.username or parts.password:
         raise MutationRefused("credentials in the URL are refused")
-    if parts.path not in ALLOWED_GET_PATHS:
+    if parts.path not in allowed_paths:
         raise MutationRefused(f"GET {parts.path} refused: not in the read allowlist")
+    if query_check is not None:
+        query_check(parts.path, {k: v[0] for k, v in parse_qs(parts.query, keep_blank_values=True).items()})
 
 
 class _GuardedAdapter(BaseAdapter):
     def __init__(self, inner: BaseAdapter, host: str, recorder: Callable[[RecordedResponse], None],
-                 clock: Callable[[], datetime]):
+                 clock: Callable[[], datetime], allowed_paths: frozenset[str], query_check: QueryCheck | None):
         super().__init__()
+        self._allowed = allowed_paths
+        self._query_check = query_check
         self._clock = clock
         self._inner = inner
         self._host = host
         self._recorder = recorder
 
     def send(self, request, **kwargs):  # noqa: ANN001 - requests adapter signature
-        check_request(request.method, request.url, self._host)
+        check_request(request.method, request.url, self._host, self._allowed, self._query_check)
         response = self._inner.send(request, **kwargs)
         body = response.content  # read once; requests caches it for the caller
         parts = urlsplit(request.url)
@@ -105,11 +116,16 @@ class ReadOnlySession(requests.Session):
         recorder: Callable[[RecordedResponse], None],
         inner: BaseAdapter | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        *,
+        allowed_paths: frozenset[str] = ALLOWED_GET_PATHS,
+        query_check: QueryCheck | None = None,
     ):
         super().__init__()
         self._host = host
+        self._allowed = allowed_paths
+        self._query_check = query_check
         self.adapters.clear()
-        guarded = _GuardedAdapter(inner or HTTPAdapter(), host, recorder, clock)
+        guarded = _GuardedAdapter(inner or HTTPAdapter(), host, recorder, clock, allowed_paths, query_check)
         super().mount("https://", guarded)
         super().mount("http://", guarded)  # so plain http reaches the guard and is refused
         self._sealed = True
@@ -120,7 +136,8 @@ class ReadOnlySession(requests.Session):
         super().mount(prefix, adapter)
 
     def request(self, method, url, *args, **kwargs):  # noqa: ANN001 - requests signature
-        check_request(method, url, self._host)
+        # The query check runs in send(), once requests has built the final URL.
+        check_request(method, url, self._host, self._allowed)
         # The SDK passes no timeout; a stalled connection must end as a
         # network error (and be retried), not hang a scheduled run.
         if kwargs.get("timeout") is None:
@@ -128,5 +145,5 @@ class ReadOnlySession(requests.Session):
         return super().request(method, url, *args, **kwargs)
 
     def send(self, request, **kwargs):  # noqa: ANN001 - requests signature
-        check_request(request.method, request.url, self._host)
+        check_request(request.method, request.url, self._host, self._allowed, self._query_check)
         return super().send(request, **kwargs)
