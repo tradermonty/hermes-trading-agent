@@ -99,7 +99,7 @@ take the writer lock or contact a broker.
 - **Reservations.** PREPARED, SUBMITTING, SUBMITTED, SUBMIT_UNKNOWN,
   PARTIALLY_FILLED and CONFLICT reserve their whole notional (a partial fill
   keeps the whole reservation, which is conservative). FILLED, CANCELED,
-  EXPIRED, REJECTED, NOT_FOUND and ABANDONED release it.
+  EXPIRED, REJECTED, NOT_FOUND, OPERATOR_CLOSED and ABANDONED release it.
 - **Broker fields (schema 2).** `broker_order_id` is set once and a trigger
   refuses any change. `broker_status`, `filled_qty`, `filled_avg_price` and
   `broker_updated_at` follow the broker. The lifecycle never lowers
@@ -112,7 +112,7 @@ SUBMITTING       -> SUBMITTED | SUBMIT_UNKNOWN | <broker state> | NOT_FOUND
 SUBMIT_UNKNOWN   -> SUBMITTED | <broker state> | NOT_FOUND
 SUBMITTED        -> <broker state>
 PARTIALLY_FILLED -> FILLED | CANCELED | EXPIRED | CONFLICT
-CONFLICT         -> FILLED | CANCELED | EXPIRED | REJECTED   (operator only, resolve_conflict)
+CONFLICT         -> FILLED | CANCELED | EXPIRED | REJECTED | OPERATOR_CLOSED   (resolve_conflict only)
 
 <broker state> = PARTIALLY_FILLED | FILLED | CANCELED | EXPIRED | REJECTED | CONFLICT
 ```
@@ -226,9 +226,12 @@ It then lists the account's orders from five minutes before the earliest
 unsettled intent, and always at least one day back, and reports, without
 adopting them: orders with this component's `hte-` prefix that no intent
 knows, open orders placed outside this component, and orders the broker
-holds for intents settled without a broker order id (REJECTED by a 401/403
-at send, NOT_FOUND, ABANDONED). So a 403 that came from a gateway after the
-broker took the order is caught by the next reconcile. `ReconcileReport.orders_clean` is true only when every
+holds for ABANDONED intents. Every intent settled without a broker order id
+after it may have reached the broker (REJECTED by a 401/403 at send,
+NOT_FOUND) is also looked up by `client_order_id` on every reconcile,
+however old it is, and any order found is reported as resurfaced. So a 403
+that came from a gateway after the broker took the order is caught by the
+next reconcile. A failed lookup of this kind is listed in `recheck_errors`. `ReconcileReport.orders_clean` is true only when every
 lookup answered, the listing was complete and nothing was reported. It is
 order-level only: it is not the complete, attributed reconciliation the
 entry checks need, which still waits for the account binding and memory
@@ -255,8 +258,10 @@ to NOT_FOUND only when all of these hold at that moment:
 
 1. the intent is at least four days old and its New York day has ended. A
    day order sent after the close works in the next session, which a long
-   weekend can push three days out; the four days cover that without a
-   market calendar;
+   weekend can push three days out. Four days is a heuristic that covers
+   that without a market calendar, not a proof: a rare closure longer than
+   that could still leave a day order waiting, which is one more reason the
+   later reconciles keep looking the order up;
 2. the lookup by `client_order_id` answers 404;
 3. a complete order listing from five minutes before the intent until now
    does not contain the `client_order_id`.
@@ -272,9 +277,18 @@ the next reconcile reports it as resurfaced.
 CONFLICT keeps the reservation and blocks the symbol, and reconcile stops
 following the intent. After a person has dealt with the order at the broker
 (for example cancelled it by hand), `lifecycle.resolve_conflict(...,
-by=<operator>, reason=...)` reads the order again and moves the intent to
-its final state (FILLED, CANCELED, EXPIRED or REJECTED) only if the broker
-shows one. A working order, a 404 or a failed read is refused and recorded.
+by=<operator>, reason=...)` reads the order again. The order must be final
+(`filled`, `canceled`, `expired`, `rejected` or `replaced`); a working
+order, a 404 or a failed read is refused and recorded. Then:
+
+- if every reconcile check passes again (terms, fills, status), the intent
+  takes that state with the broker's fill figures and order id;
+- otherwise it becomes OPERATOR_CLOSED: the ledger no longer describes the
+  order, and any shares it bought are the operator's to manage. The
+  broker's answer and the remaining problems are in the event.
+
+Both release the reservation. The ledger refuses any other way out of
+CONFLICT.
 
 ## Limits of 09a
 

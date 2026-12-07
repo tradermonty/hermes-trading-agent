@@ -193,8 +193,8 @@ def test_not_found_needs_an_operator_and_a_reason(ledger, policy, broker, by, re
 def test_a_resurfaced_not_found_order_is_reported(ledger, policy, broker):
     intent = _sent(ledger, policy, broker, "timeout_before_accept")
     resolve_not_found(ledger, broker, policy, intent["intent_id"], by="operator-a", reason="r", now=NEXT_DAY)
-    broker.add_order(order_fixture(client_order_id=intent["client_order_id"]))
-    report = reconcile_intents(ledger, broker, now=NEXT_DAY, since=NOW)
+    broker.add_order(order_fixture(client_order_id=intent["client_order_id"]))  # submitted 4 days ago
+    report = reconcile_intents(ledger, broker, now=NEXT_DAY + timedelta(days=30))  # far outside the listing window
     assert [o.client_order_id for o in report.resurfaced_orders] == [intent["client_order_id"]]
     assert not report.orders_clean
 
@@ -560,9 +560,11 @@ def test_a_conflict_is_resolved_by_an_operator_once_the_order_is_final(ledger, p
     broker.orders[broker_id]["status"] = "canceled"
     result = resolve_conflict(ledger, broker, policy, intent["intent_id"], by="operator-a",
                               reason="cancelled the 11-share order by hand", now=NOW + timedelta(minutes=5))
-    assert result["status"] == "CANCELED"
+    # the order still does not match the intent: the ledger stops describing it
+    assert result["status"] == "OPERATOR_CLOSED"
     assert ledger.reserved_notional() == 0
-    assert "resolved_conflict" in _kinds(ledger, intent["intent_id"])
+    event = ledger.events(intent["intent_id"])[-1]
+    assert event["kind"] == "resolved_conflict" and "quantity" in event["detail"]
 
 
 @pytest.mark.parametrize("failure", ["404", "down", "stranger"])
@@ -595,3 +597,38 @@ def test_send_failed_fake_is_still_unknown(ledger, policy):
     intent = prepare_entry(ledger, policy, request(), context(), now=NOW)
     result = send_prepared(ledger, policy, intent["intent_id"], FakeOrderSender(fail=SendFailed("x")), context(), now=NOW)
     assert result["status"] == "SUBMIT_UNKNOWN"
+
+
+def test_a_conflict_whose_order_matches_again_takes_the_broker_state(ledger, policy, broker):
+    intent, broker_id = _conflicted(ledger, policy, broker)
+    broker.orders[broker_id] = fill({**broker.orders[broker_id], "qty": "10"}, "10", "100.09")
+    result = resolve_conflict(ledger, broker, policy, intent["intent_id"], by="operator-a", reason="r", now=NOW)
+    assert (result["status"], result["filled_qty"], result["filled_avg_price"], result["broker_order_id"]) == (
+        "FILLED", "10", "100.09", broker_id)
+
+
+@pytest.mark.parametrize("change", [{"status": "rejected", "filled_qty": "3", "qty": "10"},
+                                    {"status": "filled", "filled_qty": "6", "qty": "10"},
+                                    {"status": "replaced", "qty": "10"}])
+def test_a_conflict_with_fills_or_a_replacement_is_closed_by_the_operator(ledger, policy, broker, change):
+    intent, broker_id = _conflicted(ledger, policy, broker)
+    broker.orders[broker_id].update(change)
+    result = resolve_conflict(ledger, broker, policy, intent["intent_id"], by="operator-a", reason="r", now=NOW)
+    assert result["status"] == "OPERATOR_CLOSED"  # never REJECTED/FILLED with fills the intent cannot explain
+    assert ledger.reserved_notional() == 0
+
+
+def test_only_resolve_conflict_leaves_conflict(ledger, policy, broker):
+    intent, _ = _conflicted(ledger, policy, broker)
+    with pytest.raises(LedgerError, match="resolve_conflict"):
+        with ledger.tx() as db:
+            ledger.move(db, intent["intent_id"], "CANCELED", NOW, "broker_state", None)
+    assert ledger.intent(intent["intent_id"])["status"] == "CONFLICT"
+
+
+def test_a_failed_recheck_is_not_clean(ledger, policy, broker):
+    intent = _sent(ledger, policy, broker, "timeout_before_accept")
+    resolve_not_found(ledger, broker, policy, intent["intent_id"], by="operator-a", reason="r", now=NEXT_DAY)
+    broker.lookup_down = True
+    report = reconcile_intents(ledger, broker, now=NEXT_DAY)
+    assert report.recheck_errors and not report.orders_clean

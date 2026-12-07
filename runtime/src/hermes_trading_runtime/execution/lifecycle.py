@@ -36,12 +36,13 @@ the ledger. Nothing here sends an order, and nothing resends one.
 
 ``resolve_conflict``
     The only way out of CONFLICT: an operator, a reason, and a fresh broker
-    read showing the order in a final state.
+    read showing the order in a final state. If the order matches the
+    intent again the intent takes that state; otherwise OPERATOR_CLOSED.
 
-The order listing in ``reconcile_intents`` also reports orders the broker
-holds for intents settled without a broker order id (REJECTED at send,
-NOT_FOUND, ABANDONED): a 401/403 or an operator's NOT_FOUND is checked
-again against the broker on every reconcile.
+Every reconcile also looks up, by ``client_order_id``, each intent settled
+without a broker order id after it may have reached the broker (REJECTED by
+a 401/403, NOT_FOUND), however old, and reports any order the broker holds
+for it. The listing reports the same for ABANDONED intents.
 """
 from __future__ import annotations
 
@@ -58,7 +59,7 @@ from .broker import (
     OrderNotFound,
     PaperBroker,
 )
-from .ledger import TRANSITIONS, UNSETTLED, ExecutionLedger, LedgerError, market_date, parse_iso
+from .ledger import CONFLICT_EXIT_KIND, TRANSITIONS, UNSETTLED, ExecutionLedger, LedgerError, market_date, parse_iso
 from .policy import ExecutionPolicy
 
 CLIENT_ORDER_PREFIX = "hte-"
@@ -75,6 +76,9 @@ DEFAULT_LOOKBACK = timedelta(days=1)
 MIN_NOT_FOUND_AGE = timedelta(days=4)
 # Terminal intents that never got a broker order id: the broker should not hold them.
 _NO_ORDER_EXPECTED = ("NOT_FOUND", "ABANDONED", "REJECTED")
+# Of those, the ones that went to the broker: each reconcile looks them up directly.
+_RECHECKED = ("NOT_FOUND", "REJECTED")
+_FINAL_BROKER_STATUSES = frozenset({"filled", "canceled", "expired", "rejected", "replaced"})
 
 
 class LifecycleError(Exception):
@@ -101,6 +105,8 @@ class ReconcileReport:
     # Orders of intents an operator settled as NOT_FOUND that the broker now shows.
     resurfaced_orders: list[BrokerOrder] = field(default_factory=list)
     listing_error: str | None = None
+    # Direct lookups of REJECTED-at-send / NOT_FOUND intents that failed.
+    recheck_errors: list[str] = field(default_factory=list)
 
     @property
     def unresolved(self) -> list[IntentOutcome]:
@@ -111,6 +117,7 @@ class ReconcileReport:
         """Every order is accounted for. Order level only: positions are not attributed here."""
         return (
             self.listing_error is None
+            and not self.recheck_errors
             and not self.unledgered_orders
             and not self.foreign_open_orders
             and not self.resurfaced_orders
@@ -256,6 +263,19 @@ def reconcile_intents(ledger: ExecutionLedger, broker: PaperBroker, *, now: date
         report.outcomes.append(apply_broker_order(ledger, intent_id, order, now=now))
 
     all_rows = ledger.intents()
+    # Intents settled without a broker order id are looked up directly on every
+    # reconcile: the listing window may no longer reach back to them.
+    for row in all_rows:
+        if row["status"] not in _RECHECKED or row["broker_order_id"]:
+            continue
+        try:
+            order = broker.get_order_by_client_id(row["client_order_id"])
+        except OrderNotFound:
+            continue
+        except BrokerUnavailable as exc:
+            report.recheck_errors.append(f"{row['intent_id']}: {exc.kind}")
+            continue
+        report.resurfaced_orders.append(order)
     starts = [parse_iso(r["created_at"]) for r in rows] + [now - DEFAULT_LOOKBACK]
     after = min(starts) - LISTING_MARGIN
     if since is not None:
@@ -273,7 +293,8 @@ def reconcile_intents(ledger: ExecutionLedger, broker: PaperBroker, *, now: date
                 report.unledgered_orders.append(order)
             elif order.status in BROKER_TO_LEDGER and BROKER_TO_LEDGER[order.status] in ("SUBMITTED", "PARTIALLY_FILLED"):
                 report.foreign_open_orders.append(order)
-        elif known["status"] in _NO_ORDER_EXPECTED and not known["broker_order_id"]:
+        elif (known["status"] in _NO_ORDER_EXPECTED and not known["broker_order_id"]
+              and order.broker_order_id not in {o.broker_order_id for o in report.resurfaced_orders}):
             # REJECTED at send (a 401/403), NOT_FOUND or ABANDONED, yet the broker holds the order.
             report.resurfaced_orders.append(order)
     return report
@@ -364,9 +385,18 @@ def resolve_conflict(ledger: ExecutionLedger, broker: PaperBroker, policy: Execu
     """Settle a CONFLICT once the broker shows the order in a final state. Returns the intent.
 
     The operator has dealt with the order at the broker (for example
-    cancelled it by hand). A fresh read must show ``filled``, ``canceled``,
-    ``expired`` or ``rejected``; the intent takes that state, which releases
-    the reservation. A working order, a 404 or a failed read is refused.
+    cancelled it by hand). A fresh read must show the order final:
+    ``filled``, ``canceled``, ``expired``, ``rejected`` or ``replaced``.
+
+    * If every check that ``reconcile_intents`` applies now passes (terms,
+      fills, status), the intent takes that state with the broker's fill
+      figures and order id.
+    * Otherwise it becomes OPERATOR_CLOSED: the ledger no longer describes
+      the order, and any shares it bought are the operator's to manage. The
+      broker's answer and the remaining problems are in the event.
+
+    Both release the reservation. A working order, a 404 or a failed read is
+    refused and recorded.
     """
     _require_operator(policy, by)
     if not isinstance(reason, str) or not reason.strip():
@@ -384,9 +414,8 @@ def resolve_conflict(ledger: ExecutionLedger, broker: PaperBroker, policy: Execu
         refused = "the broker answers 404; a conflict is not settled without the order"
     except BrokerUnavailable as exc:
         refused = f"the broker read failed ({exc.kind}); nothing is concluded"
-    target = BROKER_TO_LEDGER.get(order.status) if order is not None else None
-    if order is not None and target not in ("FILLED", "CANCELED", "EXPIRED", "REJECTED"):
-        refused = f"the broker order is {order.status}; it must be final (filled, canceled, expired, rejected)"
+    if order is not None and order.status not in _FINAL_BROKER_STATUSES:
+        refused = f"the broker order is {order.status}; it must be final ({', '.join(sorted(_FINAL_BROKER_STATUSES))})"
     detail = {"by": by, "reason": reason}
     if order is not None:
         detail.update({"broker_status": order.status, "broker_order_id": order.broker_order_id,
@@ -395,9 +424,21 @@ def resolve_conflict(ledger: ExecutionLedger, broker: PaperBroker, policy: Execu
         if refused:
             ledger.note(db, intent_id, now, "conflict_resolution_refused", {**detail, "refused": refused})
         else:
-            ledger.record_broker(db, intent_id, now, to=target, kind="resolved_conflict", detail=detail,
-                                 broker_order_id=None, fields={"broker_status": order.status,
-                                                               "broker_updated_at": order.updated_at})
+            target, problems = (("CONFLICT", ["replaced"]) if order.status in UNEXPECTED_STATUSES
+                                else _target(intent, order))
+            if not problems and target in ("FILLED", "CANCELED", "EXPIRED", "REJECTED"):
+                ledger.record_broker(
+                    db, intent_id, now, to=target, kind=CONFLICT_EXIT_KIND, detail=detail,
+                    broker_order_id=order.broker_order_id,
+                    fields={"broker_status": order.status, "filled_qty": _plain(order.filled_qty),
+                            "filled_avg_price": _plain(order.filled_avg_price), "broker_updated_at": order.updated_at},
+                )
+            else:
+                ledger.record_broker(
+                    db, intent_id, now, to="OPERATOR_CLOSED", kind=CONFLICT_EXIT_KIND,
+                    detail={**detail, "still_conflicting": problems or [f"broker status {order.status}"]},
+                    broker_order_id=None, fields={"broker_status": order.status, "broker_updated_at": order.updated_at},
+                )
     if refused:
         raise LifecycleError(refused)
     return ledger.intent(intent_id)

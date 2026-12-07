@@ -149,7 +149,12 @@ class FakePaperBroker:
         self.calls.append("list")
         if self.listing_down:
             raise BrokerUnavailable("incomplete_listing", "more than 20 pages")
-        return [parse_order(p) for p in self.orders.values()]
+        out = []
+        for payload in self.orders.values():
+            submitted = datetime.fromisoformat(payload["submitted_at"].replace("Z", "+00:00"))
+            if after < submitted <= until:
+                out.append(parse_order(payload))
+        return out
 
     def cancel_order(self, broker_order_id: str) -> CancelAnswer:
         self.calls.append(f"cancel:{broker_order_id}")

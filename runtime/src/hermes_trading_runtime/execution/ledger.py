@@ -42,8 +42,10 @@ NOT_FOUND is only reached through ``lifecycle.resolve_not_found``: an
 operator's decision backed by a 404, a complete order listing without the
 order, and the end of the order's New York day. A 404 alone never gets
 there. CONFLICT leaves only through ``lifecycle.resolve_conflict`` (an
-operator, and a fresh broker read showing the order in a final state). The
-final states have no way out.
+operator, and a fresh broker read showing the order in a final state): to
+FILLED, CANCELED, EXPIRED or REJECTED when the order matches the intent
+again, otherwise to OPERATOR_CLOSED. ``move`` and ``record_broker`` refuse
+any other way out of CONFLICT. The final states have no way out.
 """
 from __future__ import annotations
 
@@ -70,12 +72,14 @@ MARKET_TZ = ZoneInfo("America/New_York")
 
 STATUSES = (
     "PREPARED", "SUBMITTING", "SUBMITTED", "SUBMIT_UNKNOWN", "ABANDONED",
-    "PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED", "REJECTED", "NOT_FOUND", "CONFLICT",
+    "PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED", "REJECTED", "NOT_FOUND", "CONFLICT", "OPERATOR_CLOSED",
 )
 RESERVING = ("PREPARED", "SUBMITTING", "SUBMITTED", "SUBMIT_UNKNOWN", "PARTIALLY_FILLED", "CONFLICT")
 # Intents whose broker state the lifecycle still follows.
 UNSETTLED = ("SUBMITTING", "SUBMITTED", "SUBMIT_UNKNOWN", "PARTIALLY_FILLED")
-FINAL = ("ABANDONED", "FILLED", "CANCELED", "EXPIRED", "REJECTED", "NOT_FOUND")
+FINAL = ("ABANDONED", "FILLED", "CANCELED", "EXPIRED", "REJECTED", "NOT_FOUND", "OPERATOR_CLOSED")
+# The only event kind that may move an intent out of CONFLICT (lifecycle.resolve_conflict).
+CONFLICT_EXIT_KIND = "resolved_conflict"
 _BROKER_STATES = ("PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED", "REJECTED", "CONFLICT")
 TRANSITIONS = {
     ("PREPARED", "SUBMITTING"),
@@ -97,6 +101,7 @@ TRANSITIONS = {
     ("CONFLICT", "CANCELED"),
     ("CONFLICT", "EXPIRED"),
     ("CONFLICT", "REJECTED"),
+    ("CONFLICT", "OPERATOR_CLOSED"),
 }
 _BROKER_COLUMNS = ("broker_status", "filled_qty", "filled_avg_price", "broker_updated_at")
 _TERMS = (
@@ -455,6 +460,7 @@ class ExecutionLedger:
             raise LedgerError(f"no intent {intent_id}")
         if (current["status"], to) not in TRANSITIONS:
             raise LedgerError(f"intent {intent_id} is {current['status']}; cannot move to {to}")
+        _check_conflict_exit(current["status"], to, kind)
         db.execute(
             "UPDATE intents SET status = ?, status_at = ?, broker_order_id = COALESCE(?, broker_order_id), detail = ? "
             "WHERE intent_id = ?",
@@ -477,6 +483,7 @@ class ExecutionLedger:
             raise LedgerError(f"no intent {intent_id}")
         if to != current["status"] and (current["status"], to) not in TRANSITIONS:
             raise LedgerError(f"intent {intent_id} is {current['status']}; cannot move to {to}")
+        _check_conflict_exit(current["status"], to, kind)
         sets = ", ".join(f"{c} = ?" for c in fields)
         db.execute(
             f"UPDATE intents SET status = ?, status_at = ?, broker_order_id = COALESCE(?, broker_order_id), "  # noqa: S608
@@ -499,6 +506,11 @@ class ExecutionLedger:
         with self.tx() as db:
             self.move(db, intent_id, "ABANDONED", now, "abandoned", {"by": by, "reason": reason})
         return self.intent(intent_id)
+
+
+def _check_conflict_exit(frm: str, to: str, kind: str) -> None:
+    if frm == "CONFLICT" and to != "CONFLICT" and kind != CONFLICT_EXIT_KIND:
+        raise LedgerError("an intent leaves CONFLICT only through lifecycle.resolve_conflict")
 
 
 def parse_iso(text: str) -> datetime:
