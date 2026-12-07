@@ -342,7 +342,8 @@ def test_latest_without_timestamp_is_unknown_freshness(state):
 def _bars(state: Path, feed: str, adjustment: str = "split", bars=None):
     fake = FakeAlpaca({"/v2/stocks/bars": bars_route(bars)})
     return fetch(state, fake, MarketDataRequest(operation="bars", symbols=("FICTA",), timeframe="1Day",
-                                                start=datetime(2026, 12, 1, tzinfo=timezone.utc)),
+                                                start=datetime(2026, 12, 1, tzinfo=timezone.utc),
+                                                end=datetime(2026, 12, 3, tzinfo=timezone.utc)),
                  settings=md(feed=feed, adjustment=adjustment))
 
 
@@ -542,6 +543,34 @@ def test_gap_between_capture_windows_is_refused_and_windows_are_reported(state):
         verified_ohlcv([jan, mar], "FICTA")
 
 
+def test_open_ended_or_unfinished_windows_are_not_verified(state):
+    fake = FakeAlpaca()
+    open_ended = fetch(state, fake, MarketDataRequest(operation="bars", symbols=("FICTA",), timeframe="1Day",
+                                                      start=datetime(2026, 12, 1, tzinfo=timezone.utc)))
+    with pytest.raises(NotVerifiedOhlcv, match="no end"):
+        verified_ohlcv([open_ended], "FICTA")
+    # Ends after the capture ran (NOW): the last bar may still be forming.
+    future = fetch(state, fake, MarketDataRequest(operation="bars", symbols=("FICTA",), timeframe="1Day",
+                                                  start=datetime(2026, 12, 1, tzinfo=timezone.utc),
+                                                  end=NOW + timedelta(hours=1)))
+    with pytest.raises(NotVerifiedOhlcv, match="unfinished"):
+        verified_ohlcv([future], "FICTA")
+    # On a delayed feed the end must also be older than the declared delay.
+    delayed = fetch(state, fake, MarketDataRequest(operation="bars", symbols=("FICTA",), timeframe="1Day",
+                                                   start=datetime(2026, 12, 1, tzinfo=timezone.utc),
+                                                   end=NOW - timedelta(minutes=5)),
+                    settings=md(feed="delayed_sip"))
+    with pytest.raises(NotVerifiedOhlcv, match="unfinished"):
+        verified_ohlcv([delayed], "FICTA")
+
+
+def test_not_entitled_does_not_claim_unread_pages(state):
+    fake = FakeAlpaca({"/v2/stocks/bars": SIP_NOT_ENTITLED})
+    result = fetch(state, fake, settings=md(feed="sip"))
+    assert result.status == "not_entitled"
+    assert "not_reached_symbols" not in result.manifest
+
+
 def _rewrite_manifest(capture_dir: Path, change) -> None:
     path = capture_dir / "manifest.json"
     data = json.loads(path.read_text())
@@ -560,6 +589,10 @@ def _rewrite_manifest(capture_dir: Path, change) -> None:
         (lambda m: m.update(pages=5), "page"),
         (lambda m: m["files"][0].pop("sha256"), "hash"),
         (lambda m: m.pop("provider"), "provider"),
+        (lambda m: m.update(timeframe="1Hour"), "timeframe"),
+        (lambda m: m.update(start="2026-11-01T00:00:00Z"), "start"),
+        (lambda m: m.update(end="2026-12-04T00:00:00Z"), "end"),
+        (lambda m: m.update(symbols=["FICTB"]), "symbols"),
     ],
 )
 def test_reload_cross_checks_the_manifest(state, change, needle):

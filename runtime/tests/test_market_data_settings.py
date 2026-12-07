@@ -230,7 +230,7 @@ def test_doctor_survives_a_bad_check_time(env, tmp_path, checked_at):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
-def test_doctor_names_the_owner_when_the_result_is_private(env, tmp_path):
+def test_doctor_explains_an_unreadable_result(env, tmp_path):
     path = _with_feed(env, tmp_path)
     _save(path)
     path.chmod(0o000)
@@ -238,7 +238,19 @@ def test_doctor_names_the_owner_when_the_result_is_private(env, tmp_path):
         check = _by_name(run_doctor(env))["market_data_entitlement"]
     finally:
         path.chmod(0o600)
-    assert check.status is Status.WARN and "another user" in check.detail
+    assert check.status is Status.WARN and "owned by this user but not readable" in check.detail
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root traverses any directory")
+def test_doctor_says_when_a_directory_on_the_way_is_closed(env, tmp_path):
+    path = _with_feed(env, tmp_path)
+    _save(path)
+    path.parent.chmod(0o000)
+    try:
+        check = _by_name(run_doctor(env))["market_data_entitlement"]
+    finally:
+        path.parent.chmod(0o700)
+    assert check.status is Status.WARN and "directory on the way" in check.detail
 
 
 # -- CLI ---------------------------------------------------------------------

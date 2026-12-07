@@ -36,7 +36,8 @@ that names the configured feed (see `docs/10-runtime-integration.md`,
 4. Still as the broker adapter's user, with the same
    `HERMES_TRADING_STATE_DIR`, `hermes-trading doctor`: `market_data` and
    `market_data_entitlement` match what step 1 saved. Then as the research
-   user: `market_data_entitlement` is `WARN` ("belongs to another user") or
+   user: `market_data_entitlement` is `WARN` (names the owner, or a closed
+   directory) or
    `NOT_CONFIGURED`, because the saved result is private to the broker user.
 5. Note for the open questions: what Alpaca returns for an empty window
    (`bars: {}` or `null`), whether whole-number prices arrive as JSON

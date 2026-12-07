@@ -413,6 +413,23 @@ def _market_data_checks(env: Mapping[str, str]) -> list[Check]:
     return checks
 
 
+def _owner_note(path: Path) -> str:
+    """Who owns an unreadable file, as far as this user can tell."""
+    try:
+        uid = path.stat().st_uid
+    except OSError:
+        return "not readable by this user (a directory on the way is closed; likely the broker adapter's)"
+    if uid == os.geteuid():
+        return "owned by this user but not readable (check its mode)"
+    try:
+        import pwd
+
+        who = pwd.getpwuid(uid).pw_name
+    except (ImportError, KeyError):
+        who = f"uid {uid}"
+    return f"owned by another user ({who}) and not readable here"
+
+
 def _entitlement_check(env: Mapping[str, str], settings) -> Check:  # noqa: ANN001 - MarketDataSettings
     name = "market_data_entitlement"
     how = "run `hermes-trading alpaca market-data check` as the broker adapter's user"
@@ -428,8 +445,8 @@ def _entitlement_check(env: Mapping[str, str], settings) -> Check:  # noqa: ANN0
                      f"feed {settings.feed} not checked yet in {state_dir}; {how}. Doctor reads no keys. "
                      "The result is private to the user who ran the check: run doctor as that user to see it")
     except PermissionError:
-        return Check(name, Status.WARN, f"{path} belongs to another user (the broker adapter's); "
-                                        "run doctor as that user to see the saved result")
+        return Check(name, Status.WARN, f"{path} is {_owner_note(path)}; "
+                                        "run doctor as the user who ran the check to see the saved result")
     except (OSError, ValueError) as exc:
         return Check(name, Status.WARN, f"{path} is unreadable ({exc.__class__.__name__}); {how}")
     if not isinstance(saved, dict):

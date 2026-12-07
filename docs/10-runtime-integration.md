@@ -805,14 +805,18 @@ errors).
 bar series. It accepts only complete bars captures with one provider, feed,
 adjustment and timeframe; the same bar with different values in two
 captures is refused, and so is a bar without a valid `t` or with `o`, `h`,
-`l`, `c` or `v` missing. Capture windows must overlap or touch: a gap
-between them is refused, not hidden. The series lists each source window
+`l`, `c` or `v` missing. Each capture needs an explicit end that had
+already passed when it ran (minus the feed's declared delay), so no bar in
+it was still forming; an open-ended capture is refused. Capture windows
+must overlap or touch: a gap between them is refused, not hidden (this is
+conservative: windows that touch only outside market hours are refused too). The series lists each source window
 (start, end, feed profile, key environment) and its overall start and end. A latest quote is not a bar. An account capture is not
 market data: a position's `current_price` and `market_value` are account
 valuation, and `load_market_data_capture` refuses an account capture
 directory. Reading a capture back (`load_market_data_capture`) re-checks
 every page's hash and that each page's recorded request matches the
-manifest (path, feed, adjustment, page count, plain file names). That
+manifest (path, feed, adjustment, symbols, timeframe, start, end, page
+count, plain file names). That
 catches damaged or mismatched files; it is not tamper-proof against someone
 who can rewrite both the pages and the manifest.
 
@@ -851,8 +855,8 @@ Doctor still reads no keys and opens no connection.
 
 `entitlement.json` is written by the broker adapter's user and is private
 to it (0600 in 0700 directories), like the captures. Doctor run as the
-research user therefore reports `WARN` ("belongs to another user") when it
-points at the same state dir, or `NOT_CONFIGURED` when it uses its own.
+research user therefore reports `WARN` (naming the owner, or saying a
+directory on the way is closed) when it points at the same state dir, or `NOT_CONFIGURED` when it uses its own.
 To see the saved result, run doctor as the broker adapter's user with the
 same `HERMES_TRADING_STATE_DIR`.
 

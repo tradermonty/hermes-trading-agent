@@ -34,7 +34,7 @@ import secrets
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -348,7 +348,7 @@ def _summarise(manifest: dict, records: dict[str, list[dict]], received: dict[st
     absent = [s for s in manifest["symbols"] if s not in records]
     if status == "complete":
         manifest["missing_symbols"] = absent  # every page read: Alpaca returned nothing for these
-    else:
+    elif status == "partial":
         manifest["not_reached_symbols"] = absent  # may be on pages that were never read
     for sym, rows in records.items():
         manifest["per_symbol"][sym] = {"records": len(rows), "first_t": rows[0]["t"] if rows else None,
@@ -499,6 +499,15 @@ def _check_entry(manifest: dict, entry: object, path_expected: str) -> str:
     if manifest.get("operation") == "bars" and query.get("adjustment") != [manifest.get("adjustment")]:
         raise NotVerifiedOhlcv(f"{name}: requested adjustment {query.get('adjustment')} does not match the "
                                f"manifest adjustment {manifest.get('adjustment')!r}")
+    symbols = manifest.get("symbols")
+    if query.get("symbols") != [",".join(symbols) if isinstance(symbols, list) else None]:
+        raise NotVerifiedOhlcv(f"{name}: requested symbols {query.get('symbols')} do not match the manifest")
+    if manifest.get("operation") == "bars":
+        for key in ("timeframe", "start", "end"):
+            want = manifest.get(key)
+            if query.get(key) != ([want] if want is not None else None):
+                raise NotVerifiedOhlcv(f"{name}: requested {key} {query.get(key)} does not match the "
+                                       f"manifest {key} {want!r}")
     return name
 
 
@@ -553,10 +562,26 @@ def load_market_data_capture(capture_dir: Path) -> MarketDataResult:
 
 
 def _window(m: dict) -> tuple[datetime, datetime]:
+    """The capture's request window. It must have an explicit end that had already
+    passed (allowing for the feed's declared delay) when the capture started, so
+    every bar in it was closed and nothing at the end is silently missing."""
     start = parse_timestamp(m.get("start"))
-    end = parse_timestamp(m.get("end")) or parse_timestamp(m.get("started_at"))
-    if start is None or end is None:
+    end = parse_timestamp(m.get("end"))
+    started = parse_timestamp(m.get("started_at"))
+    if start is None or started is None:
         raise NotVerifiedOhlcv(f"capture {m.get('capture_id')} has no usable start/end window")
+    if end is None:
+        raise NotVerifiedOhlcv(
+            f"capture {m.get('capture_id')} has no end: an open-ended read can hold an unfinished last bar "
+            "and its coverage is unknown; capture with an explicit --end"
+        )
+    delay = (m.get("feed_profile") or {}).get("declared_delay_seconds") or 0
+    available = started - timedelta(seconds=delay)
+    if end > available:
+        raise NotVerifiedOhlcv(
+            f"capture {m.get('capture_id')} ends at {_iso(end)}, after the data available when it ran "
+            f"({_iso(available)}); its last bar may be unfinished"
+        )
     return start, end
 
 
@@ -604,7 +629,6 @@ def verified_ohlcv(results: Sequence[object], symbol: str) -> dict:
             bars[row["t"]] = row
         start, end = _window(m)
         windows.append({"capture_id": m["capture_id"], "start": _iso(start), "end": _iso(end),
-                        "end_source": "request" if m.get("end") else "started_at",
                         "feed_profile": m.get("feed_profile"),
                         "credentials_environment": m.get("credentials_environment"), "_s": start, "_e": end})
     windows.sort(key=lambda w: w["_s"])
