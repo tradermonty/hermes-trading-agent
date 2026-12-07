@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Fix (FIX-R1, review of `fc9e362` finding 1):** a memory call whose source fills are no longer all linked to its thesis alone is held, checked fill by fill. Before, a 4 + 6 share entry still sent 10 shares to trader-memory-core after the 6-share fill's link was retracted, because the check took the union of the fills' theses. The hold reason names the fill and says to `memory drop` the call and plan again.
+- **Fix (FIX-R1, review of `fc9e362` finding 2):** `memory apply` and `memory status` no longer stop with `decimal.InvalidOperation` after a stop between the final (full-exit) trim and its record. A remaining share count of 0 was read as missing; 0 and a missing value are now told apart, and the read-back settles the trim as `applied`. Checked against the pinned trader-memory-core as well.
 - Reconcile PR #3 input-freshness rules with the merged morning/evening provenance contract: shared table and status vocabulary, timestamp/calendar semantics, current-format acceptance audit, and exact-source snapshots for historical inference evidence.
 
 ### HERMES-05b: broker fills to the trader-memory-core lifecycle

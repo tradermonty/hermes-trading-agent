@@ -760,3 +760,79 @@ def test_newer_unusable_capture_makes_positions_stale(world):
     (group,) = mb.status(world.store, world.memory)["groups"]
     assert group["status"] == "unverifiable"
     assert any("may be out of date" in r for r in group["unverified_because"])
+
+
+# -- code review of main fc9e362 (FIX-R1) -------------------------------------------------
+
+
+def test_retracting_one_fill_link_holds_the_entry_derived_from_both(world):
+    # Review finding 1: 4 + 6 shares linked fill by fill, an entry of 10 derived,
+    # then the 6-share link retracted. The old union check still saw {TH} and sent 10.
+    world.capture(orders=[order(ORDER_A, qty="10", filled="10", status="filled")], activities=ENTRY_FILLS)
+    world.link(("fill", f"{SCOPE}/f-1"), ("thesis", TH))
+    six = world.store.link(("fill", f"{SCOPE}/f-2"), ("thesis", TH), created_by="operator")
+    assert mb.plan(world.store).created == [ENTRY]
+    assert world.ops()[ENTRY] == "pending"
+    world.store.retract_link(six["link_id"], retracted_by="operator", note="belongs elsewhere")
+    report = mb.plan(world.store)
+    assert [u["fill"] for u in report.unassigned] == [f"{SCOPE}/f-2"]
+    assert world.ops()[ENTRY] == "normalized"
+    result = mb.apply(world.store, world.memory)
+    assert world.memory.calls == []
+    (held,) = [h for h in result.held if h["op"] == ENTRY]
+    assert f"{SCOPE}/f-2" in held["reason"]
+    assert "memory drop" in held["reason"]
+    # Dropping it and planning again derives nothing from the 4 shares alone.
+    mb.drop(world.store, ENTRY, by="operator")
+    again = mb.plan(world.store)
+    assert again.created == []
+    assert "only 4 of the 10" in again.held[0]["reason"]
+
+
+def test_retracting_a_trim_fill_link_holds_the_trim(world):
+    entered(world)
+    world.capture(orders=[sell_order(ORDER_SELL, qty="3", filled="3")],
+                  activities=[fill("s-1", order_id=ORDER_SELL, side="sell", qty="3", when="2026-12-03T15:00:00Z")])
+    link = world.store.link(("fill", f"{SCOPE}/s-1"), ("thesis", TH), created_by="operator")
+    mb.plan(world.store)
+    world.store.retract_link(link["link_id"], retracted_by="operator")
+    mb.apply(world.store, world.memory)
+    assert [c[0] for c in world.memory.calls] == ["open_position"]
+    assert world.ops()[f"{TH}:trim:{SCOPE}/s-1"] == "normalized"
+
+
+def _sold_out(world: World) -> None:
+    entered(world)
+    world.capture(orders=[sell_order(ORDER_SELL, qty="10", filled="10")],
+                  activities=[fill("s-1", order_id=ORDER_SELL, side="sell", qty="10", price="14",
+                                   when="2026-12-03T15:00:00Z")], positions=[])
+    world.link(("order", ORDER_SELL), ("thesis", TH))
+    mb.plan(world.store)
+    world.memory.stop_after = 2  # the trim that sells the rest is written, then the process stops
+    with pytest.raises(Stop):
+        mb.apply(world.store, world.memory)
+    assert world.ops()[f"{TH}:trim:{SCOPE}/s-1"] == "in_flight"
+    assert world.memory.theses[TH]["status"] == "CLOSED"
+
+
+@pytest.mark.parametrize("first", ["apply", "status"])
+def test_stop_after_the_full_exit_recovers(world, first):
+    # Review finding 2: shares_remaining 0 after the full exit was read as missing (NaN).
+    _sold_out(world)
+    if first == "apply":
+        result = mb.apply(world.store, world.memory)
+        assert result.recovered[0]["state"] == "applied"
+    report = mb.status(world.store, world.memory)
+    assert world.ops()[f"{TH}:trim:{SCOPE}/s-1"] == "applied"
+    assert [c[0] for c in world.memory.calls] == ["open_position", "trim"]
+    (group,) = report["groups"]
+    assert group["memory_qty"] == "0"
+    assert group["status"] == "matched", group
+
+
+def test_missing_shares_remaining_after_a_trim_is_not_applied(world):
+    # None (missing) and 0 are different: a thesis without shares_remaining is not this trim's result.
+    _sold_out(world)
+    del world.memory.theses[TH]["position"]["shares_remaining"]
+    result = mb.apply(world.store, world.memory)
+    assert result.recovered[0]["state"] == "unknown"
