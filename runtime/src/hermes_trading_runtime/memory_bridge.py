@@ -477,9 +477,13 @@ def _refresh_holds(store: Store, result: Plan) -> None:
             result.promoted.append(op["op_key"])
 
 
-def _attributed_to(store: Store, op: dict) -> set[str] | None:
-    """Theses the op's source fills are linked to now (None: a fill is gone)."""
-    found: set[str] = set()
+def _attribution_problem(store: Store, op: dict) -> str | None:
+    """Why the op's source fills no longer all belong to its thesis alone; None when each one does.
+
+    Checked fill by fill: the call carries the quantity of every source fill,
+    so one fill that lost its link (or gained a second thesis) makes the
+    whole call wrong, even when the other fills still point at the thesis.
+    """
     scope = op["scope"]
     for key in json.loads(op["source_fills"]):
         fill_id = key.rsplit("/", 1)[1]
@@ -489,17 +493,27 @@ def _attributed_to(store: Store, op: dict) -> set[str] | None:
                                  "f.provider || '/' || f.environment || '/' || f.account_id = ? AND f.fill_id = ?",
                                  (scope, fill_id)).fetchone()
         if row is None:
-            return None
-        fill = Fill(key=key, scope=scope, fill_id=fill_id, order_id=row["order_id"],
-                    root_order=f"{scope}/{row['parent_order_id'] or row['order_id']}", symbol=op["symbol"],
-                    side="", qty=Decimal(0), price=Decimal(0), time="", seq="")
-        found |= _theses_for(store, fill)
-    return found
+            return (f"source fill {key} is no longer in the store; this call was derived with it. Held: check "
+                    "the store, then `memory drop` this call and run `memory plan` again")
+        else:
+            fill = Fill(key=key, scope=scope, fill_id=fill_id, order_id=row["order_id"],
+                        root_order=f"{scope}/{row['parent_order_id'] or row['order_id']}", symbol=op["symbol"],
+                        side="", qty=Decimal(0), price=Decimal(0), time="", seq="")
+            theses = _theses_for(store, fill)
+            if theses == {op["thesis_id"]}:
+                continue
+            problem = ("has no thesis link any more (the link was retracted)" if not theses
+                       else f"is linked to {', '.join(sorted(theses))}, not to this thesis alone")
+        return (f"source fill {key} {problem}; this call was derived with it and would send its quantity. "
+                "Held: `memory drop` this call and run `memory plan` again to derive it from the current "
+                "links (or restore the link)")
+    return None
 
 
 def _precondition(store: Store, op: dict) -> str | None:
-    if _attributed_to(store, op) != {op["thesis_id"]}:
-        return "the fill is no longer linked to this thesis alone (a link was retracted or another was added)"
+    problem = _attribution_problem(store, op)
+    if problem:
+        return problem
     group = _group_hold(store, op["thesis_id"], op["scope"], op["symbol"])
     if group:
         return group
@@ -551,10 +565,12 @@ def _expected_effect(op: dict, before: dict, after: dict) -> bool:
                 and _num((after.get("entry") or {}).get("actual_price")) == _num(float(args["price"]))
                 and _num(pos.get("shares")) == _num(float(args["shares"])))
     before_left = _num((before.get("position") or {}).get("shares_remaining"))
+    after_left = _num(pos.get("shares_remaining"))  # 0 after the full exit is a value, not a missing one
     sold = _num(float(args["shares_sold"]))
+    if before_left is None or after_left is None or sold is None:
+        return False
     return (_num(last.get("shares_sold")) == sold and _num(last.get("price")) == _num(float(args["price"]))
-            and before_left is not None and sold is not None
-            and abs((before_left - sold) - (_num(pos.get("shares_remaining")) or Decimal("NaN"))) < Decimal("1e-8"))
+            and abs((before_left - sold) - after_left) < Decimal("1e-8"))
 
 
 def _reconcile(store: Store, client: MemoryClient, op: dict, *, actor: str) -> tuple[str, str]:
@@ -645,6 +661,13 @@ def _apply_one(store: Store, client: MemoryClient, op: dict, report: ApplyReport
     if ticker != op["symbol"].upper():
         return _hold_on_memory(store, op, f"thesis ticker {ticker or '(none)'} is not the fill symbol "
                                           f"{op['symbol']}; check the link", report)
+    # Links can change from another process (store CLI) since the last refresh; check again just before sending.
+    reason = _precondition(store, op)
+    if reason:
+        with store.tx() as db:
+            _set_state(store, db, op["op_key"], "normalized", actor="apply", hold_reason=reason, hold_source="plan")
+        report.held.append({"op": op["op_key"], "reason": reason})
+        return "normalized"
     outcome = _thesis_problem(op, args, before)
     if outcome:
         state, problem = outcome
