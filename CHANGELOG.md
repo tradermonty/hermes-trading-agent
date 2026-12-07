@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Fix (FIX-R4, review of `fc9e362` finding 6):** `cron-setup/create_cron_jobs.py` finds the default `jobs.json` when run inside a Hermes profile. There `HERMES_HOME` is the profile directory, and the old default appended `profiles/<profile>` to it again and stopped with exit 4. The root is now resolved with Hermes' own rules (`get_default_hermes_root()`), for `~/.hermes` and custom roots alike, and the `default` profile maps to the root. New tests run the sync without `--jobs-file`.
 - Reconcile PR #3 input-freshness rules with the merged morning/evening provenance contract: shared table and status vocabulary, timestamp/calendar semantics, current-format acceptance audit, and exact-source snapshots for historical inference evidence.
 
 ### HERMES-05b: broker fills to the trader-memory-core lifecycle

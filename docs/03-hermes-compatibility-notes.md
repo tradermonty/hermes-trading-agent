@@ -114,6 +114,21 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Restore `HOME`/`PATH` from saved originals in cleanup (otherwise subsequent phases run against a deleted HOME).
 
+### `HERMES_HOME` is the root or a profile directory (v0.17.0)
+
+`HERMES_HOME` means different things depending on where a command runs. In an ordinary shell it is unset (Hermes uses `~/.hermes`) or set to the Hermes root. Inside a profile it is the selected profile directory: `hermes -p <name>` and the profile wrapper (`exec <path to hermes> -p <target profile> "$@"`, `hermes_cli/profiles.py`, `create_wrapper_script()`) set it to `<root>/profiles/<name>` before anything else is imported (`hermes_cli/main.py`, `_apply_profile_override()`; `hermes_cli/profiles.py`, `resolve_profile_env()`), and that value is inherited by the agent's terminal. A profile's cron jobs are in `<that directory>/cron/jobs.json` (`cron/jobs.py`: `CRON_DIR = HERMES_DIR / "cron"`).
+
+Hermes finds the root again from `HERMES_HOME` with `hermes_constants.get_default_hermes_root()`:
+
+- unset: `~/.hermes`;
+- a path under `~/.hermes` (the root itself, or `~/.hermes/profiles/<name>`): `~/.hermes`;
+- a path elsewhere whose parent directory is named `profiles` (for example `/opt/data/profiles/<name>` in Docker): the parent's parent;
+- any other path (for example `/opt/data`): `HERMES_HOME` itself.
+
+A profile name is normalised (`normalize_profile_name()`: `default` in any case, other names lower-cased) and then maps to `<root>/profiles/<name>`, with `default` mapping to the root itself (`hermes_cli/profiles.py`, `get_profile_dir()`). Read from the Hermes v0.17.0 source (`hermes_constants.py`, `hermes_cli/profiles.py`, `cron/jobs.py`) on 2026-12-06; no Hermes command was run for this note.
+
+Up to `fc9e362`, `cron-setup/create_cron_jobs.py` built its default jobs file as `$HERMES_HOME/profiles/<profile>/cron/jobs.json`. Run from a terminal inside the profile, that looked for `.../profiles/<profile>/profiles/<profile>/cron/jobs.json` and stopped with exit 4. FIX-R4 resolves the root with the same rules (POSIX layout only; the native Windows home under `%LOCALAPPDATA%` is not handled). If the resolved profile directory does not exist, an apply run still stops with exit 4 and changes nothing; pass `--jobs-file <profile dir>/cron/jobs.json` in that case. `tests/test_cron_jobs_default_path.py` covers the default path for `HERMES_HOME` unset, the root, the selected profile, another profile, and a custom root, against the fake Hermes CLI.
+
 ### `profile update` replaces every shipped top-level directory (v0.17.0)
 
 `hermes_cli/profile_distribution.py::_copy_dist_payload` copies **every** top-level entry of the staged repo into the profile, not only `distribution_owned`, skipping only Hermes' user-owned names (`.env`, `auth.json`, `memories/`, `sessions/`, `state.db`, `logs/`, …). An existing directory of the same name is removed with `shutil.rmtree` before the copy. Consequences:
