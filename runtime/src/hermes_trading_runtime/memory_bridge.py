@@ -40,7 +40,13 @@ Three steps, each safe to repeat:
 ``status``
     Compares, per account and symbol, the broker position of the latest
     complete capture, the thesis in memory and the attributed fills, and
-    says ``matched`` only when every input is present and agrees.
+    says ``matched`` only when every input is present and agrees. Every
+    account with an attributable capture is covered; holdings with no
+    managed thesis are listed as unmanaged, never tied to a thesis.
+
+A fill whose broker data conflicts (same id, different content) is held at
+every step until a person records which version is right (see
+:func:`unsettled_conflicts`).
 
 States (work order terms): a fill row in the store is *captured*; an op row
 is *normalized* (``normalized`` while a precondition is missing, ``pending``
@@ -76,6 +82,9 @@ ACCOUNT_BINDING_NOTE = (
     "trader-memory-core has no account binding or complete export (CTS #493): which account a thesis "
     "belongs to comes from the operator's links in this store, not from memory"
 )
+# Event kind (``hermes-trading store event record --kind``) of an operator's decision on a
+# store conflict: which version of a fill (or order parent) the broker really reported.
+CONFLICT_RESOLUTION_KIND = "conflict-resolution"
 
 
 class BridgeBusy(StoreError):
@@ -188,6 +197,75 @@ def _theses_for(store: Store, fill: Fill) -> set[str]:
             elif link["kind"] == "ticket" and kind == "order":
                 found.update(x["id"] for x in store.links_of("ticket", link["id"]) if x["kind"] == "thesis")
     return found
+
+
+def unsettled_conflicts(store: Store) -> dict[tuple[str, str], str]:
+    """(conflict kind, identity) → why data under it must not be used yet.
+
+    Ingest keeps the first version of a fill (or an order's parent) in its
+    row and every other version in ``conflicts``; both stay. Which one the
+    broker really meant is not known until an operator records a decision
+    as an event of kind :data:`CONFLICT_RESOLUTION_KIND` whose payload names
+    the version to keep and every other version seen::
+
+        {"conflict_kind": "fill", "identity": "<provider/environment/account/fill_id>",
+         "keep_sha256": "<sha>", "rejected_sha256": ["<sha>", ...], "by": "<person>"}
+
+    A decision covers only the versions it names: a version seen later opens
+    the conflict again. Rows are immutable, so a decision for a version other
+    than the stored one still holds: that data has to go to memory by hand.
+    """
+    decisions: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for ev in store.conn.execute("SELECT payload FROM events WHERE kind = ? ORDER BY recorded_at, event_key",
+                                 (CONFLICT_RESOLUTION_KIND,)):
+        try:
+            payload = json.loads(ev["payload"])
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and isinstance(payload.get("conflict_kind"), str) \
+                and isinstance(payload.get("identity"), str):
+            decisions[(payload["conflict_kind"], payload["identity"])].append(payload)
+    seen: dict[tuple[str, str], dict[str, set[str]]] = defaultdict(lambda: {"kept": set(), "seen": set()})
+    for row in store.conn.execute("SELECT kind, identity, kept_sha256, seen_sha256 FROM conflicts"):
+        versions = seen[(row["kind"], row["identity"])]
+        versions["kept"].add(row["kept_sha256"])
+        versions["seen"].add(row["seen_sha256"])
+    out: dict[tuple[str, str], str] = {}
+    for (kind, identity), versions in sorted(seen.items()):
+        every = versions["kept"] | versions["seen"]
+        (kept,) = versions["kept"] if len(versions["kept"]) == 1 else (None,)
+        outcome = None
+        for d in decisions[(kind, identity)]:
+            keep = d.get("keep_sha256")
+            rejected = d.get("rejected_sha256")
+            if isinstance(keep, str) and isinstance(rejected, list) and keep in every \
+                    and every - {keep} <= {r for r in rejected if isinstance(r, str)}:
+                outcome = keep  # the latest decision that covers every version seen so far
+        if outcome is not None and outcome == kept:
+            continue
+        if outcome is not None:
+            out[(kind, identity)] = (
+                f"{kind} {identity}: the recorded {CONFLICT_RESOLUTION_KIND} keeps a version seen later "
+                f"({outcome}), but the stored row keeps the first one and cannot change. Held: record this "
+                "in trader-memory-core by hand (CTS thesis_store.py), `memory drop` the call, and leave the "
+                "link off the fill")
+            continue
+        out[(kind, identity)] = (
+            f"{kind} {identity} has conflicting broker data (stored {kept}; also seen "
+            f"{', '.join(sorted(versions['seen']))}); which one is right is not settled. Held: check the broker, "
+            f"then record the decision with `hermes-trading store event record --kind {CONFLICT_RESOLUTION_KIND}` "
+            '(payload {"conflict_kind", "identity", "keep_sha256", "rejected_sha256": [...], "by"}; '
+            "see `store trace`)")
+    return out
+
+
+def _fill_conflict(conflicts: dict[tuple[str, str], str], fill: Fill) -> str | None:
+    """Why *fill* rests on unsettled conflicting data: its own content, or its order's parent."""
+    for ref in (("fill", fill.key), ("order_parent", f"{fill.scope}/{fill.order_id}"),
+                ("order_parent", fill.root_order)):
+        if ref in conflicts:
+            return conflicts[ref]
+    return None
 
 
 def _live_ops(store: Store, where: str = "", args: tuple = ()) -> list[dict]:
@@ -318,6 +396,7 @@ def _derive_key(store: Store, base: str) -> str:
 
 def _plan(store: Store) -> Plan:
     result = Plan()
+    conflicts = unsettled_conflicts(store)
     by_group: dict[tuple[str, str], list[Fill]] = defaultdict(list)
     group_theses: dict[tuple[str, str], set[str]] = defaultdict(set)
     thesis_groups: dict[str, set[tuple[str, str]]] = defaultdict(set)
@@ -350,12 +429,13 @@ def _plan(store: Store) -> Plan:
                                "not attributed automatically", thesis=thesis_id,
                             groups=sorted("/".join(g) for g in thesis_groups[thesis_id]))
             continue
-        _plan_thesis(store, result, thesis_id, *group, fills)
+        _plan_thesis(store, result, thesis_id, *group, fills, conflicts)
     _refresh_holds(store, result)
     return result
 
 
-def _plan_thesis(store: Store, result: Plan, thesis_id: str, scope: str, symbol: str, fills: list[Fill]) -> None:
+def _plan_thesis(store: Store, result: Plan, thesis_id: str, scope: str, symbol: str, fills: list[Fill],
+                 conflicts: dict[tuple[str, str], str]) -> None:
     used = _ops_by_fill(store)
     usable = []
     for f in fills:
@@ -406,8 +486,9 @@ def _plan_thesis(store: Store, result: Plan, thesis_id: str, scope: str, symbol:
             if f.root_order != root:
                 result.hold(f, "a second buy order for the same thesis; trader-memory-core has no "
                                "add-to-position call, so it is not applied", thesis=thesis_id)
-        reason = None
-        for key in sorted({f"{f.scope}/{f.order_id}" for f in entry_fills}):
+        # A fill whose broker data conflicts makes the summed quantity and price unknown.
+        reason = next((r for r in (_fill_conflict(conflicts, f) for f in entry_fills) if r), None)
+        for key in sorted({f"{f.scope}/{f.order_id}" for f in entry_fills}) if reason is None else []:
             order = _order_row(store, key)
             if order is None or (order["status"] or "").lower() not in FINAL_ORDER_STATES:
                 reason = f"entry order {key} is not final yet ({order['status'] if order else 'not seen'})"
@@ -442,6 +523,10 @@ def _plan_thesis(store: Store, result: Plan, thesis_id: str, scope: str, symbol:
                 if created:
                     result.created.append(key)
     for f in sells:
+        conflict = _fill_conflict(conflicts, f)
+        if conflict:
+            result.hold(f, conflict, thesis=thesis_id)
+            continue
         live_trim = _live_ops(store, "thesis_id = ? AND op_kind = 'trim' AND source_fills = ?",
                               (thesis_id, canonical_json([f.key])))
         key = live_trim[0]["op_key"] if live_trim else _derive_key(store, f"{thesis_id}:trim:{f.key}")
@@ -466,8 +551,16 @@ def _refresh_holds(store: Store, result: Plan) -> None:
     A hold found by reading memory (``hold_source = 'memory'``) stays until
     the next ``apply`` reads memory again.
     """
+    conflicts = unsettled_conflicts(store)
+    reported = {h["fill"] for h in result.held}
     for op in _live_ops(store, "state IN ('normalized', 'pending')"):
         reason = _precondition(store, op)
+        conflict = _conflict_problem(store, op, conflicts)
+        if conflict and conflict[0] not in reported:
+            # A call derived before the conflict arrived: plan says so, not only apply.
+            result.held.append({"fill": conflict[0], "symbol": op["symbol"], "op": op["op_key"],
+                                "thesis": op["thesis_id"], "reason": conflict[1]})
+            reported.add(conflict[0])
         if reason:
             with store.tx() as db:
                 _set_state(store, db, op["op_key"], "normalized", actor="plan", hold_reason=reason, hold_source="plan")
@@ -477,6 +570,34 @@ def _refresh_holds(store: Store, result: Plan) -> None:
             result.promoted.append(op["op_key"])
 
 
+def _source_fill(store: Store, op: dict, key: str) -> Fill | None:
+    """The stored fill behind one source key of *op* (order and parent only), or None when it is gone."""
+    scope = op["scope"]
+    fill_id = key.rsplit("/", 1)[1]
+    row = store.conn.execute("SELECT f.order_id, o.parent_order_id FROM fills f LEFT JOIN orders o ON "
+                             "o.provider = f.provider AND o.environment = f.environment AND "
+                             "o.account_id = f.account_id AND o.order_id = f.order_id WHERE "
+                             "f.provider || '/' || f.environment || '/' || f.account_id = ? AND f.fill_id = ?",
+                             (scope, fill_id)).fetchone()
+    if row is None:
+        return None
+    return Fill(key=key, scope=scope, fill_id=fill_id, order_id=row["order_id"],
+                root_order=f"{scope}/{row['parent_order_id'] or row['order_id']}", symbol=op["symbol"],
+                side="", qty=Decimal(0), price=Decimal(0), time="", seq="")
+
+
+def _conflict_problem(store: Store, op: dict, conflicts: dict[tuple[str, str], str] | None = None
+                      ) -> tuple[str, str] | None:
+    """(source fill, why) when a source fill of *op* rests on unsettled conflicting broker data."""
+    conflicts = unsettled_conflicts(store) if conflicts is None else conflicts
+    for key in json.loads(op["source_fills"]):
+        fill = _source_fill(store, op, key)
+        reason = _fill_conflict(conflicts, fill) if fill is not None else None
+        if reason:
+            return key, reason
+    return None
+
+
 def _attribution_problem(store: Store, op: dict) -> str | None:
     """Why the op's source fills no longer all belong to its thesis alone; None when each one does.
 
@@ -484,21 +605,12 @@ def _attribution_problem(store: Store, op: dict) -> str | None:
     so one fill that lost its link (or gained a second thesis) makes the
     whole call wrong, even when the other fills still point at the thesis.
     """
-    scope = op["scope"]
     for key in json.loads(op["source_fills"]):
-        fill_id = key.rsplit("/", 1)[1]
-        row = store.conn.execute("SELECT f.order_id, o.parent_order_id FROM fills f LEFT JOIN orders o ON "
-                                 "o.provider = f.provider AND o.environment = f.environment AND "
-                                 "o.account_id = f.account_id AND o.order_id = f.order_id WHERE "
-                                 "f.provider || '/' || f.environment || '/' || f.account_id = ? AND f.fill_id = ?",
-                                 (scope, fill_id)).fetchone()
-        if row is None:
+        fill = _source_fill(store, op, key)
+        if fill is None:
             return (f"source fill {key} is no longer in the store; this call was derived with it. Held: check "
                     "the store, then `memory drop` this call and run `memory plan` again")
         else:
-            fill = Fill(key=key, scope=scope, fill_id=fill_id, order_id=row["order_id"],
-                        root_order=f"{scope}/{row['parent_order_id'] or row['order_id']}", symbol=op["symbol"],
-                        side="", qty=Decimal(0), price=Decimal(0), time="", seq="")
             theses = _theses_for(store, fill)
             if theses == {op["thesis_id"]}:
                 continue
@@ -517,6 +629,9 @@ def _precondition(store: Store, op: dict) -> str | None:
     group = _group_hold(store, op["thesis_id"], op["scope"], op["symbol"])
     if group:
         return group
+    conflict = _conflict_problem(store, op)
+    if conflict:
+        return f"source fill {conflict[0]}: {conflict[1]}"
     for key in json.loads(op["source_fills"]):
         for other in _ops_by_fill(store).get(key, []):
             if other["thesis_id"] != op["thesis_id"]:
@@ -841,15 +956,23 @@ def status(store: Store, client: MemoryClient | None) -> dict:
         if not fill_theses[f.key]:
             unassigned_by_group[(f.scope, f.symbol)] += 1
     gaps = store.fill_gaps()
-    scopes = sorted({s for s, _ in groups} | {f.scope for f in fills})
+    conflicts = unsettled_conflicts(store)
+    # Every account a usable capture read, not only those with fills or calls: an account
+    # whose holdings had no fills in the window still has holdings to report.
+    captured = {r[0] for r in store.conn.execute(
+        "SELECT DISTINCT provider || '/' || environment || '/' || account_id FROM captures "
+        "WHERE attributable = 1 AND account_id IS NOT NULL")}
+    scopes = sorted({s for s, _ in groups} | {f.scope for f in fills} | captured)
     out_groups, unmanaged = [], []
     for scope in scopes:
         capture, positions, why_no_positions = _latest_positions(store, scope)
         symbols = sorted({sym for s, sym in groups if s == scope})
+        if positions is None and not symbols:
+            notes.append(f"{scope}: holdings not reported: {why_no_positions}")
         for symbol in symbols:
             ctx = {"fills": fills, "fill_theses": fill_theses, "ops_by_thesis": ops_by_thesis,
                    "unassigned": unassigned_by_group[(scope, symbol)], "gaps": gaps, "capture": capture,
-                   "positions": positions, "why_no_positions": why_no_positions}
+                   "positions": positions, "why_no_positions": why_no_positions, "conflicts": conflicts}
             out_groups.append(_group_status(client, scope, symbol, sorted(groups[(scope, symbol)]), ctx))
         for symbol, qty in sorted((positions or {}).items()):
             if symbol not in symbols:
@@ -882,6 +1005,10 @@ def _group_status(client: MemoryClient | None, scope: str, symbol: str, theses: 
     group_gaps = [g for g in ctx["gaps"] if g["order"].startswith(scope + "/") and g["symbol"] == symbol]
     if group_gaps:
         reasons.append(f"{len(group_gaps)} order(s) with a fill gap")
+    disputed = [r for r in (_fill_conflict(ctx["conflicts"], f) for f in ctx["fills"]
+                            if f.scope == scope and f.symbol == symbol) if r]
+    if disputed:
+        reasons.append(f"{len(disputed)} fill(s) rest on conflicting broker data not settled: {disputed[0]}")
     attributed = [f for f in ctx["fills"] if f.scope == scope and f.symbol == symbol and ctx["fill_theses"][f.key]]
     net = sum((f.qty if f.side == "buy" else -f.qty for f in attributed), Decimal(0))
     out["attributed_fills_net_qty"] = _txt(net)
