@@ -457,11 +457,12 @@ def test_a_schema_1_ledger_is_migrated(exec_dir, policy):
     path.chmod(0o600)
 
     with ExecutionLedger.open_writer(exec_dir, policy) as led:
-        assert led.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert led.conn.execute("PRAGMA user_version").fetchone()[0] == 3
         migrated = led.intent("int-1")
         assert migrated["status"] == "SUBMIT_UNKNOWN"
         assert migrated["detail"] == "ReadTimeout"
         assert migrated["filled_qty"] == "0"
+        assert migrated["purpose"] == "entry" and migrated["exit_reason"] is None
         assert [e["kind"] for e in led.events("int-1")] == ["send_failed"]
         assert led.reserved_notional() == RESERVED
         with pytest.raises(sqlite3.IntegrityError, match="intents are kept"):

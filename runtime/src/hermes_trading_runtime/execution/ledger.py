@@ -16,7 +16,12 @@ never shares a table with it.
   UPDATE of those columns and every DELETE. Only status, status time,
   broker order id and detail move, along the transitions below, and every
   move is an append-only event.
-* **Reservations.** An intent in PREPARED, SUBMITTING, SUBMITTED,
+* **Purpose (schema 3, HERMES-09c).** An intent is an ``entry`` (a buy) or
+  an ``exit`` (a sale of held shares); ``purpose`` and ``exit_reason`` are
+  fixed terms. ``holdings`` is filled entry shares less filled exit shares
+  per symbol (CONFLICT and OPERATOR_CLOSED left out). The stop mode is the
+  last row of the append-only ``stop_modes`` table (none means NORMAL).
+* **Reservations.** An entry intent in PREPARED, SUBMITTING, SUBMITTED,
   SUBMIT_UNKNOWN, PARTIALLY_FILLED or CONFLICT reserves its whole notional
   (a partial fill keeps the whole reservation: conservative, like 09a's
   buying-power check). A final state (FILLED, CANCELED, EXPIRED, REJECTED,
@@ -67,7 +72,7 @@ from .policy import ExecutionPolicy
 
 LEDGER_FILE = "ledger.sqlite3"
 LOCK_FILE = "writer.lock"
-LEDGER_SCHEMA_VERSION = 2
+LEDGER_SCHEMA_VERSION = 3
 MARKET_TZ = ZoneInfo("America/New_York")
 
 STATUSES = (
@@ -104,11 +109,16 @@ TRANSITIONS = {
     ("CONFLICT", "OPERATOR_CLOSED"),
 }
 _BROKER_COLUMNS = ("broker_status", "filled_qty", "filled_avg_price", "broker_updated_at")
-_TERMS = (
+_TERMS_V2 = (
     "intent_id", "client_order_id", "request_id", "provider", "environment", "account_id", "strategy",
     "symbol", "side", "order_type", "time_in_force", "quantity", "limit_price", "notional",
     "research_ticket_id", "authorized_by", "authorized_at", "policy_sha256", "created_at", "market_date",
 )
+# Schema 3 (HERMES-09c): an intent is an entry (a buy) or an exit (a sale of held shares).
+PURPOSES = ("entry", "exit")
+_TERMS = (*_TERMS_V2, "purpose", "exit_reason")
+# Stop modes (HERMES-09c). None of them cancels an order or closes a position.
+STOP_MODES = ("NORMAL", "ENTRIES_HALTED", "FROZEN")
 
 
 class LedgerError(Exception):
@@ -129,8 +139,13 @@ def iso(when: datetime) -> str:
     return when.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _intents_table(name: str) -> str:
+def _intents_table(name: str, *, schema: int = LEDGER_SCHEMA_VERSION) -> str:
     statuses = ", ".join(f"'{s}'" for s in STATUSES)
+    purposes = ", ".join(f"'{p}'" for p in PURPOSES)
+    exit_columns = (
+        f",\n            purpose TEXT NOT NULL DEFAULT 'entry' CHECK (purpose IN ({purposes})),\n"
+        "            exit_reason TEXT"
+    ) if schema >= 3 else ""
     return f"""CREATE TABLE {name} (
             intent_id TEXT PRIMARY KEY,
             client_order_id TEXT NOT NULL UNIQUE,
@@ -150,12 +165,12 @@ def _intents_table(name: str) -> str:
             broker_status TEXT,
             filled_qty TEXT NOT NULL DEFAULT '0',
             filled_avg_price TEXT,
-            broker_updated_at TEXT)"""
+            broker_updated_at TEXT{exit_columns})"""
 
 
-def _intents_triggers() -> list[str]:
+def _intents_triggers(terms: tuple[str, ...] = _TERMS) -> list[str]:
     transitions = " OR ".join(f"(OLD.status = '{a}' AND NEW.status = '{b}')" for a, b in sorted(TRANSITIONS))
-    changed_terms = " OR ".join(f"NEW.{c} IS NOT OLD.{c}" for c in _TERMS)
+    changed_terms = " OR ".join(f"NEW.{c} IS NOT OLD.{c}" for c in terms)
     return [
         """CREATE TRIGGER intents_insert_bound BEFORE INSERT ON intents
             WHEN NEW.status != 'PREPARED'
@@ -187,6 +202,7 @@ def _schema() -> list[str]:
             intent_id TEXT NOT NULL REFERENCES intents(intent_id),
             at TEXT NOT NULL, kind TEXT NOT NULL,
             from_status TEXT, to_status TEXT, detail TEXT NOT NULL)""",
+        _stop_modes_table(),
         """CREATE TABLE refusals (
             refusal_id INTEGER PRIMARY KEY AUTOINCREMENT,
             at TEXT NOT NULL, request_id TEXT, request_json TEXT NOT NULL, reasons_json TEXT NOT NULL)""",
@@ -194,18 +210,29 @@ def _schema() -> list[str]:
         "CREATE TRIGGER binding_no_delete BEFORE DELETE ON binding BEGIN SELECT RAISE(ABORT, 'binding is fixed'); END",
         *_intents_triggers(),
     ]
-    for table in ("intent_events", "refusals"):
-        statements.append(
-            f"CREATE TRIGGER {table}_no_update BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END"
-        )
-        statements.append(
-            f"CREATE TRIGGER {table}_no_delete BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END"
-        )
+    for table in ("intent_events", "refusals", "stop_modes"):
+        statements.extend(_append_only(table))
     return statements
 
 
+def _stop_modes_table() -> str:
+    modes = ", ".join(f"'{m}'" for m in STOP_MODES)
+    return f"""CREATE TABLE stop_modes (
+            change_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            mode TEXT NOT NULL CHECK (mode IN ({modes})),
+            set_by TEXT NOT NULL, reason TEXT NOT NULL, detail TEXT NOT NULL)"""
+
+
+def _append_only(table: str) -> list[str]:
+    return [
+        f"CREATE TRIGGER {table}_no_update BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END",
+        f"CREATE TRIGGER {table}_no_delete BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END",
+    ]
+
+
 # Columns of the intents table in schema 1 (HERMES-09a), in order.
-_V1_COLUMNS = (*_TERMS, "status", "status_at", "broker_order_id", "detail")
+_V1_COLUMNS = (*_TERMS_V2, "status", "status_at", "broker_order_id", "detail")
 
 
 def _migrate_1_to_2() -> list[str]:
@@ -217,11 +244,24 @@ def _migrate_1_to_2() -> list[str]:
     """
     cols = ", ".join(_V1_COLUMNS)
     return [
-        _intents_table("intents_v2"),
+        _intents_table("intents_v2", schema=2),
         f"INSERT INTO intents_v2 ({cols}) SELECT {cols} FROM intents",  # noqa: S608 - fixed column names
         "DROP TABLE intents",
         "ALTER TABLE intents_v2 RENAME TO intents",
-        *_intents_triggers(),
+        *_intents_triggers(_TERMS_V2),
+    ]
+
+
+def _migrate_2_to_3() -> list[str]:
+    """Add the intent purpose (every earlier intent is an entry) and the stop mode history."""
+    purposes = ", ".join(f"'{p}'" for p in PURPOSES)
+    return [
+        f"ALTER TABLE intents ADD COLUMN purpose TEXT NOT NULL DEFAULT 'entry' CHECK (purpose IN ({purposes}))",
+        "ALTER TABLE intents ADD COLUMN exit_reason TEXT",
+        "DROP TRIGGER intents_terms_fixed",
+        *[t for t in _intents_triggers() if "intents_terms_fixed" in t],
+        _stop_modes_table(),
+        *_append_only("stop_modes"),
     ]
 
 
@@ -276,6 +316,13 @@ class ExecutionLedger:
             raise LedgerError(f"no ledger at {path}")
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, isolation_level=None, timeout=10.0)
         conn.row_factory = sqlite3.Row
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if version != LEDGER_SCHEMA_VERSION:
+            conn.close()
+            raise LedgerError(
+                f"{path} has ledger schema {version}; this runtime reads {LEDGER_SCHEMA_VERSION}. A reader never "
+                "migrates: the next execution writer (for example `stop-mode --set`) migrates it in one transaction"
+            )
         return cls(directory, conn, None)
 
     def close(self) -> None:
@@ -328,17 +375,21 @@ class ExecutionLedger:
                     db.execute(statement)
                 db.execute(f"PRAGMA user_version = {LEDGER_SCHEMA_VERSION}")
             return
-        if current != 1:
+        if current not in (1, 2):
             raise LedgerError(f"{self.path} has unknown ledger schema {current}")
+        # One transaction for every step: a ledger is never left half migrated.
         # foreign_keys can only change outside a transaction.
         self.conn.execute("PRAGMA foreign_keys = OFF")
         try:
             with self.tx() as db:
-                for statement in _migrate_1_to_2():
+                if current == 1:
+                    for statement in _migrate_1_to_2():
+                        db.execute(statement)
+                for statement in _migrate_2_to_3():
                     db.execute(statement)
                 if db.execute("PRAGMA foreign_key_check").fetchall():
-                    raise LedgerError(f"{self.path}: events refer to missing intents after the schema 2 migration")
-                db.execute("PRAGMA user_version = 2")
+                    raise LedgerError(f"{self.path}: events refer to missing intents after the migration")
+                db.execute(f"PRAGMA user_version = {LEDGER_SCHEMA_VERSION}")
         finally:
             self.conn.execute("PRAGMA foreign_keys = ON")
 
@@ -382,36 +433,91 @@ class ExecutionLedger:
         return dict(row) if row else None
 
     def reserved_notional(self, exclude: str | None = None) -> Decimal:
+        """Buying power held by entries. An exit sells held shares and reserves none."""
         marks = ",".join("?" * len(RESERVING))
         rows = self.conn.execute(
-            f"SELECT intent_id, notional FROM intents WHERE status IN ({marks})", RESERVING  # noqa: S608 - fixed marks
+            f"SELECT intent_id, notional FROM intents WHERE status IN ({marks}) AND purpose = 'entry'",  # noqa: S608
+            RESERVING,
         )
         return sum((Decimal(r["notional"]) for r in rows if r["intent_id"] != exclude), Decimal(0))
 
-    def view(self, now: datetime, exclude: str | None = None) -> LedgerView:
+    def active_intents(self, exclude: str | None = None) -> list[dict]:
+        """Intents that hold a symbol: not yet final (entries and exits)."""
         marks = ",".join("?" * len(RESERVING))
-        active = {
-            r["symbol"]
-            for r in self.conn.execute(
-                f"SELECT intent_id, symbol FROM intents WHERE status IN ({marks})", RESERVING  # noqa: S608
-            )
-            if r["intent_id"] != exclude
-        }
+        rows = self.conn.execute(f"SELECT * FROM intents WHERE status IN ({marks})", RESERVING)  # noqa: S608
+        return [dict(r) for r in rows if r["intent_id"] != exclude]
+
+    def view(self, now: datetime, exclude: str | None = None) -> LedgerView:
+        active = {r["symbol"] for r in self.active_intents(exclude)}
         today = market_date(now)
         entries = self.conn.execute(
-            "SELECT COUNT(*) FROM intents WHERE market_date = ? AND status != 'ABANDONED' AND intent_id IS NOT ?",
+            "SELECT COUNT(*) FROM intents WHERE market_date = ? AND status != 'ABANDONED' AND purpose = 'entry' "
+            "AND intent_id IS NOT ?",
             (today, exclude),
         ).fetchone()[0]
-        return LedgerView(reserved_notional=self.reserved_notional(exclude), active_symbols=frozenset(active), entries_today=entries)
+        return LedgerView(
+            reserved_notional=self.reserved_notional(exclude),
+            active_symbols=frozenset(active),
+            entries_today=entries,
+            holdings=self.holdings(),
+            stop_mode=self.stop_mode()["mode"],
+        )
+
+    def holdings(self) -> dict[str, Decimal]:
+        """Shares the ledger attributes to this component: filled entry shares less filled exit shares.
+
+        Intents in CONFLICT or OPERATOR_CLOSED are left out: the ledger no
+        longer describes their orders, so their shares are the operator's.
+        """
+        held: dict[str, Decimal] = {}
+        rows = self.conn.execute(
+            "SELECT symbol, purpose, filled_qty FROM intents WHERE status NOT IN ('CONFLICT', 'OPERATOR_CLOSED')"
+        )
+        for r in rows:
+            qty = Decimal(r["filled_qty"] or "0")
+            held[r["symbol"]] = held.get(r["symbol"], Decimal(0)) + (qty if r["purpose"] == "entry" else -qty)
+        return {s: q for s, q in held.items() if q != 0}
+
+    def stop_mode(self) -> dict:
+        """The current stop mode. A ledger with no change recorded is NORMAL."""
+        row = self.conn.execute("SELECT * FROM stop_modes ORDER BY change_id DESC LIMIT 1").fetchone()
+        if row is None:
+            return {"mode": "NORMAL", "at": None, "set_by": None, "reason": "no stop mode set", "detail": "{}"}
+        return dict(row)
+
+    def stop_mode_history(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM stop_modes ORDER BY change_id")]
+
+    def record_stop_mode(self, db: sqlite3.Connection, mode: str, now: datetime, *, set_by: str, reason: str,
+                         detail: Any) -> None:
+        if mode not in STOP_MODES:
+            raise LedgerError(f"unknown stop mode {mode!r}; one of {', '.join(STOP_MODES)}")
+        db.execute(
+            "INSERT INTO stop_modes (at, mode, set_by, reason, detail) VALUES (?, ?, ?, ?, ?)",
+            (iso(now), mode, set_by, reason, json.dumps(detail, default=str, sort_keys=True)),
+        )
 
     # -- writing (call inside tx) ----------------------------------------------
 
     def insert_intent(self, db: sqlite3.Connection, policy: ExecutionPolicy, req: EntryRequest, now: datetime,
-                      notes: list[str]) -> dict:
+                      notes: list[str], *, purpose: str = "entry", exit_reason: str | None = None,
+                      authorized_by: str | None = None) -> dict:
+        """Commit a PREPARED intent. ``req`` is an entry or exit request (same order fields).
+
+        ``authorized_by`` names a mechanical rule instead of an operator for
+        an exit that needs no authorization (a protective stop); the
+        authorization time is then ``now``.
+        """
+        if purpose not in PURPOSES:
+            raise LedgerError(f"unknown purpose {purpose!r}")
         stamp = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         intent_id = f"int-{stamp}-{secrets.token_hex(4)}"
         client_order_id = f"hte-{secrets.token_hex(12)}"  # 28 chars; Alpaca allows 48
         auth = req.authorization
+        by = auth.authorized_by if auth is not None else authorized_by
+        at = auth.authorized_at if auth is not None else now
+        if not by:
+            raise LedgerError("an intent needs an authorization or a named mechanical rule")
         row = {
             "intent_id": intent_id,
             "client_order_id": client_order_id,
@@ -428,8 +534,8 @@ class ExecutionLedger:
             "limit_price": format(req.limit_price, "f"),
             "notional": format(notional(req), "f"),
             "research_ticket_id": req.research_ticket_id,
-            "authorized_by": auth.authorized_by,
-            "authorized_at": iso(auth.authorized_at),
+            "authorized_by": by,
+            "authorized_at": iso(at),
             "policy_sha256": policy.sha256,
             "created_at": iso(now),
             "market_date": market_date(now),
@@ -437,6 +543,8 @@ class ExecutionLedger:
             "status_at": iso(now),
             "broker_order_id": None,
             "detail": None,
+            "purpose": purpose,
+            "exit_reason": exit_reason,
         }
         cols = ", ".join(row)
         db.execute(f"INSERT INTO intents ({cols}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))  # noqa: S608

@@ -8,8 +8,8 @@ library for the execution process, exercised by tests against fakes only.
 | Stage | Scope | State |
 |---|---|---|
 | 09a | Execution policy, authorization, intents, single-writer ledger, account binding, reservations, entry checks | Done (PR #23) |
-| 09b | Alpaca Paper sender, order status, partial fills, cancels, REST reconciliation after a disconnect | This change. Library only; no command sends. Paper trial NOT_RUN |
-| 09c | Exits with the CTS evaluation, mechanical protection, partial holdings, recovery, stop modes | Not started |
+| 09b | Alpaca Paper sender, order status, partial fills, cancels, REST reconciliation after a disconnect | Done (PR #24). Library only; no command sends. Paper trial NOT_RUN |
+| 09c | Exits with the CTS evaluation, mechanical protection, partial holdings, recovery, stop modes | This change. Library plus the `stop-mode` command; no command sends. Paper trial NOT_RUN |
 
 ## What stays true
 
@@ -66,7 +66,14 @@ limits:
   max_limit_above_ask_bps: 25
   max_gate_report_age_minutes: 60
   authorization_ttl_minutes: 30
+  max_daily_loss: "1500"         # 09c: broker last_equity - equity (mechanical)
+  max_gross_exposure: "30000"    # 09c: position market values + reserved entries (mechanical)
+  protective_stop_bps: 500       # 09c: protective stop below the average entry price
+  max_limit_below_bid_bps: 50    # 09c: how far below the bid an exit limit may be
 ```
+
+The four 09c limits are required like the others. A 09a/09b policy file
+without them no longer loads; add them explicitly (nothing is estimated).
 
 The numbers above are an example, not a recommendation. A missing or `null`
 limit is an error: the component does not estimate risk limits from the
@@ -80,9 +87,12 @@ running the execution component and not writable by group or others
 (`chmod 600`).
 
 `hermes-trading-execution status` prints whether execution is enabled, the
-binding, every limit and the ledger's reservations. `hermes-trading-execution
-intents` lists intents. Both are read-only: they do not create the ledger,
-take the writer lock or contact a broker.
+binding, every limit, the ledger's reservations, the stop mode and the shares
+the ledger attributes. `hermes-trading-execution intents` lists intents. Both
+are read-only: they do not create the ledger, take the writer lock or contact
+a broker. `hermes-trading-execution stop-mode` shows the stop mode and its
+history; `stop-mode --set MODE --by OPERATOR --reason TEXT` changes it (see
+"Stop modes (09c)").
 
 ## Ledger
 
@@ -122,6 +132,15 @@ migrated to schema 2 by the first writer that opens it: the intents table is
 rebuilt in one transaction with every row and event kept, and an older
 runtime refuses a schema 2 ledger.
 
+**Schema 3 (09c).** Intents gain `purpose` (`entry` or `exit`) and
+`exit_reason`, both fixed terms, and the ledger gains an append-only
+`stop_modes` table. Exit intents follow the same transitions. Only entries
+reserve buying power and count toward `max_new_entries_per_day`; an active
+exit still blocks its symbol for a new entry. The first writer migrates a
+schema 1 or 2 ledger to 3 in one transaction (every earlier intent becomes an
+`entry`). A reader never migrates: `status` on an unmigrated ledger says so
+until a writer (for example `stop-mode --set`) has opened it.
+
 ## Entry flow
 
 1. `prepare_entry` runs every check, and in one transaction reserves the
@@ -148,7 +167,9 @@ runtime refuses a schema 2 ledger.
 | Reconciliation | missing, for another account, older than `max_reconciliation_age_seconds`, not complete, or not attributed. Without complete, attributed reconciliation there is no new entry |
 | Order shape | not the policy strategy, not a buy, ticker not US equity/ETF style, quantity not a positive whole number or above `max_quantity`, limit not a positive Decimal or with too many decimals |
 | Quote | missing, another symbol, older than `max_quote_age_seconds`, crossed, or limit more than `max_limit_above_ask_bps` above the ask |
+| Stop mode (09c) | the stop mode is not `NORMAL` |
 | Money | notional above `max_order_notional`; reserved plus notional above `max_reserved_notional`; buying power minus reservations below notional; broker equity below `min_equity` |
+| Broker limits (09c) | `last_equity - equity` above `max_daily_loss`; position market values plus reserved entries plus this order above `max_gross_exposure`; `last_equity` or a held position's market value not observed |
 | Exposure | the account already holds the symbol, a broker open order or an active intent exists for it, `max_open_positions` reached, `max_new_entries_per_day` reached (New York date) |
 | CTS reports | pre-trade-discipline-gate `overall_decision` and this symbol's actionable candidate are not both `GO`; drawdown-circuit-breaker `recommendation` is not `TRADING_ALLOWED`, or `data_quality` is not `OK` (`EMPTY_STATE` and `PARTIAL` are refused); either report stale, without a timezone-aware `generated_at`, or dated (`as_of`, `as_of_date`) for another New York day |
 | Same day | at send time, the intent was prepared on an earlier New York date (orders are day orders) |
@@ -161,6 +182,11 @@ refused: CTS reports the same for a missing or wrong state dir, and then its
 loss limits did not run. Register the thesis in trader-memory-core before
 the entry and rerun the breaker. A `TRADING_ALLOWED` breaker never waives
 the broker equity floor or buying power.
+
+09c adds: a breaker that read no theses (`metrics.theses_scanned: 0`), or
+does not say how many, while the account or the ledger holds shares is
+refused. The journal did not see those positions, so its `TRADING_ALLOWED`
+says nothing about them. With nothing held it is only a note.
 
 Buying power is checked conservatively: earlier reservations are subtracted
 even when the broker already counts their open orders.
@@ -346,6 +372,136 @@ CONFLICT.
 - **Paper is not live.** Paper fills say nothing about live slippage, queue
   position or dividend handling.
 
+## Exits, protection and stop modes (09c)
+
+### Stop modes
+
+Stopping new risk and protecting what is already held are two separate
+things, so there are three modes, recorded in the ledger's append-only
+`stop_modes` table:
+
+| Mode | New entries | Exits and protective stops | Orders at the broker, positions |
+|---|---|---|---|
+| `NORMAL` | as the checks allow | as the checks allow | untouched |
+| `ENTRIES_HALTED` | refused at prepare and at send | continue | untouched |
+| `FROZEN` | refused | refused: this component sends nothing | untouched; the operator manages them at the broker |
+
+**No mode cancels an order or closes a position.** There is no cancel-all
+or liquidate-all, by default or by option: `protection.set_stop_mode` and
+`check_protection` take no broker argument at all, and the order client has
+no such endpoint. Cancelling one order stays `lifecycle.cancel_intent`;
+selling one position stays an exit intent.
+
+`hermes-trading-execution stop-mode --set ENTRIES_HALTED --by operator-a
+--reason "..."` records a change by an operator listed in the policy (the
+name is not authenticated; see "Limits of 09c"). Only an operator returns the
+mode to `NORMAL`.
+
+### Mechanical protection
+
+`protection.check_protection` reads broker figures only and sends nothing:
+
+- the account view is the bound Paper account and not older than
+  `max_account_age_seconds`;
+- equity is not below `min_equity`;
+- `last_equity - equity` (the loss since the previous close) is not above
+  `max_daily_loss`;
+- position market values plus reserved entries are not above
+  `max_gross_exposure`;
+- a figure that was not observed counts as a breach.
+
+A breach while `NORMAL` records `ENTRIES_HALTED`, set by
+`auto:mechanical_protection` with the breaches. It never lowers `FROZEN`,
+never lifts a halt, never cancels and never sells. These limits are separate
+from the CTS drawdown-circuit-breaker: the breaker reads the realized-P&L
+journal, these read the broker. An empty journal is not evidence that the
+account is healthy, and a `TRADING_ALLOWED` breaker does not clear a broker
+breach.
+
+The same check lists **protective stops**: for each symbol the ledger holds,
+the stop is `protective_stop_bps` below the average entry price of the filled
+entry shares (rounded down to the tick). A position whose broker price
+(market value / quantity) is at or below it is listed; a position without a
+price or an entry price is listed as unchecked.
+
+### Exits
+
+The exit decision is CTS `exit-manager`'s (pinned revision). This component
+does not compute stop loss, take profit, trailing stop or timeout rules.
+
+- `exits.read_exit_report(json, evaluated_at=...)` reads the exit-manager
+  JSON by its fields, never by exit code. Each position needs `decision`
+  `SELL` or `HOLD`, a reason and a positive `qty`; `total_positions`, `sells`
+  and `holds` must match the decisions. Another word (`sell`, `EXIT`), a
+  missing reason, `SELL` with reason `none` or a symbol twice make the report
+  unusable. exit-manager writes no time, so the caller passes when it ran;
+  the report is used for `max_gate_report_age_minutes`.
+- `exits.plan_exits` proposes, per held symbol: the protective stop first,
+  then a CTS `SELL`. A symbol the report does not mention, or a stale report,
+  is listed as undecided, **not** as a HOLD. It prepares and sends nothing.
+- `exits.prepare_exit` commits a sell intent; `exits.send_prepared_exit`
+  re-checks, commits `SUBMITTING` and sends once (the same `send_once` as an
+  entry). An unknown outcome is `SUBMIT_UNKNOWN`, never resent, and settled by
+  `reconcile_intents` like an entry.
+
+Checks for an exit (prepare and send):
+
+| Check | Refused when |
+|---|---|
+| Stop mode | `FROZEN` (`ENTRIES_HALTED` does not stop exits) |
+| Authorization | CTS (`cts_exit`) and operator (`operator`) exits: missing, unlisted, not covering this exact sell, or expired. A `protective_stop` exit needs none, but its stop must hold on the broker price and the fresh bid |
+| Account view, quote | as for an entry; the limit may not be more than `max_limit_below_bid_bps` below the bid |
+| Quantity | more than the whole shares both attributed by the ledger and held at the broker (the smaller of the two) |
+| Working orders | an entry intent for the symbol is PREPARED, unsettled or in CONFLICT (cancel it and reconcile until final first), or another exit for it is active |
+| CTS report | for `cts_exit`: missing, stale, or this symbol's decision is not `SELL` |
+
+Exits do not wait for the pre-trade discipline gate or the circuit breaker
+to say GO: those gate new risk. Nor do they need a complete reconciliation:
+the quantity is already bounded by both the ledger and the broker.
+
+### Partial holdings
+
+The ledger attributes shares per symbol: filled entry shares minus filled
+exit shares, leaving out intents in CONFLICT or OPERATOR_CLOSED. A partial
+entry fill is held; to exit it while the rest of the buy order works, cancel
+the entry (`cancel_intent`), reconcile until it is CANCELED, then exit the
+filled shares. A partial exit fill lowers the holding by the shares sold.
+Shares bought outside this component are never sold by it; when the ledger
+and the broker disagree, the smaller number is used and the mismatch is
+reported.
+
+### Recovery
+
+Exits use the 09b lifecycle: after a restart or a disconnect,
+`reconcile_intents` settles exit intents from REST by broker id or
+`client_order_id`; nothing is resent. Holdings and the stop mode are in the
+ledger, so they survive a restart.
+
+## Limits of 09c
+
+- **No command sends, cancels or exits.** `stop-mode` is the only command
+  that writes, and it only records a mode. The conditions from 09a/09b for
+  any order to leave (an authenticated authorization, a separate OS user, a
+  check that the keys belong to the bound account) are still open.
+- **Protective exits are not authorized by a person.** A `protective_stop`
+  exit can be prepared without an operator, bounded to held, attributed
+  shares and to a stop that holds on fresh prices. Until the execution
+  process runs as its own user, code running as the execution user could
+  call it.
+- **No broker-side stop order.** Protection runs when the caller runs
+  `check_protection` and prepares the exit; nothing protects the position
+  while the process is down. A resting stop order at the broker would need
+  stop orders in the order client and is not part of this stage.
+- **The caller builds the account view.** `last_equity` and market values
+  must come from the broker account and positions; building them from Alpaca
+  is still open.
+- **Average entry price** is the average over filled entry shares in the
+  ledger; exits do not change it, and shares outside the ledger are not part
+  of it.
+- **exit-manager has no time field.** Freshness rests on the `evaluated_at`
+  the caller passes. A CTS-side timestamp would be a contract request to CTS
+  (not made here).
+
 ## Live migration conditions (design only)
 
 Live stays off. Enabling it is a separate, explicit change to `AGENTS.md`,
@@ -382,6 +538,20 @@ Record for each step: time (New York), intent id, client order id, broker
 order id, the ledger events, and the reconcile report. A Paper fill is not
 evidence of live fill quality.
 
+## Paper order trial (09c): NOT_RUN
+
+Not run, for the same reasons as the 09b trial. It continues from a filled
+Paper position of a few shares placed through the 09b steps.
+
+| # | Step | Expected |
+|---|---|---|
+| 1 | `stop-mode --set ENTRIES_HALTED`; try to prepare an entry | refused with the stop mode; no broker call; open orders and the position unchanged |
+| 2 | Run exit-manager on the position; `read_exit_report`; `plan_exits` | the position is HOLD or SELL as exit-manager says; a symbol it omits is undecided |
+| 3 | Prepare and send an operator exit of part of the position at the bid; reconcile until final | exit intent FILLED (or PARTIALLY_FILLED then FILLED); ledger holding lowered by the shares sold |
+| 4 | Stop the process after `SUBMITTING` of a second exit; restart; reconcile | the exit settles from REST by `client_order_id`; nothing is resent |
+| 5 | `stop-mode --set FROZEN`; try a protective exit | refused; nothing sent; the position stays open |
+| 6 | `stop-mode --set NORMAL` | recorded with the operator and reason |
+
 ## Verification
 
 09a: unit tests with a fake sender only. 09b: unit and fixture tests with a
@@ -392,3 +562,12 @@ POST timeout and disconnect, 401/403/422/5xx answers, 404 lookups, lagging
 broker orders, NOT_FOUND evidence, the schema 1 to 2 migration, and the
 sealed session. Not run: any Alpaca call, Paper or live; any order; the
 Paper order trial above; any model run.
+
+09c: unit tests with the fake broker (`runtime/tests/test_execution_exits.py`):
+stop modes (entries refused while exits continue, FROZEN refuses exits, no
+broker call from any mode), mechanical breaches and the automatic halt,
+protective stops, the empty journal while shares are held, exit-manager JSON
+validation, exit planning, exit checks, partial holdings with a cancelled
+entry, partial exit fills, an exit lost in flight and recovered by REST, the
+schema 2 to 3 migration, and the `stop-mode` command. Not run: any Alpaca
+call, any order, the 09c Paper trial, any model run.

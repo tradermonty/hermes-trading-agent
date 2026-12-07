@@ -66,7 +66,7 @@ def test_execution_cli_has_no_send_command():
     for action in parser._actions:
         if hasattr(action, "choices") and isinstance(action.choices, dict):
             commands |= set(action.choices)
-    assert commands == {"status", "intents"}
+    assert commands == {"status", "intents", "stop-mode"}
 
 
 def test_status_without_policy_says_disabled(env, capsys):

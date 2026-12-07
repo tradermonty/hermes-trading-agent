@@ -102,6 +102,8 @@ def send_prepared(ledger: ExecutionLedger, policy: ExecutionPolicy, intent_id: s
         row = ledger.intent(intent_id)
         if row is None:
             refused = [f"no intent {intent_id}"]
+        elif row.get("purpose", "entry") != "entry":
+            refused = [f"intent {intent_id} is an exit; it is sent by exits.send_prepared_exit"]
         elif row["status"] != "PREPARED":
             refused = [f"intent {intent_id} is {row['status']}; only PREPARED intents are sent, and nothing is resent"]
         elif row["market_date"] != market_date(now):
@@ -120,7 +122,11 @@ def send_prepared(ledger: ExecutionLedger, policy: ExecutionPolicy, intent_id: s
                 ledger.note(db, intent_id, now, "recheck_refused", {"reasons": refused})
     if refused is not None:
         raise EntryRefused(refused)
+    return send_once(ledger, intent_id, row, sender, now=now)
 
+
+def send_once(ledger: ExecutionLedger, intent_id: str, row: dict, sender: OrderSender, *, now: datetime) -> dict:
+    """Send an intent already committed as SUBMITTING, exactly once. Shared by entries and exits."""
     order = OrderRequest(
         client_order_id=row["client_order_id"],
         symbol=row["symbol"],
