@@ -331,7 +331,8 @@ FORBIDDEN_WORDS = ("submit", "order_by", "cancel", "replace", "close", "liquidat
 def test_public_surface_is_the_read_allowlist():
     assert set(OBSERVE_OPERATIONS) == {"account", "positions", "orders", "activities", "calendar", "clock"}
     public = {name for name in dir(AlpacaObserver) if not name.startswith("_")}
-    assert public == set(OBSERVE_OPERATIONS)
+    # "order" reads one order by id (FIX-R3); the transport guard still allows GET only.
+    assert public == set(OBSERVE_OPERATIONS) | {"order"}
     import hermes_trading_runtime.adapters.alpaca as pkg
 
     for name in pkg.__all__:
