@@ -331,6 +331,13 @@ def broker_summary(state_dir: Path, start: str | None = None, end: str | None = 
                     if symbol:
                         order_symbols.setdefault(head, set()).add(symbol)
         rows = {key: broker.fill_row(key) for key in claims}
+        # Fills of the orders a record reaches that the record does not claim.
+        unclaimed: dict[str, list[str]] = {}
+        for head, order_keys in reached.items():
+            for order_key in order_keys:
+                for key in broker.order_fills(order_key):
+                    if head not in claims.get(key, set()):
+                        unclaimed.setdefault(head, []).append(key)
         first, last = base["window"]["from"], base["window"]["to"]
         for row in broker.all_fills():
             view = _fill_view(row)
@@ -352,7 +359,13 @@ def broker_summary(state_dir: Path, start: str | None = None, end: str | None = 
         fills = [_fill_view(rows[k]) for k in mine if k not in contested]
         broker_block = _broker_block(fills, [k for k in mine if k in contested], gaps, reached.get(rid, set()),
                                      order_symbols.get(rid, set()))
+        broker_block["order_fills_not_linked"] = sorted(set(unclaimed.get(rid, [])))
         flags = _flags(record, broker_block, corrected)
+        if broker_block["order_fills_not_linked"]:
+            flags.append("fills_partially_linked")
+        root_missing = bool(root.get("supersedes"))  # its predecessor is gone or failed the integrity check
+        if root_missing:
+            flags.append("decision_root_unavailable")
         out_records.append({
             "record_id": rid,
             "ticker": record["ticker"],
@@ -364,6 +377,9 @@ def broker_summary(state_dir: Path, start: str | None = None, end: str | None = 
             # time; corrections and later broker data are shown beside it.
             "at_decision": {
                 "record_id": root["record_id"],
+                # False when the chain's first record is missing or failed its integrity check:
+                # these fields may then come from a correction.
+                "verified": not root_missing,
                 **{f: root.get(f) for f in DECISION_TIME_FIELDS},
                 "recorded_at": root["recorded_at"],
                 "record_sha256": review.sha256_file(review._record_path(state_dir, root["record_id"])),
@@ -512,7 +528,11 @@ def export_handoffs(state_dir: Path, out_dir: Path, start: str | None = None, en
     records = {r["record_id"]: r for r in all_records}
     heads = _head_map(all_records)
     # A review of an earlier record in the chain still belongs to the current one.
-    reviews = {heads.get(rid, rid): rev for rid, rev in _latest_reviews(state_dir).items()}
+    reviews: dict[str, dict] = {}
+    for rid, rev in _latest_reviews(state_dir).items():
+        head = heads.get(rid, rid)
+        if head not in reviews or str(rev.get("review_id", "")) > str(reviews[head].get("review_id", "")):
+            reviews[head] = rev
     folder = _new_dir(Path(out_dir), "handoff")
     files: list[dict] = []
     skipped: list[dict] = []
@@ -620,7 +640,7 @@ def export_handoffs(state_dir: Path, out_dir: Path, start: str | None = None, en
 
 _REDACTIONS = (
     (re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"), "[id]"),
-    (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
+    (re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}"), "[email]"),
     (re.compile(r"(?:(?<=\s)|^)(?:[A-Za-z]:\\|\\\\)\S+"), "[path]"),
     (re.compile(r"(?:(?<=\s)|^|(?<=[(\"']))(?:~|/(?:Users|home|private|var|tmp|mnt|Volumes|root|opt|srv))/\S*"),
      "[path]"),
@@ -633,14 +653,22 @@ _REDACTIONS = (
     # k / m / bn suffix, and numbers of that size followed by a currency word.
     (re.compile(
         r"(?i)(?:[A-Z]{0,2}[$\u20ac\u00a3\u00a5]|\b(?:USD|EUR|GBP|JPY|CAD|AUD)\b)\s?"
-        r"(?:\d{1,3}(?:[,.\s]\d{3})+(?:[.,]\d+)?|\d{4,}(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s?(?:k|m|mm|bn|b|million|billion)\b)"
+        r"(?:\d{1,3}(?:[,.]\d{3})+(?:[.,]\d+)?|\d{4,}(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s?(?:k|m|mm|bn|b|million|billion)\b)"
         r"|\b(?:\d{1,3}(?:,\d{3})+|\d{4,})(?:\.\d+)?\s?(?:USD|EUR|GBP|JPY|dollars?|yen)\b"
         r"|\b\d+(?:\.\d+)?\s?(?:k|m|million|billion)\s?(?:USD|dollars?)\b"),
      "[amount]"),
 )
 
 
+# Known values this long (account ids and numbers, secrets, paths) are matched
+# anywhere, also inside a longer word; shorter ones (an alias, the user name)
+# only as whole words, so ordinary words that contain them survive.
+SUBSTRING_MIN = 8
+
+
 def _value_pattern(value: str) -> re.Pattern:
+    if len(value) >= SUBSTRING_MIN:
+        return re.compile(re.escape(value), re.IGNORECASE)
     return re.compile(r"(?<![A-Za-z0-9])" + re.escape(value) + r"(?![A-Za-z0-9])", re.IGNORECASE)
 
 
@@ -666,12 +694,17 @@ def _known_sensitive(state_dir: Path, env: Mapping[str, str]) -> set[str]:
                             ("orders", ("account_id",))):
             for col in cols:
                 for row in store.conn.execute(f"SELECT DISTINCT {col} FROM {table}"):  # noqa: S608
-                    if row[0] and len(str(row[0])) >= 4:
-                        values.add(str(row[0]))
+                    value = str(row[0] or "")
+                    # An alias that is an ordinary word ("paper") would erase that word everywhere.
+                    if len(value) >= 4 and (col == "account_id" or len(value) >= SUBSTRING_MIN
+                                            or re.search(r"[\d_-]", value)):
+                        values.add(value)
         # Account numbers are only in the capture manifests kept as originals.
         for row in store.conn.execute("SELECT stored_path FROM originals WHERE name = 'manifest.json'"):
             try:
-                manifest = json.loads(Path(row[0]).read_text(encoding="utf-8"))
+                stored = Path(row[0])
+                stored = stored if stored.is_absolute() else store.state_dir / stored
+                manifest = json.loads(stored.read_text(encoding="utf-8"))
                 number = manifest["account"]["account_number"]
             except (OSError, ValueError, KeyError, TypeError):
                 continue
@@ -693,7 +726,7 @@ def export_share_candidates(state_dir: Path, out_path: Path, start: str | None =
         outcome = record["outcome"]
         cases.append({
             "case_id": "case-" + hashlib.sha256(entry["record_id"].encode()).hexdigest()[:12],
-            "ticker": record["ticker"],
+            "ticker": redact_text(record["ticker"], known),
             "setup": redact_text(record["setup"], known),
             "decision_date": record["decision_date"],
             "decision": record["decision"],
@@ -728,9 +761,10 @@ def export_share_candidates(state_dir: Path, out_path: Path, start: str | None =
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     # Check the free text the operator wrote, where a value can hide; keys and
     # fixed notes are this module's own words.
-    free = json.dumps([[c["setup"], c["rationale"], c["skip_reason"], c["outcome"]["notes"], c["next_hypothesis"]]
-                       for c in cases], ensure_ascii=False)
-    leaked = sorted(v for v in known if _value_pattern(v).search(free)) + sorted(
+    free = json.dumps([[c["ticker"], c["setup"], c["rationale"], c["skip_reason"], c["outcome"]["notes"],
+                        c["next_hypothesis"]] for c in cases], ensure_ascii=False)
+    # Long values are checked over the whole file, short ones over the free text.
+    leaked = sorted(v for v in known if _value_pattern(v).search(text if len(v) >= SUBSTRING_MIN else free)) + sorted(
         rid for rid in records if rid in text)
     if leaked:
         raise ReviewError(f"refusing to write {out_path}: {len(leaked)} sensitive value(s) survived redaction")

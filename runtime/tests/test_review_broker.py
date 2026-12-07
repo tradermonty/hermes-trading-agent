@@ -586,3 +586,61 @@ def test_cli_link_needs_exactly_one_target(cli_env: Path, capsys):
     assert main(["review", "link", "rec-20261201T000000000000Z-deadbeef", "--by", "Pat"]) == 2
     assert main(["review", "link", "rec-20261201T000000000000Z-deadbeef", "--order", "a", "--fill", "b",
                  "--by", "Pat"]) == 2
+
+
+def test_long_known_values_are_redacted_inside_other_words(state: Path, tmp_path: Path):
+    _round_trip(state, tmp_path)
+    _enter(state, rationale=f"test-only: key{SECRET_VALUE}x and acct{ACCOUNT_ID.upper()}z.")
+    out = tmp_path / "share.json"
+    rb.export_share_candidates(state, out, env={"ALPACA_SECRET_KEY": SECRET_VALUE})
+    text = out.read_text().lower()
+    assert SECRET_VALUE.lower() not in text and ACCOUNT_ID.lower() not in text
+
+
+def test_linking_only_part_of_an_order_is_never_consistent(state: Path, tmp_path: Path):
+    _ingest(state, tmp_path, "cap-1", orders=[order(ORDER_A, filled="10", status="filled")], activities=ENTRY)
+    rid = _enter(state)
+    _link(state, rid, "fill", "f-1")
+    entry = rb.broker_summary(state)["records"][0]
+    assert "fills_partially_linked" in entry["flags"]
+    assert entry["broker"]["order_fills_not_linked"] == [f"{SCOPE}/f-2"]
+    assert entry["broker_check"] != "consistent"
+
+
+def test_account_numbers_from_stored_manifests_are_redacted_from_any_cwd(state: Path, tmp_path: Path,
+                                                                         monkeypatch):
+    _round_trip(state, tmp_path)
+    _enter(state, rationale="test-only: number pa3test00001 noted")  # lower case: the generic pattern misses it
+    monkeypatch.chdir(tmp_path)
+    assert "PA3TEST00001" in rb._known_sensitive(state, {})
+    out = tmp_path / "share.json"
+    rb.export_share_candidates(state, out, env={})
+    assert "pa3test00001" not in out.read_text().lower()
+
+
+def test_a_correction_whose_original_is_invalid_is_not_shown_as_decision_time(state: Path, tmp_path: Path):
+    _round_trip(state, tmp_path)
+    old = _enter(state)
+    new = _enter(state, supersedes=old)
+    path = state / "reviews" / "records" / f"{old}.json"
+    path.write_text(path.read_text().replace("FICTA", "FICTZ"))
+    entry = rb.broker_summary(state)["records"][0]
+    assert entry["record_id"] == new
+    assert entry["at_decision"]["verified"] is False
+    assert "decision_root_unavailable" in entry["flags"]
+
+
+def test_an_ordinary_word_alias_does_not_erase_text(state: Path, tmp_path: Path):
+    root = tmp_path / "caps"
+    root.mkdir()
+    folder = make_capture(root, "cap-1", orders=[order(ORDER_A, filled="10", status="filled")], activities=ENTRY)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["account"]["alias"] = "paper"
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    with Store(state) as s:
+        ingest_capture(s, folder)
+    _enter(state, rationale="test-only: Paper trading first, then a $2 500 share check.")
+    out = tmp_path / "share.json"
+    rb.export_share_candidates(state, out, env={})
+    rationale = json.loads(out.read_text())["cases"][0]["rationale"]
+    assert "Paper trading" in rationale and "$2 500" in rationale
