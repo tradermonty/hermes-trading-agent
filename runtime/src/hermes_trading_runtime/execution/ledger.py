@@ -23,7 +23,9 @@ never shares a table with it.
   NOT_FOUND, ABANDONED) releases it.
 * **Broker fields.** ``broker_order_id`` is set once and never changes.
   ``broker_status``, ``filled_qty``, ``filled_avg_price`` and
-  ``broker_updated_at`` follow the broker; ``filled_qty`` never decreases.
+  ``broker_updated_at`` follow the broker. The lifecycle never lowers
+  ``filled_qty``: a decrease from the broker is a CONFLICT (code-level, not
+  a trigger).
 
 Transitions (schema 2, HERMES-09b)::
 
@@ -39,7 +41,9 @@ SUBMIT_UNKNOWN are never sent again; they are resolved from broker state.
 NOT_FOUND is only reached through ``lifecycle.resolve_not_found``: an
 operator's decision backed by a 404, a complete order listing without the
 order, and the end of the order's New York day. A 404 alone never gets
-there. CONFLICT and the final states have no way out.
+there. CONFLICT leaves only through ``lifecycle.resolve_conflict`` (an
+operator, and a fresh broker read showing the order in a final state). The
+final states have no way out.
 """
 from __future__ import annotations
 
@@ -88,6 +92,11 @@ TRANSITIONS = {
     ("PARTIALLY_FILLED", "CANCELED"),
     ("PARTIALLY_FILLED", "EXPIRED"),
     ("PARTIALLY_FILLED", "CONFLICT"),
+    # Only lifecycle.resolve_conflict: an operator, with a fresh broker read showing a final state.
+    ("CONFLICT", "FILLED"),
+    ("CONFLICT", "CANCELED"),
+    ("CONFLICT", "EXPIRED"),
+    ("CONFLICT", "REJECTED"),
 }
 _BROKER_COLUMNS = ("broker_status", "filled_qty", "filled_avg_price", "broker_updated_at")
 _TERMS = (

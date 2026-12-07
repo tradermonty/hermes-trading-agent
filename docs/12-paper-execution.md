@@ -102,8 +102,9 @@ take the writer lock or contact a broker.
   EXPIRED, REJECTED, NOT_FOUND and ABANDONED release it.
 - **Broker fields (schema 2).** `broker_order_id` is set once and a trigger
   refuses any change. `broker_status`, `filled_qty`, `filled_avg_price` and
-  `broker_updated_at` follow the broker; `filled_qty` never goes down (a
-  decrease is a CONFLICT, not an update).
+  `broker_updated_at` follow the broker. The lifecycle never lowers
+  `filled_qty`: a decrease reported by the broker is a CONFLICT, not an
+  update (enforced in code, not by a trigger).
 
 ```
 PREPARED         -> SUBMITTING | ABANDONED
@@ -111,11 +112,12 @@ SUBMITTING       -> SUBMITTED | SUBMIT_UNKNOWN | <broker state> | NOT_FOUND
 SUBMIT_UNKNOWN   -> SUBMITTED | <broker state> | NOT_FOUND
 SUBMITTED        -> <broker state>
 PARTIALLY_FILLED -> FILLED | CANCELED | EXPIRED | CONFLICT
+CONFLICT         -> FILLED | CANCELED | EXPIRED | REJECTED   (operator only, resolve_conflict)
 
 <broker state> = PARTIALLY_FILLED | FILLED | CANCELED | EXPIRED | REJECTED | CONFLICT
 ```
 
-CONFLICT and the final states have no way out. A schema 1 ledger (09a) is
+The final states have no way out. A schema 1 ledger (09a) is
 migrated to schema 2 by the first writer that opens it: the intents table is
 rebuilt in one transaction with every row and event kept, and an older
 runtime refuses a schema 2 ledger.
@@ -221,10 +223,12 @@ the ledger has one, otherwise by `client_order_id`) and settles the intent:
 | network error, 5xx, 401/403, unreadable body | unchanged, recorded |
 
 It then lists the account's orders from five minutes before the earliest
-unsettled intent and reports, without adopting them: orders with this
-component's `hte-` prefix that no intent knows, open orders placed outside
-this component, and orders of intents an operator settled as NOT_FOUND that
-the broker now shows. `ReconcileReport.orders_clean` is true only when every
+unsettled intent, and always at least one day back, and reports, without
+adopting them: orders with this component's `hte-` prefix that no intent
+knows, open orders placed outside this component, and orders the broker
+holds for intents settled without a broker order id (REJECTED by a 401/403
+at send, NOT_FOUND, ABANDONED). So a 403 that came from a gateway after the
+broker took the order is caught by the next reconcile. `ReconcileReport.orders_clean` is true only when every
 lookup answered, the listing was complete and nothing was reported. It is
 order-level only: it is not the complete, attributed reconciliation the
 entry checks need, which still waits for the account binding and memory
@@ -249,7 +253,10 @@ shows the order, or until an operator settles it with
 `lifecycle.resolve_not_found(..., by=<operator>, reason=...)`, which moves it
 to NOT_FOUND only when all of these hold at that moment:
 
-1. the order's New York day has ended (a day order cannot still be working);
+1. the intent is at least four days old and its New York day has ended. A
+   day order sent after the close works in the next session, which a long
+   weekend can push three days out; the four days cover that without a
+   market calendar;
 2. the lookup by `client_order_id` answers 404;
 3. a complete order listing from five minutes before the intent until now
    does not contain the `client_order_id`.
@@ -260,23 +267,33 @@ is final; a later entry for the symbol is a new intent with a new
 authorization, never an automatic resend. If the order shows up after all,
 the next reconcile reports it as resurfaced.
 
+### CONFLICT
+
+CONFLICT keeps the reservation and blocks the symbol, and reconcile stops
+following the intent. After a person has dealt with the order at the broker
+(for example cancelled it by hand), `lifecycle.resolve_conflict(...,
+by=<operator>, reason=...)` reads the order again and moves the intent to
+its final state (FILLED, CANCELED, EXPIRED or REJECTED) only if the broker
+shows one. A working order, a 404 or a failed read is refused and recorded.
+
 ## Limits of 09a
 
 - **The authorization is not yet authenticated.** `ExecutionAuthorization`
   is a value the caller builds; any code that can call `prepare_entry` as the
   execution user can name a listed operator. In 09a this is a recorded
-  decision, not a security boundary. 09b, which adds the only sender, must
-  have the execution process accept authorizations from the operator only
-  (for example an operator-entered confirmation the process checks) before
-  any order can leave.
+  decision, not a security boundary. Before any command can send an order,
+  the execution process must accept authorizations from the operator only
+  (for example an operator-entered confirmation the process checks). 09b
+  adds the Paper order client but not this check, so it ships no command
+  that sends (see "Limits of 09b").
 - **Process separation is by code, files and entry point so far.** The
   research runtime cannot reach the execution package, and the execution
   component has its own directory, policy, ledger and command. Running it
-  as a separate OS user, like the broker credential boundary, comes with the
-  09b sender.
+  as a separate OS user, like the broker credential boundary, is still
+  open after 09b (see "Limits of 09b").
 - **The caller supplies `now` and the observations.** Freshness checks are
   only as good as the clock and the account view, reconciliation and quote
-  the caller passes. 09b builds these from the broker adapter.
+  the caller passes. Building them from the broker is still open after 09b.
 - **Reservations of submitted intents** are released by 09b's reconcile
   when the broker reports a final state.
 - **A crash after `SUBMITTING` is committed** leaves the intent SUBMITTING:
@@ -290,7 +307,17 @@ the next reconcile reports it as resurfaced.
   leave are still open, so no command is shipped that could send: the
   execution authorization is not authenticated (any code running as the
   execution user can name a listed operator), and the execution component
-  does not yet run as its own OS user. A send command waits for both.
+  does not yet run as its own OS user. A send command waits for both. Until
+  then the library is not a security boundary: code running as the
+  execution user can call `send_prepared` with `AlpacaPaperBroker` and an
+  authorization it builds itself.
+- **Operator names are not authenticated either.** The `by=` operator of
+  `cancel_intent`, `resolve_not_found` and `resolve_conflict` is checked
+  against the policy list only, like the send authorization.
+- **The credentials are not tied to the bound account.** The order client
+  has no account endpoint, so it does not check that its keys belong to the
+  policy's `account_id`. The entry checks compare the caller's account view
+  with the binding; a command that sends must also check the keys' account.
 - **The caller still builds the entry context.** The account view, quote
   and reconciliation passed to `prepare_entry` / `send_prepared` are not
   yet built from Alpaca by this component.

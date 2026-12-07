@@ -52,8 +52,8 @@ PAPER_BASE_URL = f"https://{PAPER_HOST}"
 DEFAULT_TIMEOUT = (10, 30)
 LIST_PAGE_LIMIT = 500
 MAX_LIST_PAGES = 20
-_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-_ORDER_PATH = re.compile(r"^/v2/orders/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_ORDER_PATH = re.compile(r"/v2/orders/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 REJECT_STATUSES = (401, 403)
 
 
@@ -80,7 +80,7 @@ def check_order_request(method: str | None, url: str | None, *, final: bool = Tr
     if method == "GET" and path == "/v2/orders:by_client_order_id" and set(query) == {"client_order_id"} \
             and len(query["client_order_id"]) == 1:
         return
-    if method in ("GET", "DELETE") and _ORDER_PATH.match(path) and not parts.query:
+    if method in ("GET", "DELETE") and _ORDER_PATH.fullmatch(path) and not parts.query:
         return
     raise OrderRequestRefused(f"{method} {path} refused: not in the execution allowlist")
 
@@ -228,7 +228,7 @@ class AlpacaPaperBroker:
             raise BrokerUnavailable("invalid_response", f"GET {path}: {exc}") from None
 
     def get_order(self, broker_order_id: str) -> BrokerOrder:
-        if not isinstance(broker_order_id, str) or not _UUID.match(broker_order_id):
+        if not isinstance(broker_order_id, str) or not _UUID.fullmatch(broker_order_id):
             raise ValueError(f"not an Alpaca order id: {broker_order_id!r}")
         path = f"/v2/orders/{broker_order_id}"
         return self._order(self._get(path), path)
@@ -275,7 +275,7 @@ class AlpacaPaperBroker:
     # -- cancel ------------------------------------------------------------------
 
     def cancel_order(self, broker_order_id: str) -> CancelAnswer:
-        if not isinstance(broker_order_id, str) or not _UUID.match(broker_order_id):
+        if not isinstance(broker_order_id, str) or not _UUID.fullmatch(broker_order_id):
             raise ValueError(f"not an Alpaca order id: {broker_order_id!r}")
         path = f"/v2/orders/{broker_order_id}"
         try:

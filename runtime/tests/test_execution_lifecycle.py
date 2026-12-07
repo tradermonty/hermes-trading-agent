@@ -11,7 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from execution_fakes import ACCOUNT_ID, NOW, FakeOrderSender, context, request, write_policy
+from execution_fakes import ACCOUNT_ID, NOW, SendFailed, FakeOrderSender, context, request, write_policy
 from paper_fakes import FakePaperBroker, fill, order_fixture
 
 from hermes_trading_runtime.execution.entry import EntryRefused, prepare_entry, send_prepared
@@ -19,12 +19,13 @@ from hermes_trading_runtime.execution.ledger import ExecutionLedger, LedgerError
 from hermes_trading_runtime.execution.lifecycle import (
     LifecycleError,
     cancel_intent,
+    resolve_conflict,
     reconcile_intents,
     resolve_not_found,
 )
 from hermes_trading_runtime.execution.policy import EXECUTION_DIR_ENV, load_execution_policy
 
-NEXT_DAY = NOW + timedelta(days=1)
+NEXT_DAY = NOW + timedelta(days=4)  # old enough for NOT_FOUND
 RESERVED = Decimal("1001.0")  # 10 x 100.10
 
 
@@ -139,7 +140,7 @@ def test_a_404_for_a_known_broker_id_is_recorded_not_concluded(ledger, policy, b
 
 def test_not_found_needs_the_day_to_have_ended(ledger, policy, broker):
     intent = _sent(ledger, policy, broker, "timeout_before_accept")
-    with pytest.raises(LifecycleError, match="has not ended"):
+    with pytest.raises(LifecycleError, match="needs 4 days"):
         resolve_not_found(ledger, broker, policy, intent["intent_id"], by="operator-a", reason="r",
                           now=NOW + timedelta(hours=2))
     assert ledger.intent(intent["intent_id"])["status"] == "SUBMIT_UNKNOWN"
@@ -478,3 +479,119 @@ def test_09a_fake_sender_still_works_with_schema_2(ledger, policy):
     result = send_prepared(ledger, policy, intent["intent_id"], FakeOrderSender(), context(), now=NOW)
     assert result["status"] == "SUBMITTED"
     assert result["filled_qty"] == "0"
+
+
+# --- review follow-ups --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("age", [timedelta(minutes=15), timedelta(days=1), timedelta(days=3, hours=23)])
+def test_not_found_is_refused_before_four_days(ledger, policy, broker, age):
+    # e.g. a POST that timed out at 23:50 New York: the next calendar day is not enough
+    late = NOW.replace(hour=4, minute=50)  # 23:50 New York the night before NOW
+    broker.submit_mode = "timeout_before_accept"
+    req = request()
+    ctx = context()
+    from dataclasses import replace as _replace
+
+    ctx = _replace(ctx, quote=_replace(ctx.quote, as_of=late), account=_replace(ctx.account, observed_at=late),
+                   reconciliation=_replace(ctx.reconciliation, checked_at=late))
+    auth = _replace(req.authorization, authorized_at=late)
+    req = _replace(req, authorization=auth)
+    ctx = _replace(ctx, discipline_gate={**ctx.discipline_gate, "generated_at": late.isoformat(), "as_of": late.isoformat()},
+                   circuit_breaker={**ctx.circuit_breaker, "generated_at": late.isoformat(), "as_of_date": "2026-12-06"})
+    intent = prepare_entry(ledger, policy, req, ctx, now=late)
+    send_prepared(ledger, policy, intent["intent_id"], broker, ctx, now=late)
+    with pytest.raises(LifecycleError, match="needs 4 days"):
+        resolve_not_found(ledger, broker, policy, intent["intent_id"], by="operator-a", reason="r", now=late + age)
+    assert ledger.intent(intent["intent_id"])["status"] == "SUBMIT_UNKNOWN"
+
+
+def test_a_403_at_send_is_checked_again_by_reconcile(ledger, policy, broker):
+    from hermes_trading_runtime.execution.broker import OrderRejected
+
+    class GatewayForbidden(FakePaperBroker):
+        def submit_order(self, order):  # noqa: ANN001 - the broker took it, the answer said 403
+            super().submit_order(order)
+            raise OrderRejected(403, "forbidden")
+
+    gw = GatewayForbidden()
+    intent = prepare_entry(ledger, policy, request(), context(), now=NOW)
+    result = send_prepared(ledger, policy, intent["intent_id"], gw, context(), now=NOW)
+    assert result["status"] == "REJECTED"
+    report = reconcile_intents(ledger, gw, now=NOW + timedelta(minutes=1))
+    assert [o.client_order_id for o in report.resurfaced_orders] == [intent["client_order_id"]]
+    assert not report.orders_clean
+
+
+def test_an_abandoned_intent_with_a_broker_order_is_reported(ledger, policy, broker):
+    intent = prepare_entry(ledger, policy, request(), context(), now=NOW)
+    ledger.abandon(intent["intent_id"], by="operator-a", reason="x", now=NOW)
+    broker.add_order(order_fixture(client_order_id=intent["client_order_id"]))
+    report = reconcile_intents(ledger, broker, now=NOW + timedelta(hours=2))
+    assert [o.client_order_id for o in report.resurfaced_orders] == [intent["client_order_id"]]
+
+
+def test_the_listing_always_reaches_a_day_back(ledger, policy, broker):
+    seen = {}
+
+    class Recording(FakePaperBroker):
+        def list_orders(self, *, after, until):  # noqa: ANN001
+            seen["after"] = after
+            return super().list_orders(after=after, until=until)
+
+    reconcile_intents(ledger, Recording(), now=NOW)
+    assert seen["after"] <= NOW - timedelta(days=1)
+
+
+def _conflicted(ledger, policy, broker):
+    intent = _sent(ledger, policy, broker)
+    broker_id = ledger.intent(intent["intent_id"])["broker_order_id"]
+    broker.orders[broker_id]["qty"] = "11"
+    reconcile_intents(ledger, broker, now=NOW + timedelta(minutes=1))
+    assert ledger.intent(intent["intent_id"])["status"] == "CONFLICT"
+    return intent, broker_id
+
+
+def test_a_conflict_is_resolved_by_an_operator_once_the_order_is_final(ledger, policy, broker):
+    intent, broker_id = _conflicted(ledger, policy, broker)
+    with pytest.raises(LifecycleError, match="must be final"):
+        resolve_conflict(ledger, broker, policy, intent["intent_id"], by="operator-a", reason="r", now=NOW)
+    assert ledger.reserved_notional() == RESERVED
+    broker.orders[broker_id]["status"] = "canceled"
+    result = resolve_conflict(ledger, broker, policy, intent["intent_id"], by="operator-a",
+                              reason="cancelled the 11-share order by hand", now=NOW + timedelta(minutes=5))
+    assert result["status"] == "CANCELED"
+    assert ledger.reserved_notional() == 0
+    assert "resolved_conflict" in _kinds(ledger, intent["intent_id"])
+
+
+@pytest.mark.parametrize("failure", ["404", "down", "stranger"])
+def test_a_conflict_is_not_resolved_without_evidence(ledger, policy, broker, failure):
+    intent, broker_id = _conflicted(ledger, policy, broker)
+    by = "operator-a"
+    if failure == "404":
+        broker.orders.clear()
+    elif failure == "down":
+        broker.lookup_down = True
+    else:
+        by = "someone"
+    with pytest.raises(LifecycleError):
+        resolve_conflict(ledger, broker, policy, intent["intent_id"], by=by, reason="r", now=NOW)
+    assert ledger.intent(intent["intent_id"])["status"] == "CONFLICT"
+
+
+def test_numeric_fields_are_compared_as_numbers(ledger, policy, broker):
+    intent = _sent(ledger, policy, broker)
+    broker_id = ledger.intent(intent["intent_id"])["broker_order_id"]
+    reconcile_intents(ledger, broker, now=NOW + timedelta(minutes=1))
+    events = len(ledger.events(intent["intent_id"]))
+    broker.orders[broker_id]["filled_qty"] = "0.0"
+    report = reconcile_intents(ledger, broker, now=NOW + timedelta(minutes=2))
+    assert report.outcomes[0].action == "unchanged"
+    assert len(ledger.events(intent["intent_id"])) == events
+
+
+def test_send_failed_fake_is_still_unknown(ledger, policy):
+    intent = prepare_entry(ledger, policy, request(), context(), now=NOW)
+    result = send_prepared(ledger, policy, intent["intent_id"], FakeOrderSender(fail=SendFailed("x")), context(), now=NOW)
+    assert result["status"] == "SUBMIT_UNKNOWN"
