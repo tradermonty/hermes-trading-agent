@@ -22,13 +22,20 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+
+from zoneinfo import ZoneInfo
 
 from .policy import ExecutionPolicy
 
 SYMBOL = re.compile(r"^[A-Z]{1,5}(?:\.[A-Z])?$")
 DISCIPLINE_GO = "GO"
 CIRCUIT_ALLOWED = "TRADING_ALLOWED"
+# CTS drawdown-circuit-breaker data_quality values that may allow an entry.
+# EMPTY_STATE (no theses yet) is accepted with a note; PARTIAL never is.
+CIRCUIT_QUALITY_OK = ("OK", "EMPTY_STATE")
+MAX_PRICE = Decimal("1000000")
+MARKET_TZ = ZoneInfo("America/New_York")
 
 
 @dataclass(frozen=True)
@@ -140,6 +147,19 @@ def _parse_time(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else None
 
 
+def _report_date(value: object) -> str | None:
+    """A CTS report date as a New York date string: a date, or an aware datetime."""
+    if not isinstance(value, str):
+        return None
+    if len(value) == 10:
+        try:
+            return datetime.fromisoformat(value).date().isoformat()
+        except ValueError:
+            return None
+    parsed = _parse_time(value)
+    return parsed.astimezone(MARKET_TZ).date().isoformat() if parsed else None
+
+
 def _fresh(then: datetime | None, now: datetime, limit: timedelta) -> bool:
     if then is None:
         return False
@@ -183,9 +203,16 @@ def _check_shape(policy: ExecutionPolicy, req: EntryRequest, out: GateResult) ->
     if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
         out.reasons.append(f"limit_price {price!r} must be a positive Decimal")
         shape_ok = False
+    elif price > MAX_PRICE:
+        out.reasons.append(f"limit_price {price} is above {MAX_PRICE}")
+        shape_ok = False
     else:
         places = 2 if price >= 1 else 4
-        if price != price.quantize(Decimal(1).scaleb(-places)):
+        try:
+            on_tick = price == price.quantize(Decimal(1).scaleb(-places))
+        except InvalidOperation:
+            on_tick = False
+        if not on_tick:
             out.reasons.append(f"limit_price {price} has more than {places} decimal places")
     return shape_ok
 
@@ -217,9 +244,12 @@ def _check_reconciliation(policy: ExecutionPolicy, ctx: EntryContext, now: datet
         out.reasons.append(f"reconciliation is not complete; no new entry ({rec.detail or 'no detail'})")
     if not rec.attributed:
         out.reasons.append(f"reconciliation is not attributed; no new entry ({rec.detail or 'no detail'})")
-    limit = timedelta(minutes=policy.limits.max_gate_report_age_minutes)
+    limit = timedelta(seconds=policy.limits.max_reconciliation_age_seconds)
     if not _aware(rec.checked_at) or not _fresh(rec.checked_at, now, limit):
-        out.reasons.append("reconciliation result is stale or undated")
+        out.reasons.append(
+            f"reconciliation result is older than max_reconciliation_age_seconds "
+            f"{policy.limits.max_reconciliation_age_seconds} or undated"
+        )
 
 
 def _check_quote(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContext, now: datetime, out: GateResult) -> None:
@@ -286,6 +316,7 @@ def _check_exposure(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContex
 
 def _check_reports(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContext, now: datetime, out: GateResult) -> None:
     limit = timedelta(minutes=policy.limits.max_gate_report_age_minutes)
+    today = now.astimezone(MARKET_TZ).date().isoformat()
 
     gate = ctx.discipline_gate
     if not isinstance(gate, Mapping):
@@ -299,6 +330,8 @@ def _check_reports(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContext
             out.reasons.append(f"pre-trade discipline gate has no actionable GO candidate for {req.symbol}")
         if not _fresh(_parse_time(gate.get("generated_at")), now, limit):
             out.reasons.append("pre-trade discipline gate report is stale or has no timezone-aware generated_at")
+        if _report_date(gate.get("as_of")) != today:
+            out.reasons.append(f"pre-trade discipline gate as_of {gate.get('as_of')!r} is not today ({today}, New York)")
 
     breaker = ctx.circuit_breaker
     if not isinstance(breaker, Mapping):
@@ -306,12 +339,15 @@ def _check_reports(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContext
         return
     if breaker.get("recommendation") != CIRCUIT_ALLOWED:
         out.reasons.append(f"circuit breaker recommendation is {breaker.get('recommendation')!r}, not TRADING_ALLOWED")
-    if breaker.get("data_quality") != "OK":
-        out.reasons.append(f"circuit breaker data_quality is {breaker.get('data_quality')!r}, not OK")
+    quality = breaker.get("data_quality")
+    if quality not in CIRCUIT_QUALITY_OK:
+        out.reasons.append(f"circuit breaker data_quality is {quality!r}, not OK or EMPTY_STATE")
     if not _fresh(_parse_time(breaker.get("generated_at")), now, limit):
         out.reasons.append("circuit breaker report is stale or has no timezone-aware generated_at")
+    if _report_date(breaker.get("as_of_date")) != today:
+        out.reasons.append(f"circuit breaker as_of_date {breaker.get('as_of_date')!r} is not today ({today}, New York)")
     metrics = breaker.get("metrics") if isinstance(breaker.get("metrics"), Mapping) else {}
-    if metrics.get("theses_scanned") == 0:
+    if quality == "EMPTY_STATE" or metrics.get("theses_scanned") == 0:
         out.notes.append(
             "circuit breaker read an empty journal; that says nothing about the account, "
             "so only the broker equity and buying-power checks speak for it"

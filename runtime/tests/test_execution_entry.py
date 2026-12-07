@@ -335,9 +335,16 @@ def test_circuit_breaker_with_partial_data_is_refused(ledger, policy):
     assert "circuit breaker" in _refused(ledger, policy, request(), ctx)
 
 
+def test_partial_journal_is_refused_but_an_empty_one_is_not(ledger, policy):
+    partial = replace(context(), circuit_breaker=circuit_report(data_quality="PARTIAL"))
+    assert "data_quality" in _refused(ledger, policy, request(), partial)
+
+
 def test_empty_journal_is_not_evidence_the_account_is_healthy(ledger, policy):
-    """TRADING_ALLOWED from an empty journal still meets the broker equity floor."""
-    ctx = replace(context(), circuit_breaker=circuit_report(metrics={"theses_scanned": 0}))
+    """CTS reports EMPTY_STATE with no theses; the broker equity floor still decides."""
+    ctx = replace(
+        context(), circuit_breaker=circuit_report(data_quality="EMPTY_STATE", metrics={"theses_scanned": 0})
+    )
     low = replace(ctx, account=replace(ctx.account, equity=Decimal("1000")))
     reasons = _refused(ledger, policy, request(), low)
     assert "min_equity" in reasons
@@ -501,8 +508,8 @@ def test_new_entries_per_day_use_the_new_york_date(ledger, policy):
             account=replace(context().account, observed_at=early),
             reconciliation=Reconciliation(account_id=ACCOUNT_ID, complete=True, attributed=True, checked_at=early),
             quote=Quote(symbol=sym, bid=Decimal("100"), ask=Decimal("100.05"), as_of=early),
-            discipline_gate=discipline_report(symbol=sym, generated_at=early.isoformat()),
-            circuit_breaker=circuit_report(generated_at=early.isoformat()),
+            discipline_gate=discipline_report(symbol=sym, generated_at=early.isoformat(), as_of=early.isoformat()),
+            circuit_breaker=circuit_report(generated_at=early.isoformat(), as_of_date="2026-12-06"),
         )
         req = replace(request(request_id=f"r{i}", symbol=sym), authorization=authorization(
             request_id=f"r{i}", symbol=sym, authorized_at=early))
@@ -515,3 +522,86 @@ def test_new_entries_per_day_use_the_new_york_date(ledger, policy):
 
 def test_account_view_type_has_no_order_methods():
     assert not [name for name in dir(AccountView) if "order" in name and callable(getattr(AccountView, name))]
+
+
+# --- review follow-ups ---------------------------------------------------------
+
+
+def test_reports_for_another_day_are_refused(ledger, policy):
+    old_gate = discipline_report(as_of="2026-12-06")
+    assert "as_of" in _refused(ledger, policy, request(), replace(context(), discipline_gate=old_gate))
+    old_breaker = circuit_report(as_of_date="2026-12-06")
+    assert "as_of_date" in _refused(ledger, policy, request(), replace(context(), circuit_breaker=old_breaker))
+    no_date = circuit_report()
+    del no_date["as_of_date"]
+    assert "as_of_date" in _refused(ledger, policy, request(), replace(context(), circuit_breaker=no_date))
+
+
+def test_reconciliation_has_its_own_age_limit(ledger, policy):
+    rec = Reconciliation(account_id=ACCOUNT_ID, complete=True, attributed=True, checked_at=NOW - timedelta(seconds=301))
+    assert "max_reconciliation_age_seconds" in _refused(ledger, policy, request(), replace(context(), reconciliation=rec))
+
+
+def test_an_intent_from_an_earlier_new_york_day_is_not_sent(ledger, policy):
+    # 23:50 New York on 12-07, sent at 00:10 on 12-08
+    late = NOW.replace(day=8, hour=4, minute=50)
+    ctx = replace(
+        context(),
+        account=replace(context().account, observed_at=late),
+        reconciliation=Reconciliation(account_id=ACCOUNT_ID, complete=True, attributed=True, checked_at=late),
+        quote=Quote(symbol="AAPL", bid=Decimal("100"), ask=Decimal("100.05"), as_of=late),
+        discipline_gate=discipline_report(generated_at=late.isoformat(), as_of=late.isoformat()),
+        circuit_breaker=circuit_report(generated_at=late.isoformat(), as_of_date="2026-12-07"),
+    )
+    req = replace(request(), authorization=authorization(authorized_at=late))
+    intent = prepare_entry(ledger, policy, req, ctx, now=late)
+    after = late + timedelta(minutes=20)
+    sender = FakeOrderSender()
+    with pytest.raises(EntryRefused, match="prepared for 2026-12-07"):
+        send_prepared(ledger, policy, intent["intent_id"], sender, ctx, now=after)
+    assert sender.sent == []
+
+
+def test_exponent_prices_are_stored_and_sent_in_plain_form(ledger, policy):
+    req = request(limit_price=Decimal("1.0005E+2"))
+    intent = prepare_entry(ledger, policy, req, context(), now=NOW)
+    assert intent["limit_price"] == "100.05"
+    assert "E" not in intent["notional"]
+    sender = FakeOrderSender()
+    send_prepared(ledger, policy, intent["intent_id"], sender, context(), now=NOW)
+    assert format(sender.sent[0].limit_price, "f") == "100.05"
+
+
+def test_absurd_prices_are_refused_not_raised(ledger, policy):
+    assert "limit_price" in _refused(ledger, policy, request(limit_price=Decimal("1E+30")), context())
+
+
+def test_a_new_intent_must_match_the_binding(ledger, policy):
+    prepare_entry(ledger, policy, request(), context(), now=NOW)
+    row = dict(ledger.intents()[0])
+    row.update(intent_id="int-x", client_order_id="hte-x", request_id="req-x", account_id="PA-OTHER")
+    cols = ", ".join(row)
+    with pytest.raises(sqlite3.DatabaseError, match="binding"):
+        ledger.conn.execute(f"INSERT INTO intents ({cols}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+    row.update(account_id=ACCOUNT_ID, status="SUBMITTED")
+    with pytest.raises(sqlite3.DatabaseError, match="PREPARED"):
+        ledger.conn.execute(f"INSERT INTO intents ({cols}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+
+
+class _Crash(BaseException):
+    pass
+
+
+def test_a_crash_after_submitting_keeps_the_intent_reserved_and_unsent(exec_dir, policy):
+    with ExecutionLedger.open_writer(exec_dir, policy) as led:
+        intent = prepare_entry(led, policy, request(), context(), now=NOW)
+        with pytest.raises(_Crash):
+            send_prepared(led, policy, intent["intent_id"], FakeOrderSender(fail=_Crash()), context(), now=NOW)
+    with ExecutionLedger.open_writer(exec_dir, policy) as led:
+        assert led.intent(intent["intent_id"])["status"] == "SUBMITTING"
+        assert led.reserved_notional() == Decimal("1001")
+        with pytest.raises(EntryRefused, match="SUBMITTING"):
+            send_prepared(led, policy, intent["intent_id"], FakeOrderSender(), context(), now=NOW)
+        with pytest.raises(EntryRefused) as exc:
+            prepare_entry(led, policy, request(request_id="req-2"), context(), now=NOW)
+        assert "active intent" in " | ".join(exc.value.reasons)

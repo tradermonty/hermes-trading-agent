@@ -186,3 +186,38 @@ def test_research_config_still_refuses_execution_enabled(env, tmp_path):
     )
     with pytest.raises(BrokerConfigError, match="execution"):
         load_broker_settings({**env, "HERMES_TRADING_CONFIG": str(config)})
+
+
+@pytest.mark.parametrize("token", ["yes", "on", "Yes", "ON", "y"])
+def test_yaml_11_booleans_do_not_enable_execution(env, tmp_path, token):
+    directory = tmp_path / "exec"
+    write_policy(directory)
+    path = directory / "policy.yaml"
+    path.write_text(path.read_text().replace("enabled: true", f"enabled: {token}"))
+    with pytest.raises(ExecutionPolicyError, match="enabled"):
+        load_execution_policy(_env(env, directory))
+
+
+def test_float_version_is_refused(env, tmp_path):
+    directory = tmp_path / "exec"
+    write_policy(directory, policy_doc(version=1.0))
+    with pytest.raises(ExecutionPolicyError, match="version"):
+        load_execution_policy(_env(env, directory))
+
+
+@pytest.mark.parametrize("mode", [0o620, 0o602, 0o666])
+def test_policy_writable_by_others_is_refused(env, tmp_path, mode):
+    directory = tmp_path / "exec"
+    path = write_policy(directory)
+    path.chmod(mode)
+    with pytest.raises(ExecutionPolicyError, match="writable"):
+        load_execution_policy(_env(env, directory))
+
+
+def test_policy_symlink_is_refused(env, tmp_path):
+    directory = tmp_path / "exec"
+    real = write_policy(tmp_path / "elsewhere")
+    directory.mkdir()
+    (directory / "policy.yaml").symlink_to(real)
+    with pytest.raises(ExecutionPolicyError, match="regular file"):
+        load_execution_policy(_env(env, directory))

@@ -22,7 +22,7 @@ from decimal import Decimal
 from typing import Protocol
 
 from .gate import EntryContext, EntryRequest, ExecutionAuthorization, evaluate_entry
-from .ledger import ExecutionLedger, parse_iso
+from .ledger import ExecutionLedger, market_date, parse_iso
 from .policy import ExecutionPolicy
 
 
@@ -113,6 +113,11 @@ def send_prepared(ledger: ExecutionLedger, policy: ExecutionPolicy, intent_id: s
             refused = [f"no intent {intent_id}"]
         elif row["status"] != "PREPARED":
             refused = [f"intent {intent_id} is {row['status']}; only PREPARED intents are sent, and nothing is resent"]
+        elif row["market_date"] != market_date(now):
+            refused = [
+                f"intent {intent_id} was prepared for {row['market_date']} (New York); a day order is sent the same "
+                "day only. Abandon it and prepare a new one"
+            ]
         elif row["policy_sha256"] != policy.sha256:
             refused = ["the execution policy changed since this intent was prepared; abandon it and prepare a new one"]
         else:

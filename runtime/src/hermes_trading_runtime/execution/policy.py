@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from decimal import Decimal, InvalidOperation
@@ -39,6 +41,7 @@ INT_LIMITS = (
     "max_open_positions",
     "max_new_entries_per_day",
     "max_account_age_seconds",
+    "max_reconciliation_age_seconds",
     "max_quote_age_seconds",
     "max_limit_above_ask_bps",
     "max_gate_report_age_minutes",
@@ -48,6 +51,19 @@ REQUIRED_LIMITS = DECIMAL_LIMITS + INT_LIMITS
 
 _TOP_KEYS = {"version", "enabled", "environment", "account", "strategy", "instruments", "authorized_operators", "limits"}
 _ACCOUNT_KEYS = {"provider", "account_id", "account_alias"}
+
+
+class _PolicyLoader(_StrictLoader):
+    """Strict loader where only true/false (any case) are booleans; yes/no/on/off stay strings."""
+
+
+_PolicyLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:bool"]
+    for first, resolvers in _StrictLoader.yaml_implicit_resolvers.items()
+}
+_PolicyLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
 
 
 class ExecutionPolicyError(ValueError):
@@ -63,6 +79,7 @@ class Limits:
     max_open_positions: int
     max_new_entries_per_day: int
     max_account_age_seconds: int
+    max_reconciliation_age_seconds: int
     max_quote_age_seconds: int
     max_limit_above_ask_bps: int
     max_gate_report_age_minutes: int
@@ -161,7 +178,7 @@ def _reject_unknown(section: Mapping, allowed: set[str], where: str) -> None:
 
 def _parse(path: Path, raw: bytes) -> ExecutionPolicy | None:
     try:
-        data = yaml.load(raw.decode("utf-8"), Loader=_StrictLoader)  # noqa: S506 - SafeLoader subclass
+        data = yaml.load(raw.decode("utf-8"), Loader=_PolicyLoader)  # noqa: S506 - SafeLoader subclass
     except BrokerConfigError as exc:
         raise ExecutionPolicyError(f"{path}: {exc}") from exc
     except (yaml.YAMLError, UnicodeDecodeError) as exc:
@@ -178,7 +195,7 @@ def _parse(path: Path, raw: bytes) -> ExecutionPolicy | None:
     missing_top = sorted(_TOP_KEYS - set(data))
     if missing_top:
         raise ExecutionPolicyError(f"{path}: required key(s) missing: {', '.join(missing_top)}")
-    if data["version"] != POLICY_VERSION or isinstance(data["version"], bool):
+    if type(data["version"]) is not int or data["version"] != POLICY_VERSION:
         raise ExecutionPolicyError(f"version={data['version']!r}: this runtime reads policy version {POLICY_VERSION}")
     environment = data["environment"]
     if environment not in ENVIRONMENTS:
@@ -233,11 +250,18 @@ def load_execution_policy(env: Mapping[str, str]) -> PolicyState:
     directory = execution_dir(env)
     path = directory / POLICY_FILE
     try:
+        info = path.lstat()
         raw = path.read_bytes()
     except FileNotFoundError:
         return PolicyState(False, None, f"no execution policy at {path}; execution is disabled", directory)
     except OSError as exc:
         raise ExecutionPolicyError(f"{path}: cannot read ({exc.strerror})") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise ExecutionPolicyError(f"{path} is not a regular file (symlinks are refused)")
+    if info.st_uid != os.geteuid():
+        raise ExecutionPolicyError(f"{path} is owned by uid {info.st_uid}, not the user running execution")
+    if info.st_mode & 0o022:
+        raise ExecutionPolicyError(f"{path} is writable by group or others; chmod 600 it")
     policy = _parse(path, raw)
     if policy is None:
         return PolicyState(False, None, f"{path} says enabled: false; execution is disabled", directory)

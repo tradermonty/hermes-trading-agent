@@ -33,6 +33,7 @@ LIMITS = {
     "max_new_entries_per_day": 2,
     "min_equity": "20000",
     "max_account_age_seconds": 60,
+    "max_reconciliation_age_seconds": 300,
     "max_quote_age_seconds": 15,
     "max_limit_above_ask_bps": 25,
     "max_gate_report_age_minutes": 60,
@@ -59,6 +60,7 @@ def write_policy(execution_dir: Path, doc: dict | None = None) -> Path:
     execution_dir.mkdir(parents=True, exist_ok=True)
     path = execution_dir / "policy.yaml"
     path.write_text(yaml.safe_dump(policy_doc() if doc is None else doc, sort_keys=False))
+    path.chmod(0o600)
     return path
 
 
@@ -103,9 +105,10 @@ def discipline_report(symbol: str = "AAPL", decision: str = "GO", **overrides) -
     report = {
         "schema_version": "1.0",
         "generated_at": (NOW - timedelta(minutes=5)).isoformat(),
+        "as_of": (NOW - timedelta(minutes=5)).isoformat(),
         "overall_decision": decision,
         "candidate_results": [
-            {"symbol": symbol, "order_intent": "entry", "actionable": True, "decision": decision, "reasons": []}
+            {"symbol": symbol, "order_intent": "ENTRY_READY", "actionable": True, "decision": decision, "reasons": []}
         ],
     }
     report.update(overrides)
@@ -116,6 +119,7 @@ def circuit_report(recommendation: str = "TRADING_ALLOWED", **overrides) -> dict
     report = {
         "schema_version": "1.0",
         "generated_at": (NOW - timedelta(minutes=5)).isoformat(),
+        "as_of_date": "2026-12-07",
         "recommendation": recommendation,
         "data_quality": "OK",
         "metrics": {"theses_scanned": 4},

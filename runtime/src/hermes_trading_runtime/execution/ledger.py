@@ -120,6 +120,11 @@ def _schema() -> list[str]:
             at TEXT NOT NULL, request_id TEXT, request_json TEXT NOT NULL, reasons_json TEXT NOT NULL)""",
         "CREATE TRIGGER binding_no_update BEFORE UPDATE ON binding BEGIN SELECT RAISE(ABORT, 'binding is fixed'); END",
         "CREATE TRIGGER binding_no_delete BEFORE DELETE ON binding BEGIN SELECT RAISE(ABORT, 'binding is fixed'); END",
+        """CREATE TRIGGER intents_insert_bound BEFORE INSERT ON intents
+            WHEN NEW.status != 'PREPARED'
+              OR NOT EXISTS (SELECT 1 FROM binding WHERE provider = NEW.provider AND environment = NEW.environment
+                             AND account_id = NEW.account_id AND strategy = NEW.strategy)
+            BEGIN SELECT RAISE(ABORT, 'a new intent must be PREPARED and match the binding'); END""",
         "CREATE TRIGGER intents_no_delete BEFORE DELETE ON intents BEGIN SELECT RAISE(ABORT, 'intents are kept'); END",
         f"""CREATE TRIGGER intents_terms_fixed BEFORE UPDATE ON intents WHEN {changed_terms}
             BEGIN SELECT RAISE(ABORT, 'intent terms never change'); END""",
@@ -220,7 +225,12 @@ class ExecutionLedger:
         except BaseException:
             self.conn.execute("ROLLBACK")
             raise
-        self.conn.execute("COMMIT")
+        try:
+            self.conn.execute("COMMIT")
+        except BaseException:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise
 
     def _migrate(self) -> None:
         current = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
@@ -316,8 +326,8 @@ class ExecutionLedger:
             "order_type": "limit",
             "time_in_force": "day",
             "quantity": str(req.quantity),
-            "limit_price": str(req.limit_price),
-            "notional": str(notional(req)),
+            "limit_price": format(req.limit_price, "f"),
+            "notional": format(notional(req), "f"),
             "research_ticket_id": req.research_ticket_id,
             "authorized_by": auth.authorized_by,
             "authorized_at": iso(auth.authorized_at),
