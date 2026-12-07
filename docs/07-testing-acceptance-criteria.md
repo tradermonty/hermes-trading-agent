@@ -136,11 +136,11 @@ candidate of the research-and-review stage:
 
 | Check | How | Kind of evidence |
 |---|---|---|
-| Doctor statuses, capability names, CLI commands, environment variables and settings examples in `docs/11`, `README.md`, `README.ja.md` and `runtime/README.md` match the runtime | `make runtime-test` runs `runtime/tests/test_docs_consistency.py` | Offline fixture |
+| The docs match the runtime: doctor statuses and check names (`docs/11` and both READMEs), CLI commands and flags, links and anchors (those three plus `runtime/README.md`), environment variables (`docs/11` and `.env.EXAMPLE`), settings examples | `make runtime-test` runs `runtime/tests/test_docs_consistency.py` | Offline fixture |
 | Key-free install from a wheel, run from outside the checkout | `env -i HOME=<temp>` install, then `version`, `example`, `doctor`, `state init`, `review template` from another directory | Clean install |
 | State and `cron/jobs.json` survive `hermes profile update` and a runtime reinstall | Isolated `HOME` and `HERMES_HOME`, no alias; hash every file under `~/trading-research/` before and after | Isolated profile |
-| The CTS revision matches the pin | `doctor --profile-root <profile>` shows `cts OK … matches tested pin` and `profile_lock OK` | Clean install |
-| A capability waiting on upstream is stopped alone | `capability:vcp_intraday UPSTREAM_PENDING` with `Result: PASS` | Clean install |
+| The CTS revision matches the pin | `doctor --profile-root <profile>` shows `OK` on `cts` ("matches tested pin") and on `profile_lock` | Clean install |
+| A capability waiting on upstream is stopped alone | `UPSTREAM_PENDING` on `capability:vcp_intraday` with `Result: PASS` | Clean install |
 
 Record each run under `docs/verification/` with the date, profile, runtime,
 CTS and Hermes versions, settings mode, kind of evidence, result and open

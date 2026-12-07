@@ -6,14 +6,15 @@ broker:
   provider: alpaca
   environment: paper
   access: read
-  account_alias: alpaca-paper-main     # label only
-  # credentials_file: /srv/hermes-broker/alpaca.env   # owned by the broker user; set when you add Alpaca
+  # Optional keys, no default. Set both when you add Alpaca observation:
+  # account_alias: alpaca-paper-main   # binds the first captured account; later captures stop on a different account; needed by `alpaca normalize`
+  # credentials_file: /srv/hermes-broker/alpaca.env   # owned by the broker user
 execution:
   enabled: false
 market:
   timezone: America/New_York           # fixed; market sessions are always New York time
   calendar:
-    provider: none                     # none | fixture | alpaca
+    provider: none                     # none | fixture (needs calendar.fixture); alpaca is accepted but not wired yet (doctor WARN)
 display:
   timezone: America/Los_Angeles        # report labels only; cron firing follows the profile config.yaml
 market_data:

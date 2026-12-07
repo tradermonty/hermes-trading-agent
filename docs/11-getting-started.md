@@ -31,6 +31,16 @@ The runtime keeps its state in `HERMES_TRADING_STATE_DIR` (default
 `~/trading-research/config.yaml`). Both are outside the profile, so
 `hermes profile update` never touches them.
 
+Reinstall the runtime after every `hermes profile update`. The update
+replaces the files under `$PROFILE/runtime` but not the installed package:
+
+```bash
+~/trading-research/venv/bin/pip install --force-reinstall "$PROFILE/runtime"
+```
+
+The commands below are written as `hermes-trading`; put
+`~/trading-research/venv/bin` on your `PATH` or use the full path.
+
 ## 1. Synthetic example (no keys)
 
 ```bash
@@ -47,9 +57,10 @@ runs from any directory.
 ~/trading-research/venv/bin/hermes-trading doctor --profile-root "$PROFILE"
 ```
 
-The default run reads local files only: no broker keys, no network. Add
-`--network` to check connections that are configured. A passing doctor does
-not authorize order execution.
+doctor reads local files only. It never reads broker keys and never contacts
+Alpaca: the `--network` option exists, but this release registers no
+connection check, so it reports `network` as `NOT_CONFIGURED`. A passing
+doctor does not authorize order execution.
 
 ### Capability states
 
@@ -58,15 +69,22 @@ available is stopped; the others keep working.
 
 | State | doctor shows | Meaning | What to do |
 |---|---|---|---|
-| Available | `OK` | Works with what is installed and configured | Nothing |
+| Available | `OK` | Works with what is installed and configured; for a capability that needs no connection, this is the whole check | Nothing |
 | Not configured | `NOT_CONFIGURED` | Optional and not set up yet | Set it up only if you need it |
 | Upstream pending | `UPSTREAM_PENDING` | claude-trading-skills (CTS) at the pinned revision does not ship the skill it needs | Wait for CTS; the rest keeps working |
-| Connection not verified | `OK` for the settings, `network NOT_CONFIGURED (not requested)` | Settings are valid, but no connection has been checked | Run `doctor --network`, then one capture |
+| Connection not verified | `OK` on `capability:alpaca_observe` | The settings and the credential boundary are valid, but doctor cannot show that the connection works | Run one `hermes-trading alpaca capture`; it is verified when the capture ends with status `complete` |
 
-Two more doctor states mean something needs fixing: `CONNECTION_FAILED`
-(configured, but `--network` could not connect) and `ERROR` (a local problem,
-such as an invalid config file). `WARN` means it works but differs from the
-tested setup, for example a CTS revision other than the pin.
+For Alpaca, `capability:alpaca_observe OK` means "configured", not
+"connected". The first `complete` capture is the evidence of a working
+connection; for market data, `hermes-trading alpaca market-data check`
+followed by `market_data_entitlement OK`.
+
+Three more doctor states need attention. `ERROR` is a local problem, such as
+an invalid config file. `CONNECTION_FAILED` is reserved for connection
+checks, which this release does not run. `WARN` means it works but something
+differs from the tested setup or needs a look: a CTS revision other than the
+pin, a deprecated setting such as `ALPACA_PAPER`, or a credential boundary
+that is not confirmed.
 
 ### Capabilities in this release
 
@@ -93,19 +111,30 @@ the implementation.
 Optional. It needs the `[alpaca]` extra and Alpaca keys in a credentials file
 owned by a separate broker user, never in the profile `.env`.
 
-1. `pip install "$PROFILE/runtime[alpaca]"`
-2. Write `~/trading-research/config.yaml` from
-   [examples/runtime-config.minimal.yaml](examples/runtime-config.minimal.yaml)
-   and add `broker.credentials_file`.
+1. Install the extra: `~/trading-research/venv/bin/pip install "$PROFILE/runtime[alpaca]"`.
+2. Write the runtime config from
+   [examples/runtime-config.minimal.yaml](examples/runtime-config.minimal.yaml).
+   Add `broker.credentials_file` and `broker.account_alias`. The alias binds
+   the first captured account and is required to hand positions to CTS
+   (`alpaca normalize`); without it the binding is `unaliased`.
 3. Set up the broker user and the credentials file:
    [docs/10 "Credential boundary"](10-runtime-integration.md#credential-boundary).
-4. `hermes-trading doctor --profile-root "$PROFILE" --network`
-5. As the broker user: `hermes-trading alpaca capture`, then
+   `capture` runs as the broker user and resolves the config and state
+   directory for that user, so point that user's `HERMES_TRADING_CONFIG` at
+   the same settings.
+4. `hermes-trading doctor --profile-root "$PROFILE"` as the research user:
+   `credential_boundary` and `capability:alpaca_observe` should be `OK`.
+5. As the broker user: `hermes-trading alpaca capture`. The connection is
+   verified when it ends with status `complete`. Then, with
+   `CLAUDE_TRADING_SKILLS_REPO` set,
    `hermes-trading alpaca normalize --capture <id>`.
 
-Until step 4 passes, the capability is "Connection not verified". A capture
-reads the account, positions, orders, activities, calendar and clock. It
-cannot place, change or cancel orders.
+Until step 5 gives a `complete` capture, the capability is "Connection not
+verified". A capture reads the account, positions, orders, activities,
+calendar and clock. It cannot place, change or cancel orders. Capture files
+are private to the broker user; whoever runs `store ingest-capture` in step 4
+must be able to read the capture directory (see
+[docs/10 "Open items"](10-runtime-integration.md#open-items)).
 
 ## 4. Records and reviews
 
@@ -113,6 +142,7 @@ Without keys:
 
 ```bash
 hermes-trading review template > decision.yaml   # a blank decision record
+# fill in decision.yaml (decision, rationale, ...) before recording it
 hermes-trading review record --file decision.yaml
 hermes-trading review run --help                 # root cause, lesson, when it applies
 hermes-trading review summary
@@ -145,12 +175,19 @@ Shadow mode writes alerts to a local outbox and never places orders.
 
 | Setting | Where | Default |
 |---|---|---|
-| `HERMES_TRADING_CONFIG` | environment / profile `.env` | `~/trading-research/config.yaml` |
-| `HERMES_TRADING_STATE_DIR` | environment / profile `.env` | `~/trading-research/state` |
-| `HERMES_TRADE_TICKET_DIR` | environment / profile `.env` | `~/trading-research/tickets` |
+| `HERMES_TRADING_CONFIG` | environment | `~/trading-research/config.yaml` |
+| `HERMES_TRADING_STATE_DIR` | environment | `~/trading-research/state` |
+| `HERMES_TRADE_TICKET_DIR` | environment | `~/trading-research/tickets` |
 | `HERMES_TRADING_PROFILE_ROOT` | environment | none; same as `doctor --profile-root` |
-| `CLAUDE_TRADING_SKILLS_REPO` | environment / profile `.env` | none; CTS capabilities are Not configured |
+| `HERMES_TRADER_MEMORY_DIR` | environment | none; same as `memory --memory-dir`, the trader-memory-core thesis directory |
+| `CLAUDE_TRADING_SKILLS_REPO` | environment | none; CTS capabilities are Not configured |
 | `broker.*`, `execution.*`, `market.*`, `display.*`, `market_data.*`, `strategies.*`, `delivery.*` | runtime config file | [examples/runtime-config.reference.yaml](examples/runtime-config.reference.yaml) |
+
+`hermes-trading` reads these from its own environment. A shell does not load
+the profile `.env`; the profile `.env` values reach the runtime only when
+Hermes runs it and passes them through (`terminal.env_passthrough` in the
+profile `config.yaml`, which profiles from before HERMES-02b need to edit by
+hand; see docs/10 "Migration from 0.1.x").
 
 Without a config file the runtime uses Alpaca, paper, read-only, execution
 disabled. Once you write a file, `broker.provider`, `broker.environment` and
@@ -165,16 +202,24 @@ disabled. Once you write a file, `broker.provider`, `broker.environment` and
 | Cron jobs registered before HERMES-03a | `bash cron-setup/create_cron_jobs.sh --dry-run`, then `--adopt-legacy` to take over the matching jobs (same id) | [cron-setup/README.md](../cron-setup/README.md) |
 | No runtime | Install it (step 0); nothing in the profile depends on it | — |
 
-Back up before you start: the profile `config.yaml`, `cron/jobs.json`, and
-the profile `.env` **without** the broker keys (the command is in docs/10).
+Back up before you start: the profile `config.yaml`, `cron/jobs.json`,
+`cron/output/`, and the profile `.env` **without** the broker keys (the
+commands are in docs/10).
+
+These steps are documented from the code and docs/10. An upgrade from the
+v0.1.6 release with existing state has not been run yet; see the
+verification record below.
 
 ## Rollback
 
+The full procedure is in
+[docs/10 "Upgrade and rollback"](10-runtime-integration.md#upgrade-and-rollback).
+
 | Part | How | State |
 |---|---|---|
-| Runtime | `pip install "<previous profile>/runtime"` | The state directory, tickets and the config file stay. A runtime older than the store schema refuses to open `runs/store.sqlite3` instead of writing to it |
-| Profile | `hermes profile install` of the previous release | Rolling back to a release before HERMES-03a deletes `cron/jobs.json` and `cron/output/`; restore them from the backup |
-| Cron jobs | `bash cron-setup/create_cron_jobs.sh` of the release you keep | Only jobs carrying this profile's marker are changed; your own jobs are left alone |
+| Runtime | `pip install --force-reinstall "<previous profile>/runtime"` | The state directory, tickets and the config file stay. A runtime older than the store schema refuses to open `runs/store.sqlite3` instead of writing to it |
+| Profile | Installed from a local directory: check out the previous tag there, then `hermes profile update`. Installed from GitHub: install a checkout of the tag with `hermes profile install <dir> --name trading-research-assistant --force` | `--force` replaces the profile `config.yaml`; save it first. A release before HERMES-03a deletes `cron/jobs.json` and `cron/output/`; restore them from the backup |
+| Cron jobs | Restore `cron/jobs.json` from the backup. Do not run the older release's `cron/create_cron_jobs.sh`: it creates jobs without checking what exists | When you roll forward again, run `bash cron-setup/create_cron_jobs.sh --dry-run` first |
 | Broker settings | Restore the profile `config.yaml` and `.env` from the backup | Re-adding keys to the profile `.env` lets the research agent read them; keep the credentials file instead |
 
 ## What is verified, and how

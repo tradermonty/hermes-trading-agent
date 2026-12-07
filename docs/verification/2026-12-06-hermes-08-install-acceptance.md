@@ -10,7 +10,7 @@ or in the runs it describes.
 | Item | Value |
 |---|---|
 | Run at | 2026-12-06 23:36–23:40 America/Los_Angeles (2026-12-07 07:36–07:40 UTC) |
-| Profile source | branch `hermes-08-install-release-docs` on top of `fa82ee6` (HERMES-07), working tree with the HERMES-08 changes |
+| Profile source | branch `hermes-08-install-release-docs` on top of `fa82ee6` (HERMES-07). Items 1–4 ran on the first HERMES-08 commit `26f5859`; the later review fixes change documents and the docs test only, not the runtime or the profile files these items exercise |
 | Profile `distribution.yaml` version | 0.1.6 |
 | Runtime | `hermes-trading-runtime` 0.2.0, built as a wheel from `runtime/` |
 | CTS | `2c9bb61c85025dc02046e7c208605ab2264637df`, the revision in `data/compatibility-lock.yaml` |
@@ -104,19 +104,30 @@ Kind: isolated Hermes profile install and update. With `HOME` and
 Limit: the update re-pulled the same source, so this shows that state and
 `cron/jobs.json` survive an update, not an upgrade from an older release.
 
-### 5. Automated tests — see the PR
+### 5. Automated tests — PASS
 
-Kind: offline fixture. The counts are in the pull request for this change.
-`runtime/tests/test_docs_consistency.py` checks that the doctor statuses and
-capability names, the CLI commands, the environment variable names and the
-settings examples on `docs/11-getting-started.md` and the READMEs match the
-runtime.
+Kind: offline fixture. Run locally on 2026-12-07 UTC with
+`CLAUDE_TRADING_SKILLS_REPO` at the pin and `HERMES_REQUIRE_UPSTREAM=1`;
+the runtime suite also with `HERMES_REQUIRE_ALPACA=1` (alpaca-py 0.45.0):
+
+| Suite | Result |
+|---|---|
+| Runtime (`runtime/tests`) | 889 passed, 6 skipped: 4 credential-boundary cases that need a file owned by another user (CI runs them) and 2 VCP parity cases that need a CTS with `vcp-intraday-entry` |
+| Root (`tests/`) | 450 passed |
+| `validate_package.py`, `validate_upstream_index.py --strict` | OK, all skill references resolved |
+
+`runtime/tests/test_docs_consistency.py` (27 tests) checks the doctor
+statuses and check names, CLI commands and flags, links and heading anchors,
+environment variable names and the settings examples against the runtime. A
+mutation check (a renamed flag, status, bare command, capability, anchor and
+environment variable in `docs/11`, one at a time) failed the test each time.
+CI results are on the pull request.
 
 ## Not run, and what would show it
 
 | Item | Status | How to run it |
 |---|---|---|
-| Alpaca real GET | NOT_RUN | As the broker user with a Paper key: `doctor --network`, then `alpaca capture`; record the capture id and outcome, not the account number. See `docs/verification/HERMES-04a-paper-get-check.md` |
+| Alpaca real GET | NOT_RUN | As the broker user with a Paper key: `alpaca capture`; it is verified when the capture ends with status `complete`. Record the capture id and outcome, not the account number. doctor cannot show this: it never contacts Alpaca. See `docs/verification/HERMES-04a-paper-get-check.md` |
 | Market data real GET | NOT_RUN | `docs/verification/HERMES-04b-market-data-check.md` |
 | Scheduler fire and model run | NOT_RUN | `docs/verification/HERMES-03-scheduler-fire-check.md`; calls a paid model |
 | Delivery to a chat target | NOT_RUN | Set `HERMES_CRON_DELIVER` in an isolated profile and fire one job |
