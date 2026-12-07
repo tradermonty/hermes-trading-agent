@@ -536,6 +536,7 @@ The public surface is a read allowlist, `OBSERVE_OPERATIONS`:
 | `account` | `GET /v2/account` | single; read first and again last |
 | `positions` | `GET /v2/positions` | single |
 | `orders` | `GET /v2/orders?status=all&direction=asc&nested=true` (submitted in the last 30 days), then `status=open` with no start date (every order that can still fill, however old) | by `submitted_at`, from 1 µs before the last row; a row read again replaces the earlier copy (the later response is newer). Bracket and OCO legs are counted too |
+| `orders`, by id | `GET /v2/orders/{order_id}?nested=true`, after the lists and the activities, for each order neither list returned that the store or the previous capture of this account (whose lists read completely) last saw as not final or could not read, and for each order a fill in this capture refers to unless a list returned it final or with `filled_qty` at least the fills' largest `cum_qty` (an old GTC order that filled, was canceled or expired) | single per order; skipped when the lists failed. A failed or skipped lookup leaves `orders` incomplete and the capture `partial`, and the id is carried to the next capture. When the order came from a fill and the failure was transient (network, rate limit, server error), the activities cursor also stays put so the fill is read again; a 404 does not hold it. Recorded under `operations.orders.by_id`. Limits: when the store is not readable by the capture's OS user, only the previous capture's ids are tracked (the CLI says so; the capture can still be `complete`), and ids from a capture whose lists failed are tracked only through the store |
 | `activities` | `GET /v2/account/activities?direction=asc` | `page_token`; later captures continue from the saved cursor, or, when no activity has been seen yet, from one day before the last complete capture; the very first capture starts 30 days back |
 | `calendar` | `GET /v2/calendar` | single; 7 days back, 30 ahead |
 | `clock` | `GET /v2/clock` | single |
@@ -1221,8 +1222,9 @@ it.
 - `matched` only when all three are present and equal, exactly one thesis
   is involved, every attributed fill is the source of an `applied` call, no
   call of the thesis is outstanding, no fill of that symbol is unassigned,
-  no order has a fill gap, and memory lists no other open thesis on the
-  ticker.
+  no order has a fill gap, no fill of that symbol rests on unsettled
+  conflicting broker data (see below), and memory lists no other open thesis
+  on the ticker.
 - `mismatch` when everything is present but the numbers differ. The
   differences are listed; an existing core holding shows up here rather
   than being dropped.
@@ -1235,12 +1237,55 @@ attributable, the positions may be out of date and the result is
 `unverifiable`.
 
 Symbols the broker holds with no managed thesis are listed as unmanaged
-holdings, not reconciled. trader-memory-core has no account binding or
+holdings, not reconciled. Every account with an attributable capture is
+included, also one with no fills in the capture window (for example an
+account of long-term holdings): its positions appear as unmanaged holdings,
+and are never tied to a thesis automatically. If such an account has no
+usable positions, a note says why; an account whose captures are all
+non-attributable gets a note too, and its holdings are not listed. Unmanaged holdings do not change the exit
+code: it stays 0 when every managed group is `matched`, and 1 when a group
+is not `matched` or there is no managed group. trader-memory-core has no account binding or
 complete export (CTS #493): the thesis-to-account association is the
 operator's link in the store, and the report says so every time. The
 `list --ticker` index is used only to find other open theses on the same
 ticker (which makes the result `unverifiable`), never as a complete
 snapshot of memory.
+
+### Conflicting broker data
+
+When the same fill id (or an order's parent) arrives again with different
+content, ingest keeps the first version in the fill row and the other in
+`conflicts`; both stay (`store trace capture:<id>` lists them). Until a
+person settles which one the broker really reported, nothing derived from
+that fill is sent to memory: `memory plan` derives no call from it and lists
+it as held, a call derived before the conflict arrived goes back to
+`normalized`, `memory apply` sends nothing for it, and `memory status` is
+`unverifiable` for its account and symbol.
+
+There is no separate command for the decision: record it as an operational
+event of kind `conflict-resolution`.
+
+```bash
+hermes-trading store event record --kind conflict-resolution --key settle-<fill_id> --file decision.json
+```
+
+```json
+{"conflict_kind": "fill", "identity": "alpaca/paper/<account_id>/<fill_id>",
+ "keep_sha256": "<kept_sha256>", "rejected_sha256": ["<seen_sha256>"], "by": "<person>"}
+```
+
+The hold reason quotes the identity and the hashes. A decision without `by`
+does not count. A decision covers only the versions it names: a version seen
+later holds the fill again. If several decisions cover every version, the
+one recorded last wins; to correct a decision, record a new one under a new
+key. Later sells of the same thesis wait while an earlier sell is held this
+way, so trims stay in order.
+
+Fill rows are immutable, so if the version to keep is not the stored one,
+the fill stays held: record it in trader-memory-core by hand, `memory drop`
+the call, and leave the link off the fill. That account and symbol then stay
+`unverifiable` in `memory status`; there is no "handled by hand" outcome
+yet.
 
 ### Correcting an association
 
@@ -1248,6 +1293,11 @@ Broker records and theses stay separate: fills and orders live in the
 store, theses in trader-memory-core, and the link between them is the only
 join. `store trace fill:<id>` / `order:<id>` show the links; `store unlink`
 retracts a wrong one, and a call not yet applied goes back to `normalized`.
+Each source fill of a call is checked on its own: if any one of them is no
+longer linked to the call's thesis alone (unlinked, or linked to a second
+thesis), the whole call is held, even when its other fills still point at
+the thesis, and the hold reason names that fill. Drop the call and plan
+again to derive it from the current links, or restore the link.
 If the entry came from the wrong order, retract that link, link the
 right order, and `memory drop` the old call; the next `plan` derives the
 entry from the orders linked now. A call already applied

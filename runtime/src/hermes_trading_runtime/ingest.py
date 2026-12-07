@@ -44,7 +44,9 @@ from .store import (
 )
 
 SOURCE = "alpaca_capture"
-ORDER_LABELS = ("orders", "orders-open")
+# "orders-by-id" pages hold one order object each (an old order read by id
+# after it left both list queries); the others hold lists.
+ORDER_LABELS = ("orders", "orders-open", "orders-by-id")
 ACTIVITY_LABEL = "activities"
 # A fill is the same fill when these agree; other activity fields
 # (order_status, leaves_qty, ...) may describe the order at read time.
@@ -256,6 +258,8 @@ def _pages_for(pages: dict[str, bytes], meta: dict[str, dict], labels: tuple[str
             rows = json.loads(data, parse_float=parse_float)
         except ValueError:
             continue  # kept as an original; nothing to take from it
+        if isinstance(rows, dict) and entry.get("operation") == "orders-by-id":
+            rows = [rows]
         if isinstance(rows, list):
             out.append((name, entry, rows))
     # Oldest response first, so a later read of the same order wins.
