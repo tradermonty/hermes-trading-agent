@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +26,7 @@ from .paths import (
     state_dir_conflict,
 )
 from .state import init_state
+from .store import StoreError
 
 
 def _cmd_version(args: argparse.Namespace) -> int:
@@ -317,6 +319,10 @@ def build_parser() -> argparse.ArgumentParser:
     from . import alpaca_cli  # imports no SDK; alpaca-py loads only when a capture runs
 
     alpaca_cli.add_parser(sub)
+
+    from . import store_cli
+
+    store_cli.add_parser(sub)
     return parser
 
 
@@ -324,7 +330,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (PathConfigError, OSError, market_settings.MarketConfigError, review.ReviewError, _UsageError) as exc:
+    except (PathConfigError, OSError, market_settings.MarketConfigError, review.ReviewError, _UsageError,
+            StoreError, sqlite3.Error) as exc:
         # OSError covers NotADirectoryError, PermissionError
         print(f"error: {exc}", file=sys.stderr)
         return 2
