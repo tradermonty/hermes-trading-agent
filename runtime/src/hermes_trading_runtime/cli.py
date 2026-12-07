@@ -176,6 +176,61 @@ def _cmd_review_rules_set(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_review_link(args: argparse.Namespace) -> int:
+    from . import review_broker
+
+    targets = [(kind, value) for kind, value in (("order", args.order), ("fill", args.fill),
+                                                  ("ticket", args.ticket)) if value]
+    if len(targets) != 1:
+        raise _UsageError("give exactly one of --order, --fill or --ticket")
+    kind, ident = targets[0]
+    result = review_broker.link_record(_safe_state_dir(), args.record_id, kind, ident,
+                                       linked_by=args.by, note=args.note)
+    word = "linked" if result["created"] else "already linked"
+    _print(result, args.json, f"{word}: {args.record_id} <-> {kind} {ident} ({result['link_id']})")
+    return 0
+
+
+def _cmd_review_unlink(args: argparse.Namespace) -> int:
+    from . import review_broker
+
+    row = review_broker.unlink(_safe_state_dir(), args.link_id, by=args.by, note=args.note)
+    _print(row, args.json, f"retracted {args.link_id}")
+    return 0
+
+
+def _cmd_review_broker_summary(args: argparse.Namespace) -> int:
+    from . import review_broker
+
+    summary = review_broker.broker_summary(_safe_state_dir(), start=args.date_from, end=args.date_to)
+    _print(summary, args.json, review_broker.render_broker_summary_text(summary))
+    return 1 if summary["invalid_records"] else 0
+
+
+def _cmd_review_handoffs(args: argparse.Namespace) -> int:
+    from . import review_broker
+
+    state_dir = _safe_state_dir()
+    out = Path(args.out) if args.out else review_broker.default_export_dir(state_dir) / "handoffs"
+    manifest = review_broker.export_handoffs(state_dir, out, start=args.date_from, end=args.date_to)
+    lines = [f"hand-off files (not run by Hermes): {manifest['folder']}"]
+    lines += [f"  {item['kind']}: {item['path']}" for item in manifest["files"]] or ["  nothing to hand off"]
+    lines.append(manifest["learning_note"])
+    _print(manifest, args.json, "\n".join(lines))
+    return 0
+
+
+def _cmd_review_share_export(args: argparse.Namespace) -> int:
+    from . import review_broker
+
+    state_dir = _safe_state_dir()
+    out = Path(args.out) if args.out else review_broker.default_share_path(state_dir)
+    result = review_broker.export_share_candidates(state_dir, out, start=args.date_from, end=args.date_to)
+    _print(result, args.json, f"wrote {result['cases']} case(s) to {result['path']} (local only, nothing posted; "
+                              "read every case before sharing it)")
+    return 0
+
+
 def _parse_at(raw: str | None) -> datetime:
     if raw is None:
         return datetime.now(timezone.utc)
@@ -298,6 +353,40 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--to", dest="date_to", help="last decision_date (YYYY-MM-DD)")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_review_summary)
+    q = review_sub.add_parser("link", help="link a decision record to a broker order, fill or trade ticket")
+    q.add_argument("record_id")
+    q.add_argument("--order", help="broker order id (or provider/environment/account_id/order_id)")
+    q.add_argument("--fill", help="broker fill id (or provider/environment/account_id/fill_id)")
+    q.add_argument("--ticket", help="trade ticket id saved in the store")
+    q.add_argument("--by", required=True, help="who says these belong together")
+    q.add_argument("--note")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_link)
+    q = review_sub.add_parser("unlink", help="retract a record link (kept in the store as retracted)")
+    q.add_argument("link_id")
+    q.add_argument("--by", required=True)
+    q.add_argument("--note")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_unlink)
+    q = review_sub.add_parser("broker-summary",
+                              help="denominators with linked broker fills, each fill counted once")
+    q.add_argument("--from", dest="date_from", help="first decision_date (YYYY-MM-DD)")
+    q.add_argument("--to", dest="date_to", help="last decision_date (YYYY-MM-DD)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_broker_summary)
+    q = review_sub.add_parser("handoffs", help="write CTS coach / replay / rule-experiment input files; runs nothing")
+    q.add_argument("--out", help="parent folder (default: <state>/reviews/exports/handoffs)")
+    q.add_argument("--from", dest="date_from")
+    q.add_argument("--to", dest="date_to")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_handoffs)
+    q = review_sub.add_parser("share-export",
+                              help="write de-identified decision cases to a local file; posts nothing")
+    q.add_argument("--out", help="new file (default: <state>/reviews/exports/share-*.json)")
+    q.add_argument("--from", dest="date_from")
+    q.add_argument("--to", dest="date_to")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_share_export)
     q = review_sub.add_parser("rules", help="rule candidates: proposed, trial, adopted, rejected")
     rules_sub = q.add_subparsers(dest="rules_command", required=True)
     r = rules_sub.add_parser("list")

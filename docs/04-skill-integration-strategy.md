@@ -75,8 +75,8 @@ Use these upstream files as the source of truth:
 | `portfolio-holdings-review` | adopted | HERMES-06a で Hermes 同名 bundle として adopt。手動実行で、資格情報は使わない。入力ファイルとタイムゾーン付きの取得元時刻は利用者が渡し、鮮度や網羅性は推測しない |
 | `earnings-weekly` | deferred | 決算は `earnings-movers-triage` と pre-market brief でカバーしている。circuit breaker と discipline gate を含む週次の決算 bundle は新規 bundle になるため、HERMES-01 の範囲外 |
 | `stockbee-ep-daily` | deferred | 新しい日次の候補生成 bundle になる。swing の risk gate 順序が入った後に、同じ順序を共有する形で別 PR として採用を検討する |
-| `stockbee-20pct-study-daily` | deferred | 日次 brief ではなく、市場データを使う研究・検証のループ（api_profile は mixed）。HERMES-06a の振り返り導線は利用者自身の判断記録から始まり、データ提供元を使わないため、ここでは採用しない。HERMES-06b で再検討する |
-| `stockbee-fluency-loop` | deferred | momentum-burst screener の結果から始まるセットアップ判別の訓練ループ。HERMES-06a の振り返り導線は利用者自身の判断記録から始まるため、ここでは採用しない。HERMES-06b で再検討する |
+| `stockbee-20pct-study-daily` | deferred | 日次 brief ではなく、市場データを使う研究・検証のループ（api_profile は mixed）。HERMES-06a の振り返り導線は利用者自身の判断記録から始まり、データ提供元を使わないため、ここでは採用しない。HERMES-06b はその記録を broker の約定と結び、VCP の判断を decision replay に渡すが、市場データを使う研究ループは実行しない。研究用の bundle を作るときに採用する |
+| `stockbee-fluency-loop` | deferred | momentum-burst screener の結果から始まるセットアップ判別の訓練ループ。HERMES-06a の振り返り導線は利用者自身の判断記録から始まるため、ここでは採用しない。HERMES-06b は判断記録から `decision_replay.py capture` 用の判断ファイルを書き出す。これは引き継ぎだけで、screener から始まる訓練ループ自体は定期実行しない |
 | `strategy-research-pipeline` | deferred | ad-hoc の edge 研究パイプラインで、対応する Hermes bundle も schedule もない。研究成果物の保存先を HERMES-05 で決めてから再検討する |
 | `kanchi-dividend-weekly` | deferred | 新しい配当候補の審査を行う。`weekly-portfolio-review` は同じ配当系スキルの一部で既存保有を確認するもので、役割が違う。採用すると週次 job が2つになるため、週次レビューを拡張するか、別 bundle にするかを先に決める |
 | `multi-asset-opportunity-daily` | deferred | マクロ局面とテーマの着想を、株式、コモディティ関連株、オプションで表現する workflow。この profile の bundle は米国株と ETF の研究に限られ、オプションは初期版の範囲外。マクロ・テーマの bundle を追加するときに再検討する |

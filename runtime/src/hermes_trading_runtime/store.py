@@ -47,7 +47,10 @@ ORIGINALS_DIR = "originals"
 RUN_STATUSES = ("running", "succeeded", "failed", "unknown")
 FINAL_RUN_STATUSES = ("succeeded", "failed", "unknown")
 INGEST_STAGES = ("registered", "orders", "fills", "done")
-LINK_KINDS = ("run", "capture", "ticket", "strategy", "thesis", "order", "fill")
+LINK_KINDS = ("run", "capture", "ticket", "strategy", "thesis", "order", "fill", "record")
+# HERMES-06b: a decision record saved by `hermes-trading review record`
+# (<state>/reviews/records/<record_id>.json). Same pattern as review._RECORD_ID.
+_REVIEW_RECORD_ID = re.compile(r"^rec-\d{8}T\d{12}Z-[0-9a-f]{8}$")
 # Free-form IDs from outside the store (a strategy name, a CTS thesis id).
 EXTERNAL_KINDS = ("strategy", "thesis")
 
@@ -533,6 +536,12 @@ class Store:
             raise StoreError(f"kind must be one of {', '.join(LINK_KINDS)}")
         if kind in EXTERNAL_KINDS:
             return check_id(ident, kind)
+        if kind == "record":
+            if not isinstance(ident, str) or not _REVIEW_RECORD_ID.match(ident):
+                raise StoreError(f"not a decision record id: {ident!r}")
+            if not (self.state_dir / "reviews" / "records" / f"{ident}.json").is_file():
+                raise StoreError(f"no record {ident} in {self.state_dir / 'reviews' / 'records'}")
+            return ident
         if kind == "run":
             found = self.conn.execute("SELECT run_id FROM runs WHERE run_id = ?", (ident,)).fetchall()
         elif kind == "capture":

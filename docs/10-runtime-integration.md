@@ -1268,3 +1268,56 @@ transaction (new tables only; existing rows untouched). A runtime that
 knows only schema 1 refuses a schema-2 store, so roll back by reinstalling
 the newer runtime, or by moving `runs/store.sqlite3` aside as described for
 HERMES-05a. No setting is added.
+
+## Decision records with broker fills (HERMES-06b)
+
+Builds on the manual review (HERMES-06a) and the store (HERMES-05a). You link a saved decision record to the broker order, fill or trade ticket it belongs to; the runtime then shows each decision next to its fills, counts every fill once, and writes input files for the CTS coach, decision replay and rule experiment. It runs none of them, sends nothing to a broker, and never rewrites a record.
+
+### Steps
+
+```bash
+hermes-trading review link <record_id> --order <order_id> --by "<your name>"   # or --fill <fill_id> / --ticket <ticket_id>
+hermes-trading review broker-summary [--from 2026-12-01] [--to 2026-12-31] [--json]
+hermes-trading review handoffs [--out <folder>]          # CTS input files; runs nothing
+hermes-trading review share-export [--out <file>]        # de-identified cases, local file only
+hermes-trading review unlink <link_id> --by "<your name>"
+```
+
+Orders and fills must already be in the store (`hermes-trading store ingest-capture`); an ID found in more than one account needs the `provider/environment/account_id/id` form. A link is stored in the store's `links` table as kind `record`; `store trace record:<record_id>` shows it, and `unlink` retracts it rather than deleting it. Only the current record can take a new link. When you correct a record with `supersedes`, its links carry over to the correction.
+
+### Counting
+
+`broker-summary` starts from the same denominators as `review summary`, recomputed from the records on every call, and adds the linked fills:
+
+- A record reaches fills through a fill link, an order link (that order's fills and the fills of its bracket legs), or a ticket link (the orders and fills linked to that ticket). A fill reached through several of these counts once (`linked_via` shows the paths).
+- A fill two current records reach is **contested**: listed under `contested`, flagged on both records and counted for neither, until you retract one of the links.
+- Passes, waits, unassessable, data-issue and expired records stay in the denominators whether or not they have fills. Broker fills in the window that no record reaches, such as a manual trade, are listed under `unlinked_fills` and stay **outside** the denominator; save a decision record for them and link it to bring them in.
+- Added counts: `records_with_fills`, `entered_with_fills`, `entered_without_fills`, `not_entered_with_fills`, `fills_counted`, `contested_fills`, `unlinked_fills_in_window`, and the broker check below. The record IDs behind each count are returned.
+
+### Decision time and later data
+
+Each record's `at_decision` block (decision date, `evidence_as_of`, `evidence_ref`, rationale, `recorded_at` and the record file's SHA-256) comes from the write-once record. Broker data is shown beside it with the captures it came from; a later capture changes the broker block, never the decision. Disagreements become flags rather than corrections: `entered_without_fills`, `fills_without_entry_decision`, `fill_before_decision_date`, `outcome_closed_but_position_open`, `outcome_open_but_position_flat`, `contested_fills`, `fills_incomplete`.
+
+`broker_check` is `consistent` only when every linked order's reported `filled_qty` matches the fills in the store (no fill gap), no fill is contested and no flag is raised. Otherwise it is `incomplete` (a fill gap), `inconsistent`, or `no_broker_data`.
+
+### Hand-offs to CTS
+
+`review handoffs` writes a new folder (never overwritten) under `<state>/reviews/exports/handoffs/` with a `manifest.json` and:
+
+| File | For | Content |
+|---|---|---|
+| `coach/<record_id>.json` | `trade-performance-coach/scripts/review_trade_performance.py --input` | closed `enter` records with `result_r`: outcome (win, loss, breakeven), thesis, the review's root cause mapped to the coach's names and its lesson, and entry and exit prices (volume-weighted) only when the broker check is `consistent` |
+| `replay/decisions-<date>.json` | `decision_replay.py capture --decisions` | records whose setup mentions VCP: `{symbol, decision, reason}`, one per symbol and date. You still supply the vcp-screener report for that date |
+| `experiments/<rule_id>.observations.draft.json` | `review_rule_experiment.py review --observations` | for rules in `trial`: the records decided inside the rule's 14-day window, with `assessment` and `session` left empty. Fill them in yourself; CTS refuses an empty assessment, so the draft cannot pass unchanged |
+
+A test runs the pinned CTS coach on the generated coach file. A finding from the coach or the replay comes back as a rule candidate (`review rules propose`, starts as `proposed`); only a person moves it on (HERMES-06a rules). Nothing here activates a rule in the CTS approved-rule ledger.
+
+### Share candidates
+
+`review share-export` writes one new file (0600, never overwritten) of decision cases for you to read and share yourself. Hermes posts nothing. The format is internal (`hermes-internal-decision-case/v1`): the common decision case schema (CTS #713) is not available, and the file says it does not follow it.
+
+Left out by construction: record IDs (each case gets a hashed `case_id`), `source_ref`, `evidence_ref`, account IDs and aliases, quantities, prices and fills. The broker part is only whether fills back the decision, the broker check and its flags. Free text (setup, rationale, reason for not entering, outcome notes, next hypothesis) is redacted by pattern: account IDs and aliases seen in the store, broker secret values set in the environment, UUIDs, account-number-like codes, key-like and long tokens, e-mail addresses, personal paths (`/Users/...`, `/home/...`, `~/...`, `C:\...`) and amounts of $1,000 and up (smaller dollar amounts, such as price levels, are kept). If a known account ID, alias, secret value, the state path or a record ID still appears in the output, nothing is written. Pattern redaction can miss things a person would recognise: read every case before sharing it.
+
+### Migration and rollback
+
+None. The store gains no table or schema version: `record` is a new link kind in the existing `links` table. A runtime without HERMES-06b refuses `store link record:...` and leaves existing record links unused. Exports go under `<state>/reviews/exports/` unless you pass `--out`.
