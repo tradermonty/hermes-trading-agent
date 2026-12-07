@@ -1037,7 +1037,8 @@ holdings, not reconciled. Every account with an attributable capture is
 included, also one with no fills in the capture window (for example an
 account of long-term holdings): its positions appear as unmanaged holdings,
 and are never tied to a thesis automatically. If such an account has no
-usable positions, a note says why. Unmanaged holdings do not change the exit
+usable positions, a note says why; an account whose captures are all
+non-attributable gets a note too, and its holdings are not listed. Unmanaged holdings do not change the exit
 code: it stays 0 when every managed group is `matched`, and 1 when a group
 is not `matched` or there is no managed group. trader-memory-core has no account binding or
 complete export (CTS #493): the thesis-to-account association is the
@@ -1069,11 +1070,18 @@ hermes-trading store event record --kind conflict-resolution --key settle-<fill_
  "keep_sha256": "<kept_sha256>", "rejected_sha256": ["<seen_sha256>"], "by": "<person>"}
 ```
 
-The hold reason quotes the identity and the hashes. A decision covers only
-the versions it names: a version seen later holds the fill again. Fill rows
-are immutable, so if the version to keep is not the stored one, the fill
-stays held: record it in trader-memory-core by hand, `memory drop` the call,
-and leave the link off the fill.
+The hold reason quotes the identity and the hashes. A decision without `by`
+does not count. A decision covers only the versions it names: a version seen
+later holds the fill again. If several decisions cover every version, the
+one recorded last wins; to correct a decision, record a new one under a new
+key. Later sells of the same thesis wait while an earlier sell is held this
+way, so trims stay in order.
+
+Fill rows are immutable, so if the version to keep is not the stored one,
+the fill stays held: record it in trader-memory-core by hand, `memory drop`
+the call, and leave the link off the fill. That account and symbol then stay
+`unverifiable` in `memory status`; there is no "handled by hand" outcome
+yet.
 
 ### Correcting an association
 

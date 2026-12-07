@@ -211,19 +211,22 @@ def unsettled_conflicts(store: Store) -> dict[tuple[str, str], str]:
         {"conflict_kind": "fill", "identity": "<provider/environment/account/fill_id>",
          "keep_sha256": "<sha>", "rejected_sha256": ["<sha>", ...], "by": "<person>"}
 
-    A decision covers only the versions it names: a version seen later opens
-    the conflict again. Rows are immutable, so a decision for a version other
+    A decision without ``by`` does not count. The latest decision (in the
+    order recorded) that names every version seen wins; a version seen later
+    opens the conflict again. Rows are immutable, so a decision for a version other
     than the stored one still holds: that data has to go to memory by hand.
     """
     decisions: dict[tuple[str, str], list[dict]] = defaultdict(list)
-    for ev in store.conn.execute("SELECT payload FROM events WHERE kind = ? ORDER BY recorded_at, event_key",
+    # rowid: the order the events were recorded in (recorded_at has one-second ties).
+    for ev in store.conn.execute("SELECT payload FROM events WHERE kind = ? ORDER BY rowid",
                                  (CONFLICT_RESOLUTION_KIND,)):
         try:
             payload = json.loads(ev["payload"])
         except ValueError:
             continue
         if isinstance(payload, dict) and isinstance(payload.get("conflict_kind"), str) \
-                and isinstance(payload.get("identity"), str):
+                and isinstance(payload.get("identity"), str) \
+                and isinstance(payload.get("by"), str) and payload["by"].strip():
             decisions[(payload["conflict_kind"], payload["identity"])].append(payload)
     seen: dict[tuple[str, str], dict[str, set[str]]] = defaultdict(lambda: {"kept": set(), "seen": set()})
     for row in store.conn.execute("SELECT kind, identity, kept_sha256, seen_sha256 FROM conflicts"):
@@ -522,10 +525,17 @@ def _plan_thesis(store: Store, result: Plan, thesis_id: str, scope: str, symbol:
             else:
                 if created:
                     result.created.append(key)
+    disputed_sell = None
     for f in sells:
         conflict = _fill_conflict(conflicts, f)
         if conflict:
             result.hold(f, conflict, thesis=thesis_id)
+            disputed_sell = disputed_sell or f
+            continue
+        if disputed_sell is not None:
+            # Trims go in order: a later exit is not recorded while an earlier one is unsettled.
+            result.hold(f, f"waits for the earlier sell {disputed_sell.key}, which rests on conflicting broker "
+                           "data not settled", thesis=thesis_id)
             continue
         live_trim = _live_ops(store, "thesis_id = ? AND op_kind = 'trim' AND source_fills = ?",
                               (thesis_id, canonical_json([f.key])))
@@ -554,7 +564,7 @@ def _refresh_holds(store: Store, result: Plan) -> None:
     conflicts = unsettled_conflicts(store)
     reported = {h["fill"] for h in result.held}
     for op in _live_ops(store, "state IN ('normalized', 'pending')"):
-        reason = _precondition(store, op)
+        reason = _precondition(store, op, conflicts)
         conflict = _conflict_problem(store, op, conflicts)
         if conflict and conflict[0] not in reported:
             # A call derived before the conflict arrived: plan says so, not only apply.
@@ -622,16 +632,24 @@ def _attribution_problem(store: Store, op: dict) -> str | None:
     return None
 
 
-def _precondition(store: Store, op: dict) -> str | None:
+def _precondition(store: Store, op: dict, conflicts: dict[tuple[str, str], str] | None = None) -> str | None:
     problem = _attribution_problem(store, op)
     if problem:
         return problem
     group = _group_hold(store, op["thesis_id"], op["scope"], op["symbol"])
     if group:
         return group
-    conflict = _conflict_problem(store, op)
+    conflicts = unsettled_conflicts(store) if conflicts is None else conflicts
+    conflict = _conflict_problem(store, op, conflicts)
     if conflict:
         return f"source fill {conflict[0]}: {conflict[1]}"
+    if op["op_kind"] == "trim" and conflicts:
+        for f in _load_fills(store):
+            if (f.scope == op["scope"] and f.symbol == op["symbol"] and f.side == "sell"
+                    and f.seq < op["seq_time"] and _fill_conflict(conflicts, f)
+                    and op["thesis_id"] in _theses_for(store, f)):
+                return (f"waits for the earlier sell {f.key}, which rests on conflicting broker data not "
+                        "settled; trims go in order")
     for key in json.loads(op["source_fills"]):
         for other in _ops_by_fill(store).get(key, []):
             if other["thesis_id"] != op["thesis_id"]:
@@ -962,6 +980,11 @@ def status(store: Store, client: MemoryClient | None) -> dict:
     captured = {r[0] for r in store.conn.execute(
         "SELECT DISTINCT provider || '/' || environment || '/' || account_id FROM captures "
         "WHERE attributable = 1 AND account_id IS NOT NULL")}
+    for (scope,) in store.conn.execute(
+            "SELECT provider || '/' || environment || '/' || account_id FROM captures WHERE account_id IS NOT NULL "
+            "GROUP BY 1 HAVING MAX(attributable) = 0 ORDER BY 1"):
+        notes.append(f"{scope}: fetched, but not attributable (no capture confirmed the account at the end, or "
+                     "it was a mismatch); its holdings are not reported")
     scopes = sorted({s for s, _ in groups} | {f.scope for f in fills} | captured)
     out_groups, unmanaged = [], []
     for scope in scopes:

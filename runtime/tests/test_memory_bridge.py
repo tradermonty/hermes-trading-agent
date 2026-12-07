@@ -982,6 +982,51 @@ def test_conflicting_trim_fill_is_held(world):
     assert [c[0] for c in world.memory.calls] == ["open_position"]
 
 
+@pytest.mark.parametrize("derived_first", [False, True])
+def test_later_sell_waits_while_an_earlier_sell_is_in_conflict(world, derived_first):
+    # Independent review: s-2 (clean) must not be trimmed while s-1 (earlier) is unsettled.
+    entered(world)
+    s1 = fill("s-1", order_id=ORDER_SELL, side="sell", qty="3", when="2026-12-03T15:00:00Z")
+    s2 = fill("s-2", order_id=ORDER_SELL2, side="sell", qty="2", when="2026-12-04T15:00:00Z")
+    orders = [sell_order(ORDER_SELL, qty="3", filled="3"), sell_order(ORDER_SELL2, qty="2", filled="2")]
+    world.link(("order", ORDER_A), ("thesis", TH))
+    if derived_first:
+        world.capture(orders=orders, activities=[s1, s2])
+        world.link(("order", ORDER_SELL), ("thesis", TH))
+        world.link(("order", ORDER_SELL2), ("thesis", TH))
+        mb.plan(world.store)
+        world.capture(orders=orders, activities=[dict(s1, price="13")])
+    else:
+        world.capture(orders=orders, activities=[s1, s2])
+        world.capture(orders=orders, activities=[dict(s1, price="13")])
+        world.link(("order", ORDER_SELL), ("thesis", TH))
+        world.link(("order", ORDER_SELL2), ("thesis", TH))
+    report = mb.plan(world.store)
+    assert any(h["fill"] == f"{SCOPE}/s-2" for h in report.held) or \
+        world.ops().get(f"{TH}:trim:{SCOPE}/s-2") in (None, "normalized")
+    mb.apply(world.store, world.memory)
+    assert [c[0] for c in world.memory.calls] == ["open_position"]
+
+
+def test_decision_without_a_person_does_not_settle(world):
+    _conflicting_fill(world)
+    row = world.store.conn.execute("SELECT * FROM conflicts WHERE kind = 'fill'").fetchone()
+    world.store.record_event("res-x", mb.CONFLICT_RESOLUTION_KIND, {
+        "conflict_kind": "fill", "identity": row["identity"], "keep_sha256": row["kept_sha256"],
+        "rejected_sha256": [row["seen_sha256"]]})
+    assert mb.plan(world.store).created == []
+
+
+def test_account_with_only_unattributable_captures_is_noted(world):
+    entered(world, positions=[{"symbol": "FICTA", "qty": "10"}])
+    make_capture(world.caps, "cap-b", orders=[], activities=[], account_id=OTHER_ACCOUNT_ID, status="partial",
+                 recheck=None, extra_files={"positions-001.json": ("positions", [{"symbol": "FICTB", "qty": "500"}])})
+    ingest_capture(world.store, world.caps / "cap-b")
+    report = mb.status(world.store, world.memory)
+    assert report["unmanaged_holdings"] == []
+    assert any(OTHER_ACCOUNT_ID in n and "not attributable" in n for n in report["notes"])
+
+
 def test_account_with_holdings_but_no_fills_is_reported(world):
     # Review finding 4: account B (500 FICTB, no fills in the window) vanished from status.
     entered(world, positions=[{"symbol": "FICTA", "qty": "10"}])
