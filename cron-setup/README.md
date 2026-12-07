@@ -6,7 +6,7 @@ This directory is `cron-setup/`, not `cron/`: inside an installed profile, Herme
 
 ## Source of truth
 
-`data/schedule-presets.yaml` defines the four cron jobs: top-level `timezone`, plus a `version` / `name` / `schedule` / `prompt_file` / `skills` per preset. The runtime (`cron-setup/create_cron_jobs.py`, invoked via the `bash cron-setup/create_cron_jobs.sh` wrapper) reads everything from that file — schedules and skill lists are no longer duplicated in the shell script. Bump a preset's `version` when you change what the job is for; prompt, schedule and skill changes are detected without it.
+`data/schedule-presets.yaml` defines the four cron jobs: top-level `schedule_timezone` and `display_timezone`, plus a `version` / `name` / `schedule` / `prompt_file` / `skills` / `market_session` per preset (`market_session`: `before_open`, `after_close` or `none`, the New York session a preset depends on). The runtime (`cron-setup/create_cron_jobs.py`, invoked via the `bash cron-setup/create_cron_jobs.sh` wrapper) reads everything from that file — schedules and skill lists are no longer duplicated in the shell script. Bump a preset's `version` when you change what the job is for; prompt, schedule and skill changes are detected without it.
 
 ## Diff sync (HERMES-03a)
 
@@ -34,22 +34,23 @@ Exit codes: 0 synced (possibly with `# WARNING` lines), 1 configuration error or
 
 ## Timezone semantics (IMPORTANT)
 
-Cron expressions in `data/schedule-presets.yaml` are written assuming `America/Los_Angeles`. Hermes Agent v0.14.0 **does not have a per-job timezone flag** on `cron create`; cron expressions are interpreted in the **host OS local timezone**. The `HERMES_TRADING_TIMEZONE` env var (`config.yaml`) is a **report-body label only**, consumed by skills — it does not affect scheduler firing times, and the runtime does **not** consult it for the host-TZ check below.
+Three zones, kept apart since HERMES-03b:
 
-On startup the runtime resolves the host IANA zone (via `TZ` env, then `/etc/localtime`) and compares it to the preset `timezone` **by IANA name**, not by UTC offset alone. So `America/Phoenix` is still flagged against `America/Los_Angeles` in summer even though both are UTC-7 — because the DST rules differ. The check emits a `WARNING` on stderr but continues; it never blocks job creation. PyYAML is required at runtime (`python3 -m pip install pyyaml`).
+- **Schedule.** The cron expressions in `data/schedule-presets.yaml` are written in `schedule_timezone` (`America/Los_Angeles`). Hermes v0.17.0 has **no per-job timezone flag**. The gateway, which fires jobs, evaluates cron expressions in the top-level `timezone` of the profile `config.yaml`, else `HERMES_TIMEZONE`, else the **host OS local timezone**; `cron create` / `cron edit`, which store the next run, check `HERMES_TIMEZONE` before `config.yaml` (Hermes source and isolated-home check, 2026-12-06, `docs/03-hermes-compatibility-notes.md`). The shipped `config.yaml` sets `timezone: America/Los_Angeles`, so a fresh install fires at Los Angeles times on any host. `hermes profile update` keeps an existing `config.yaml`: a profile installed earlier needs `trading-research-assistant config set timezone America/Los_Angeles` once, then a gateway restart (Hermes reads the zone once per process). The setting is Hermes' clock for everything, not only cron: the date given to the agent and cron output file names follow it.
+- **Display.** `display_timezone` is the default report label (see below). It never changes when a job fires.
+- **Market.** Sessions are New York sessions, decided by the runtime market calendar (`hermes-trading market session --target before-open|after-close`). Holidays, half days and DST come from the calendar, not from the weekday in the cron expression. Without a configured calendar the runtime reports `degraded`. The scheduled prompts do not call this command yet; `market_session` in the presets records which session each preset depends on for that later step.
+
+Before syncing, the script works out both zones (the gateway's, and the one `cron create` stores the next run in; `HERMES_TIMEZONE` is read from the profile `.env` first, the way Hermes loads it, then from this environment) and warns on stderr when either is not `schedule_timezone`. A name Hermes cannot resolve counts as the host zone. With neither setting, the host IANA zone (`TZ`, then `/etc/localtime`) differs **by IANA name** (so `America/Phoenix` is still flagged against `America/Los_Angeles` in summer, when both are UTC-7) or cannot be resolved. The warning names the fix, including the gateway restart, and never blocks the sync. The script reads settings only; it cannot see the zone a running gateway started with. `HERMES_TRADING_TIMEZONE` is not part of this check. PyYAML is required at runtime (`python3 -m pip install pyyaml`).
+
+A `data/schedule-presets.yaml` that still has the old single `timezone` key is refused with a message naming the two new keys.
 
 ### Report-label `{{TIMEZONE}}` expansion (separate from scheduler)
 
-Scheduled prompts (`prompts/pre-market-routine.md`, `after-close-review.md`, `weekly-portfolio-review.md`, `monthly-performance-review.md`) contain a `Timezone label for the report: {{TIMEZONE}}.` line. At cron-create time the runtime expands `{{TIMEZONE}}` using this priority — **shell env > `<repo-root>/.env` > `data/schedule-presets.yaml:timezone` > literal `America/Los_Angeles`** — so an operator can re-label reports to e.g. `Asia/Tokyo` without editing the prompt files.
+Scheduled prompts (`prompts/pre-market-routine.md`, `after-close-review.md`, `weekly-portfolio-review.md`, `monthly-performance-review.md`) contain a `Timezone label for the report: {{TIMEZONE}}.` line. At cron-create time the runtime expands `{{TIMEZONE}}` using this priority — **shell env `HERMES_TRADING_TIMEZONE` > `<repo-root>/.env` > `data/schedule-presets.yaml:display_timezone` > literal `America/Los_Angeles`** — so an operator can re-label reports to e.g. `Asia/Tokyo` without editing the prompt files.
 
 This expansion path is intentionally separate from the scheduler comparison above: `HERMES_TRADING_TIMEZONE` only changes the report label, never when cron fires. Drop the override into the installed-profile `.env` for persistent behavior, or set it in the shell for an ad-hoc run. The runtime uses a Jinja-like `{{TIMEZONE}}` marker (not `${TIMEZONE}`) so the prompt body never carries a `$`-style env reference that could edge-case the Hermes threat scanner.
 
-To run these schedules at the intended local times:
-
-- Run the host in `America/Los_Angeles`, **or**
-- Recompute each cron expression in `data/schedule-presets.yaml` to the host's local timezone before enabling.
-
-See `docs/03-hermes-compatibility-notes.md` for verification details.
+To run the presets in another zone, change `schedule_timezone` and the cron expressions together, and set the profile `timezone` to the same zone.
 
 ## Default schedules
 

@@ -1,9 +1,20 @@
 schema_version: 1
-timezone: America/Los_Angeles
+# Zone the cron expressions below are written in. Hermes v0.17.0 evaluates
+# them in its own `timezone` setting, so config.yaml pins the same value
+# (top-level `timezone`); cron-setup/create_cron_jobs.py and the runtime
+# doctor warn when the installed profile differs (HERMES-03b).
+schedule_timezone: America/Los_Angeles
+# Default report label ({{TIMEZONE}} in prompts). HERMES_TRADING_TIMEZONE
+# overrides it; it never changes when a job fires.
+display_timezone: America/Los_Angeles
+# Market sessions are always decided in America/New_York by the runtime
+# market calendar (`hermes-trading market session`). `market_session` says
+# which session a preset depends on: before_open, after_close or none.
 
 presets:
   pre-market-routine:
     version: 1
+    market_session: before_open
     name: "Pre-market routine"
     schedule: "0 6 * * 1-5"
     local_time_description: "Weekdays 06:00 America/Los_Angeles, 30 minutes before US equity market open"
@@ -26,6 +37,7 @@ presets:
 
   after-close-review:
     version: 1
+    market_session: after_close
     name: "After-close review"
     schedule: "15 13 * * 1-5"
     local_time_description: "Weekdays 13:15 America/Los_Angeles, shortly after US equity market close"
@@ -46,6 +58,7 @@ presets:
 
   weekly-portfolio-review:
     version: 1
+    market_session: none
     name: "Weekly portfolio review"
     schedule: "0 9 * * 6"
     local_time_description: "Saturday 09:00 America/Los_Angeles"
@@ -63,6 +76,7 @@ presets:
 
   monthly-performance-review:
     version: 1
+    market_session: none
     name: "Monthly performance review"
     schedule: "0 9 1 * *"
     local_time_description: "First day of month 09:00 America/Los_Angeles"

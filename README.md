@@ -26,7 +26,7 @@ The name covers the whole path the project is growing toward. What you can use i
 
 - Target Hermes alias: `trading-research-assistant`
 - Hermes version verified: **v0.14.0** (2026.5.16); the cron sync (`cron-setup/`) is verified on **v0.17.0** and refuses to write on other versions unless told to
-- Default schedule timezone: `America/Los_Angeles` (see [Timezone semantics](#timezone-semantics-important))
+- Default schedule and display timezone: `America/Los_Angeles`; market sessions in `America/New_York` (see [Timezone semantics](#timezone-semantics-important))
 
 ---
 
@@ -169,9 +169,9 @@ bash cron-setup/create_cron_jobs.sh
 trading-research-assistant cron list --all
 ```
 
-`data/schedule-presets.yaml` is the **single source of truth** for the four cron jobs (version + schedule + name + skills + prompt file + expected timezone). The shell script is a thin wrapper around `cron-setup/create_cron_jobs.py`, which reads the YAML and the jobs already registered, and runs only the needed `cron create` / `cron edit` calls (HERMES-03a diff sync). Re-running it is safe: nothing is duplicated, your own jobs are not touched, and paused jobs and delivery targets are kept. Jobs registered by older versions are taken over only with `--adopt-legacy` and only when they can be identified uniquely; see `cron-setup/README.md`. It also **emits a WARNING on stderr** when the host's IANA timezone differs from the preset (IANA-name comparison, not just UTC offset — so e.g. `America/Phoenix` is flagged against `America/Los_Angeles` even when offsets coincide). `--dry-run` shows the plan and the commands without executing them.
+`data/schedule-presets.yaml` is the **single source of truth** for the four cron jobs (version + schedule + name + skills + prompt file + market session kind, plus the schedule and display timezones). The shell script is a thin wrapper around `cron-setup/create_cron_jobs.py`, which reads the YAML and the jobs already registered, and runs only the needed `cron create` / `cron edit` calls (HERMES-03a diff sync). Re-running it is safe: nothing is duplicated, your own jobs are not touched, and paused jobs and delivery targets are kept. Jobs registered by older versions are taken over only with `--adopt-legacy` and only when they can be identified uniquely; see `cron-setup/README.md`. It also **emits a WARNING on stderr** when the zone Hermes will evaluate the schedules in (`HERMES_TIMEZONE`, else the profile `timezone`, else the host zone) differs from `schedule_timezone` (IANA-name comparison, not just UTC offset — so e.g. `America/Phoenix` is flagged against `America/Los_Angeles` even when offsets coincide). `--dry-run` shows the plan and the commands without executing them.
 
-Scheduled prompts also contain a `{{TIMEZONE}}` template token; the runtime expands it at cron-create time using **`HERMES_TRADING_TIMEZONE` from the shell env, then the profile `.env`, then the preset YAML timezone, then literal `America/Los_Angeles`**. This is a label-only override — it does not move the cron schedule. See `cron-setup/README.md` for the full priority stack.
+Scheduled prompts also contain a `{{TIMEZONE}}` template token; the runtime expands it at cron-create time using **`HERMES_TRADING_TIMEZONE` from the shell env, then the profile `.env`, then the preset YAML `display_timezone`, then literal `America/Los_Angeles`**. This is a label-only override — it does not move the cron schedule. See `cron-setup/README.md` for the full priority stack.
 
 Cron jobs register as `active` but **do not fire automatically until the Hermes gateway is running**. After `cron list` shows the four jobs, choose:
 
@@ -198,13 +198,13 @@ ls ~/.hermes/profiles/trading-research-assistant/cron/output/<pre_market_job_id>
 
 ### Timezone semantics (IMPORTANT)
 
-Hermes v0.14.0 has **no `--tz` flag** on `cron create`. Cron expressions are interpreted in the **host OS local timezone**. The `HERMES_TRADING_TIMEZONE` env var is a report-body label only — it does **not** affect when cron fires.
+Three zones are kept apart (HERMES-03b):
 
-To run the default schedules at `America/Los_Angeles` local times, either:
-- set the host OS timezone to `America/Los_Angeles`, **or**
-- recompute each cron expression in `data/schedule-presets.yaml` for your host timezone (the runtime reads it directly; no script edit is needed).
+- **Schedule**: the cron expressions in `data/schedule-presets.yaml` are written in `schedule_timezone` (`America/Los_Angeles`). Hermes v0.17.0 has no per-job `--tz` flag. The gateway, which fires the jobs, evaluates them in the top-level `timezone` of the profile `config.yaml`, else `HERMES_TIMEZONE`, else the host OS local timezone; `cron create` / `cron edit` store the next run using `HERMES_TIMEZONE` first. This profile ships `timezone: America/Los_Angeles`, so the presets fire at Los Angeles times on any host. The same setting is Hermes' clock for everything else too: the date the agent is told in chats and the cron output file names follow it. A profile installed before this change keeps its old `config.yaml` on update; run `trading-research-assistant config set timezone America/Los_Angeles` once and restart the gateway (Hermes reads the zone once per process).
+- **Display**: report labels use `display_timezone` (default `America/Los_Angeles`). `HERMES_TRADING_TIMEZONE` overrides the label only; it does **not** affect when cron fires.
+- **Market**: the runtime command `hermes-trading market session` decides sessions, holidays and half days in `America/New_York` from a market calendar. Without a calendar its result is degraded; it never takes a weekday as an open market. The scheduled prompts do not call it yet (the briefs still judge the session themselves); wiring them up, and the live Alpaca calendar (HERMES-04a), come later.
 
-See `cron-setup/README.md` and `docs/03-hermes-compatibility-notes.md`.
+`cron-setup/create_cron_jobs.sh` and `hermes-trading doctor --profile-root` warn when the zone the gateway fires in, or the zone `cron create` stores the next run in, differs from `schedule_timezone`. They read the settings, not the running gateway: after a change, restart it. See `cron-setup/README.md` and `docs/03-hermes-compatibility-notes.md`.
 
 ---
 

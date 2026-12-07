@@ -8,9 +8,11 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from . import PACKAGE_NAME, __version__, doctor, example
+from . import PACKAGE_NAME, __version__, doctor, example, market_calendar, market_settings
 from .paths import (
     PROFILE_ROOT_ENV,
     STATE_DIR_ENV,
@@ -75,6 +77,66 @@ def _cmd_state_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_at(raw: str | None) -> datetime:
+    if raw is None:
+        return datetime.now(timezone.utc)
+    try:
+        value = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise _UsageError(f"--at {raw!r} is not an ISO 8601 time") from exc
+    if value.tzinfo is None:
+        raise _UsageError(f"--at {raw!r} has no UTC offset; write e.g. 2026-03-09T06:00:00-07:00")
+    if not 1900 <= value.year <= 9000:
+        raise _UsageError(f"--at {raw!r} is outside the supported years 1900-9000")
+    return value
+
+
+class _UsageError(ValueError):
+    pass
+
+
+def _cmd_market_session(args: argparse.Namespace) -> int:
+    settings = market_settings.load_market_settings(dict(os.environ))
+    at = _parse_at(args.at)
+    provider, why = market_settings.build_calendar_provider(settings)
+    view = market_calendar.market_session(at, provider, unavailable=why)
+    target = market_calendar.job_target(args.target.replace("-", "_"), view) if args.target else None
+    display = ZoneInfo(settings.display_timezone)
+    result = {
+        "at": at.astimezone(timezone.utc).isoformat(),
+        "at_display": at.astimezone(display).isoformat(),
+        "display_timezone": settings.display_timezone,
+        "session": view.to_dict(),
+        "target": target.to_dict() if target else None,
+    }
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return 0
+
+    def show(dt: datetime) -> str:
+        return dt.astimezone(display).strftime("%Y-%m-%d %H:%M %Z")
+
+    lines = [
+        f"at:            {show(at)} (market date {view.market_date}, America/New_York)",
+        f"status:        {view.status}" + (f" ({view.reason})" if view.reason else ""),
+        f"phase:         {view.phase}",
+        f"calendar:      {view.provider}",
+    ]
+    if view.session:
+        early = ", early close" if view.session.early_close else ""
+        lines.append(f"today:         {show(view.session.open)} - {show(view.session.close)}{early}")
+    if view.last_completed:
+        lines.append(f"last close:    {view.last_completed.date} ({show(view.last_completed.close)})")
+    if view.next_session:
+        lines.append(f"next open:     {view.next_session.date} ({show(view.next_session.open)})")
+    if target:
+        lines.append(f"{args.target}: processing session {target.processing_session or '-'}, "
+                     f"posture basis {target.posture_basis or '-'}"
+                     + (f"; {target.note}" if target.note else ""))
+    print("\n".join(lines))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hermes-trading", description=__doc__.splitlines()[0])
     parser.add_argument("--version", action="version", version=f"{PACKAGE_NAME} {__version__}")
@@ -99,6 +161,17 @@ def build_parser() -> argparse.ArgumentParser:
     state_sub = p.add_subparsers(dest="state_command", required=True)
     q = state_sub.add_parser("init", help="create the state layout; never overwrites")
     q.set_defaults(func=_cmd_state_init)
+
+    p = sub.add_parser("market", help="US equity market calendar (America/New_York)")
+    market_sub = p.add_subparsers(dest="market_command", required=True)
+    q = market_sub.add_parser(
+        "session",
+        help="market state at a time; degraded when no calendar is configured",
+    )
+    q.add_argument("--at", help="ISO 8601 time with UTC offset (default: now)")
+    q.add_argument("--target", choices=("before-open", "after-close"), help="also show which session a job of this kind works on")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_market_session)
     return parser
 
 
@@ -106,7 +179,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (PathConfigError, OSError) as exc:  # OSError covers NotADirectoryError, PermissionError
+    except (PathConfigError, OSError, market_settings.MarketConfigError, _UsageError) as exc:
+        # OSError covers NotADirectoryError, PermissionError
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

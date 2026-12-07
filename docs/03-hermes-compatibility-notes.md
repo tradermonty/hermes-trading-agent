@@ -135,22 +135,29 @@ This applies to both `chat` and `cron` runs. `HERMES_INFERENCE_MODEL` / `HERMES_
 
 ### Cron timezone interpretation
 
-`hermes cron create --help` shows **no timezone flag** in v0.14.0. Cron expressions are interpreted in the **host OS local timezone**. The `HERMES_TRADING_TIMEZONE: America/Los_Angeles` value in `config.yaml` is a **report-body label only** consumed by skills — it does not affect scheduler firing times, and the runtime cron script intentionally does **not** read it for the host-TZ check.
+**Hermes v0.17.0 (2026-12-06, HERMES-03b: source reading, plus an isolated check of the CLI side).** `cron create` / `cron edit` still have no per-job timezone flag. Hermes evaluates cron expressions in its own clock zone (`hermes_time.py`): `HERMES_TIMEZONE` if set, else the top-level `timezone` key of `config.yaml` under `HERMES_HOME` (the profile directory for a profile), else the **host OS local timezone**. An unknown zone name falls back to the host zone. Both the CLI and the gateway load the profile `.env` over the process environment (`hermes_cli/env_loader.py`, `override=True`). The gateway then copies a non-empty config `timezone` into `HERMES_TIMEZONE` (`gateway/run.py`, "config.yaml … wins over .env"). So the two processes can disagree: the gateway, which fires jobs and recomputes the next run, uses config first; `cron create` / `cron edit` in the CLI store `next_run_at` with `HERMES_TIMEZONE` first. The isolated check below exercised the CLI only. The zone is resolved once per process and cached (`reset_cache()` is not called by Hermes itself), so a running gateway needs a restart after a change. The same clock also sets the date given to the agent in its system prompt and cron output file names, not only firing times.
 
-Runtime behaviour (`cron-setup/create_cron_jobs.py`, invoked via the `bash cron-setup/create_cron_jobs.sh` wrapper):
+Checked in an isolated `HOME`/`HERMES_HOME` without a model run: install the profile, `cron create "0 6 * * 1-5"` with `TZ` set to `Asia/Tokyo`, `America/New_York` and `America/Los_Angeles`, and read `next_run_at` from `cron/jobs.json`. Without a profile `timezone`, `next_run_at` was 06:00 in each host zone (`+09:00`, `-05:00`, `-08:00`). With `timezone: America/Los_Angeles` in the profile `config.yaml`, it was `06:00-08:00` for all three host zones. The scheduler fire itself was not observed (model run not allowed); the procedure and record form are in `docs/verification/HERMES-03-scheduler-fire-check.md` (NOT_RUN).
 
-- The expected timezone comes from `data/schedule-presets.yaml:timezone` (the YAML is the single source of truth for schedule, name, prompt_file, skills, and timezone).
-- On startup the script resolves the host IANA zone: (1) `TZ` env var when set — accept any value `zoneinfo.ZoneInfo` can resolve; (2) otherwise `os.readlink("/etc/localtime")` then fallback to `Path.resolve()`, splitting on `/zoneinfo/` to extract the IANA suffix; (3) otherwise unknown.
-- It emits a `WARNING` on stderr in two cases and continues regardless:
-  - Host zone resolved but differs from the preset zone — compared **by IANA name**, so `America/Phoenix` is still flagged against `America/Los_Angeles` in summer even though both are UTC-7 (DST rules differ).
-  - Host zone could not be verified (e.g. `TZ=Etc/NotAZone`, or `/etc/localtime` is missing) — the message says the host TZ is unknown and names the expected zone.
+Three zones, kept apart since HERMES-03b:
 
-Deployment guidance:
-- Run the host in `America/Los_Angeles` (or whichever timezone matches the cron expressions in `data/schedule-presets.yaml`).
-- If running in a different timezone, rewrite the cron expressions in `data/schedule-presets.yaml` for your host. The runtime will pick the new values up automatically.
+| Zone | Where it is set | What it changes |
+|---|---|---|
+| Schedule | `data/schedule-presets.yaml:schedule_timezone` (the zone the cron expressions are written in); pinned for Hermes by top-level `timezone` in the profile `config.yaml` | When jobs fire; also Hermes' clock for the agent's date and cron output names |
+| Display | `data/schedule-presets.yaml:display_timezone`, overridden by `HERMES_TRADING_TIMEZONE`; runtime `display.timezone` | Report labels and how the runtime shows times. Never when jobs fire |
+| Market | Fixed `America/New_York` in the runtime | Session dates, open/close, holidays, half days (`hermes-trading market session`; not called by the scheduled prompts yet) |
 
-If a future Hermes release adds a `--tz` flag, update `cron-setup/create_cron_jobs.py` and `cron-setup/README.md` accordingly.
+`hermes profile update` keeps an existing `config.yaml`, so a profile installed before HERMES-03b has no top-level `timezone` and keeps firing in the host zone. Add it with `trading-research-assistant config set timezone America/Los_Angeles`; in the isolated check this wrote the key and kept the other keys, but dropped the file's comments. A `HERMES_TIMEZONE` elsewhere does not override it in the gateway, but changes the `next_run_at` that `cron create` / `cron edit` store.
 
+`cron-setup/create_cron_jobs.py` resolves both orders (reading the profile `.env` the way python-dotenv does) and warns on stderr (it never blocks):
+
+- The gateway's zone (config `timezone`, else `HERMES_TIMEZONE`) differs from `schedule_timezone`.
+- The CLI's zone (`HERMES_TIMEZONE`, else config `timezone`) differs: the stored next run is in that zone. From source reading (`cron/jobs.py`), the gateway recomputes a stored run whose wall-clock time is still ahead, and otherwise fires it once at the stored time; not observed here.
+- Neither set: the host IANA zone (`TZ`, then `/etc/localtime`) compared **by IANA name** with `schedule_timezone`, so `America/Phoenix` is still flagged against `America/Los_Angeles` in summer; an unresolvable host zone is reported as unverifiable. The message names the `config set timezone` fix.
+
+`hermes-trading doctor --profile-root <profile>` reports the same comparison as `schedule_timezone`: WARN when either zone differs, OK with a note when only the host zone is in play and it matches. Neither check sees a running gateway's cached zone or a managed-scope overlay.
+
+**Hermes v0.14.0 (historical).** Verified then: no timezone flag, and cron expressions fired in the host OS local timezone. The `timezone` config key was not used by this package at the time.
 
 ### Bundle reload syntax
 

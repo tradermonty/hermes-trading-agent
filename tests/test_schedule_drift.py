@@ -2,11 +2,11 @@
 
 These lock in two contracts:
 1. `data/schedule-presets.yaml` is the single source of truth for the four
-   cron jobs (schedule + name + skills + prompt_file + timezone). The
+   cron jobs (schedule + name + skills + prompt_file + zones). The
    Python entry point reads everything from the YAML; it must not
    hard-code schedules or skill lists in its own body.
 2. The runtime host-TZ check warns on IANA-zone mismatch with the
-   preset timezone, even when the offset coincides (Phoenix vs LA).
+   preset schedule_timezone, even when the offset coincides (Phoenix vs LA).
 
 Tests that exercise `cron-setup/create_cron_jobs.py` use `HERMES_PROFILE_CMD=true`
 to point the wrapper at the POSIX `true` binary, then pass `--dry-run` so
@@ -61,6 +61,7 @@ def _run_dry(env_overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
     # Make sure the script's PyYAML / zoneinfo lookups don't depend on the
     # caller's TZ unless the test explicitly sets one.
     env.pop("TZ", None)
+    env.pop("HERMES_TIMEZONE", None)
     env.update(env_overrides)
     env["HERMES_PROFILE_CMD"] = env.get("HERMES_PROFILE_CMD", "true")
     return subprocess.run(
@@ -82,9 +83,11 @@ def test_preset_count_is_four():
     )
 
 
-def test_top_level_timezone_set():
+def test_top_level_zones_set():
     data = _load_presets()
-    assert data.get("timezone") == EXPECTED_TZ
+    assert data.get("schedule_timezone") == EXPECTED_TZ
+    assert data.get("display_timezone") == EXPECTED_TZ
+    assert "timezone" not in data, "split into schedule_timezone / display_timezone (HERMES-03b)"
 
 
 @pytest.mark.parametrize("slug", EXPECTED_PRESETS)

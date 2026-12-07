@@ -17,6 +17,13 @@ from pathlib import Path
 from . import MIN_PYTHON, PACKAGE_NAME, __version__, boundary, cts
 from .broker_config import BrokerConfigError, load_broker_settings
 from .doctor_status import Status  # re-exported: doctor.Status stays the public name
+from .market_calendar import CalendarContractError
+from .market_settings import (
+    MarketConfigError,
+    build_calendar_provider,
+    load_market_settings,
+    schedule_zone_check,
+)
 from .paths import (
     PROFILE_ROOT_ENV,
     PathConfigError,
@@ -299,6 +306,53 @@ def _broker_checks(env: Mapping[str, str], root: Path | None) -> list[Check]:
     return checks
 
 
+def _time_checks(env: Mapping[str, str], root: Path | None) -> list[Check]:
+    """Display / market / schedule zones and the market calendar. Local files only."""
+    checks: list[Check] = []
+    try:
+        settings = load_market_settings(env)
+    except MarketConfigError as exc:
+        checks.append(Check("time_zones", Status.ERROR, str(exc)))
+        checks.append(Check("market_calendar", Status.NOT_CONFIGURED, "skipped: time settings are invalid"))
+    else:
+        checks.append(
+            Check(
+                "time_zones",
+                Status.OK,
+                f"display {settings.display_timezone}; market {settings.market_timezone} [{settings.source}]",
+            )
+        )
+        checks.append(_calendar_check(settings))
+    if root is None:
+        checks.append(
+            Check("schedule_timezone", Status.NOT_CONFIGURED, "no profile root; scheduler zone not compared")
+        )
+    else:
+        zone = schedule_zone_check(root, env)
+        status = {True: Status.OK, False: Status.WARN, None: Status.NOT_CONFIGURED}[zone.ok]
+        checks.append(Check("schedule_timezone", status, zone.detail))
+    return checks
+
+
+def _calendar_check(settings) -> Check:
+    degraded = "market-session work is reported as degraded; a weekday schedule is not a session check"
+    provider, reason = build_calendar_provider(settings)
+    if provider is None:
+        # A provider that was asked for but cannot work yet is not "nothing set".
+        status = Status.NOT_CONFIGURED if settings.calendar_provider == "none" else Status.WARN
+        return Check("market_calendar", status, f"{reason}; {degraded}")
+    try:
+        start, end = provider.coverage()
+    except (CalendarContractError, OSError, ValueError) as exc:
+        return Check("market_calendar", Status.ERROR, f"fixture calendar {settings.calendar_fixture}: {exc}")
+    return Check(
+        "market_calendar",
+        Status.WARN,
+        f"{provider.name} at {settings.calendar_fixture} covers {start}..{end}; "
+        "for tests and offline checks, not a live calendar",
+    )
+
+
 def _network_checks(network: bool, probes: Mapping[str, Probe]) -> list[Check]:
     if not network:
         return [Check("network", Status.NOT_CONFIGURED, "not requested; key-free mode (use --network)")]
@@ -342,6 +396,7 @@ def run_doctor(
     report.checks.append(cts_check)
     report.checks.extend(_capability_checks(checkout, cts_check.status))
     report.checks.extend(_broker_checks(env, root))
+    report.checks.extend(_time_checks(env, root))
     report.checks.extend(_network_checks(network, probes or {}))
     return report
 
