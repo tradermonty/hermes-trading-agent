@@ -60,7 +60,7 @@ def _seed_alert(state: Path, deliver_by: datetime) -> str:
 def test_deliver_then_ack(cli_env, capsys):
     _seed_alert(cli_env, datetime.now(timezone.utc) + timedelta(minutes=5))
     code, out, _ = run(capsys, "vcp", "deliver", "--json")
-    assert code == 0 and json.loads(out) == {"expired": 0, "delivered": 1, "failed": 0}
+    assert code == 0 and json.loads(out) == {"expired": 0, "delivered": 1, "failed": 0, "skipped": 0}
     assert (cli_env / "outbox" / "vcp" / f"{'e' * 64}.json").is_file()
     code, _, _ = run(capsys, "vcp", "ack", "e" * 64, "--by", "operator")
     assert code == 0

@@ -60,10 +60,14 @@ CREATE TABLE evaluations (
   eval_id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES sessions(session_id),
   seq INTEGER NOT NULL,
-  origin TEXT NOT NULL CHECK (origin IN ('cts', 'hermes_precheck', 'hermes_budget')),
+  origin TEXT NOT NULL CHECK (origin IN ('cts', 'hermes_precheck', 'hermes_budget', 'hermes_check',
+                                         'hermes_error')),
   mode TEXT NOT NULL,
   status TEXT NOT NULL,
   reason TEXT,
+  cts_status TEXT,
+  cts_reason TEXT,
+  signal_start TEXT,
   note TEXT,
   as_of TEXT,
   received_at TEXT,
@@ -134,14 +138,17 @@ class ShadowStore:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA synchronous = FULL")
-        version = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
-        if version > SCHEMA_VERSION:
-            raise ShadowStoreError(f"{self.path} has schema {version}, newer than this runtime ({SCHEMA_VERSION})")
-        if version < SCHEMA_VERSION:
+        if int(self.conn.execute("PRAGMA user_version").fetchone()[0]) != SCHEMA_VERSION:
             with self.tx() as db:
-                for statement in filter(None, (s.strip() for s in _SCHEMA.split(";"))):
-                    db.execute(statement)
-                db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                # Re-read under the write lock: two first openers must not both create tables.
+                version = int(db.execute("PRAGMA user_version").fetchone()[0])
+                if version > SCHEMA_VERSION:
+                    raise ShadowStoreError(
+                        f"{self.path} has schema {version}, newer than this runtime ({SCHEMA_VERSION})")
+                if version < SCHEMA_VERSION:
+                    for statement in filter(None, (s.strip() for s in _SCHEMA.split(";"))):
+                        db.execute(statement)
+                    db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def close(self) -> None:
         self.conn.close()
@@ -210,6 +217,15 @@ class ShadowStore:
         """Evaluation, its alert (if any) and a session end: all or nothing."""
         eval_id = f"vcpe-{uuid.uuid4().hex[:16]}"
         with self.tx() as db:
+            state = db.execute("SELECT state FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+            if state is None:
+                raise ShadowStoreError(f"no session {session_id}")
+            if state["state"] != "ACTIVE" and alert is not None:
+                # Stopped while this poll ran: keep the evaluation, raise no alert.
+                alert = None
+                evaluation = {**evaluation, "notify_candidate": 0,
+                              "note": "; ".join(filter(None, [evaluation.get("note"),
+                                                              "SESSION_ENDED_DURING_POLL: no alert raised"]))}
             seq = db.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM evaluations WHERE session_id = ?",
                              (session_id,)).fetchone()[0]
             cols = {"eval_id": eval_id, "session_id": session_id, "seq": seq, **evaluation}
@@ -226,6 +242,13 @@ class ShadowStore:
     def evaluations(self, session_id: str) -> list[dict]:
         rows = self.conn.execute("SELECT * FROM evaluations WHERE session_id = ? ORDER BY seq", (session_id,))
         return [dict(r) for r in rows]
+
+    def suppressed_by_hermes(self, session_id: str, signal_start: str) -> bool:
+        """Did Hermes itself hold back a CTS ALERT_READY for this signal slot?"""
+        row = self.conn.execute(
+            "SELECT 1 FROM evaluations WHERE session_id = ? AND signal_start = ? AND cts_status = 'ALERT_READY' "
+            "AND notify_candidate = 0", (session_id, signal_start)).fetchone()
+        return row is not None
 
     def alert_exists(self, event_id: str) -> bool:
         return self.conn.execute("SELECT 1 FROM alerts WHERE event_id = ?", (event_id,)).fetchone() is not None

@@ -85,8 +85,52 @@ def test_disabled_and_unconfigured_feed(tmp_path):
     assert check_availability(None, _lock(), _settings(), feed_configured=True).capability is Capability.NOT_CONFIGURED
 
 
+CLEAN = {"changed": lambda path: False, "missing_dependency": lambda: None}
+
+
+def test_local_edits_at_the_pin_do_not_enable_the_judge(tmp_path):
+    co = _checkout(tmp_path / "c", with_skill=True)
+    dirty = check_availability(co, _lock(), _settings(), feed_configured=True,
+                               changed=lambda p: True, missing_dependency=lambda: None)
+    assert dirty.capability is Capability.UNPINNED and "uncommitted" in dirty.reason
+    unknown = check_availability(co, _lock(), _settings(), feed_configured=True,
+                                 changed=lambda p: None, missing_dependency=lambda: None)
+    assert unknown.capability is Capability.UNPINNED
+
+
+def test_missing_calendar_dependency_is_not_configured(tmp_path):
+    av = check_availability(_checkout(tmp_path / "c", with_skill=True), _lock(), _settings(), feed_configured=True,
+                            changed=lambda p: False, missing_dependency=lambda: "needs pandas-market-calendars")
+    assert av.capability is Capability.NOT_CONFIGURED and "pandas-market-calendars" in av.reason
+
+
+def test_gate_probes_do_not_run_while_blocked(tmp_path):
+    def boom(*a):
+        raise AssertionError("probe ran")
+    av = check_availability(_checkout(tmp_path / "c", with_skill=False), _lock(), _settings(), feed_configured=True,
+                            changed=boom, missing_dependency=boom)
+    assert av.capability is Capability.BLOCKED_UPSTREAM
+
+
+def test_local_changes_reads_git(tmp_path):
+    import subprocess
+
+    from hermes_trading_runtime.vcp.contract import local_changes
+
+    repo = _checkout(tmp_path / "c", with_skill=True).path
+    assert local_changes(repo) is None  # not a git checkout
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+                    "commit", "-qm", "x"], check=True)
+    assert local_changes(repo) is False
+    (repo / CLI_RELPATH).write_text("# edited\n")
+    assert local_changes(repo) is True
+
+
 def test_available_only_with_pinned_skill_enabled_and_feed(tmp_path):
-    av = check_availability(_checkout(tmp_path / "c", with_skill=True), _lock(), _settings(), feed_configured=True)
+    av = check_availability(_checkout(tmp_path / "c", with_skill=True), _lock(), _settings(), feed_configured=True,
+                            **CLEAN)
     assert av.capability is Capability.AVAILABLE
     assert av.enabled
     assert av.to_dict()["cts_revision"] == PIN

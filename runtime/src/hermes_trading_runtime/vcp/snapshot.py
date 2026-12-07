@@ -23,6 +23,7 @@ This is a pre-check: CTS checks the same contract again and stays the judge.
 """
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -34,6 +35,7 @@ SCHEMA_VERSION = "1.0"
 SLOT = timedelta(minutes=5)
 TIMEFRAME = "5Min"
 REFERENCE_SESSIONS = 20
+SOURCE_MAX = 128  # CTS input contract limit for the source label
 
 
 @dataclass(frozen=True)
@@ -121,7 +123,19 @@ def build_snapshot(
 
     by_start: dict[datetime, dict] = {}
     for row in series.get("bars") or []:
-        start = _parse_bar_time(row["t"])
+        try:
+            start = _parse_bar_time(row["t"])
+            _aware(start, "bar t")
+            values = tuple(_number(row[k]) for k in ("o", "h", "l", "c", "v"))
+        except (KeyError, TypeError, ValueError) as exc:
+            return SnapshotResult("INVALID", "MALFORMED_BAR", problems=[f"bar {row!r:.120}: {exc}"])
+        prior = by_start.get(start)
+        if prior is not None:
+            if tuple(_number(prior[k]) for k in ("o", "h", "l", "c", "v")) != values:
+                # CTS fails closed on this too; never let the order of rows pick a value.
+                return SnapshotResult("INVALID", "CONFLICTING_DUPLICATE_BAR",
+                                      problems=[f"two different bars for {_ny(start)}"])
+            continue
         by_start[start] = row
 
     cutoff = min(as_of, received_at)
@@ -166,13 +180,17 @@ def build_snapshot(
             "open": _number(row["o"]), "high": _number(row["h"]), "low": _number(row["l"]),
             "close": _number(row["c"]), "volume": _number(row["v"]),
         })
-    capture = ",".join(series.get("sources") or [])
+    # CTS accepts a source label of up to 128 characters; capture IDs are
+    # summarised by count and a short hash, not listed.
+    captures = sorted(series.get("sources") or [])
+    digest = hashlib.sha256("\n".join(captures).encode()).hexdigest()[:12]
+    source = (f"{series.get('provider')} {expected_feed}/{expected_adjustment} {TIMEFRAME} RTH; "
+              f"{len(captures)} capture(s) {digest}")
     result.snapshot = {
         "schema_version": SCHEMA_VERSION,
         "symbol": symbol,
         "session": session.date.isoformat(),
-        "source": (f"{series.get('provider')} feed={expected_feed} adjustment={expected_adjustment} "
-                   f"timeframe={TIMEFRAME} regular session; captures {capture or 'n/a'}"),
+        "source": source[:SOURCE_MAX],
         "frozen_at": levels.frozen_at,
         "as_of": _ny(as_of),
         "received_at": _ny(received_at),

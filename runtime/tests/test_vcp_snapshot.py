@@ -57,6 +57,38 @@ def test_ready_snapshot_has_twenty_full_sessions_and_completed_bars_only():
     assert result.reference_sessions[0] == full[0].date.isoformat()
 
 
+def test_conflicting_duplicate_bars_are_invalid_identical_ones_collapse():
+    cal = _calendar()
+    today = [bar(t) for t in slots(TODAY)]
+    same = _build(_full_bars(cal) + today + [bar(TODAY.open)])
+    assert same.status == "READY"
+    other = _build(_full_bars(cal) + today + [bar(TODAY.open, price="101")])
+    assert (other.status, other.reason) == ("INVALID", "CONFLICTING_DUPLICATE_BAR")
+
+
+@pytest.mark.parametrize("broken", [
+    {"t": "2026-12-07T14:30:00Z", "o": "x", "h": "1", "l": "1", "c": "1", "v": 1},
+    {"t": "2026-12-07T14:30:00Z", "o": "1", "h": "1", "l": "1", "c": "1"},
+    {"t": "2026-12-07T09:30:00", "o": "1", "h": "1", "l": "1", "c": "1", "v": 1},
+    {"t": "2026-12-07T14:30:00Z", "o": "NaN", "h": "1", "l": "1", "c": "1", "v": 1},
+])
+def test_malformed_bar_is_invalid_not_an_exception(broken):
+    result = _build(_full_bars(_calendar()) + [broken])
+    assert (result.status, result.reason) == ("INVALID", "MALFORMED_BAR")
+
+
+def test_source_label_fits_the_cts_limit_with_many_captures():
+    cal = _calendar()
+    s = series(_full_bars(cal) + [bar(t) for t in slots(TODAY)])
+    s["sources"] = [f"capture-{i:04d}-{'x' * 30}" for i in range(50)]
+    result = build_snapshot(symbol="TEST", session=TODAY, calendar_sessions=cal, series=s, levels=LEVELS,
+                            as_of=TODAY.open + 2 * SLOT, received_at=TODAY.open + 2 * SLOT,
+                            expected_feed="iex", expected_adjustment="raw")
+    assert result.status == "READY"
+    assert 0 < len(result.snapshot["source"]) <= 128
+    assert "50 capture(s)" in result.snapshot["source"]
+
+
 def test_missing_reference_slot_is_not_replaced_by_an_older_day():
     cal = _calendar()
     full = [s for s in cal if not s.early_close][-REFERENCE_SESSIONS:]

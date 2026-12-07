@@ -7,6 +7,7 @@ VCP breakout is a good trade.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -61,7 +62,8 @@ def _plan_files(tmp_path: Path) -> tuple[Path, Path]:
 def _alert(now: datetime, **extra) -> dict:
     return {"status": "ALERT_READY", "mode": "live", "reason": "PIVOT_CROSS_CONFIRMED", "symbol": "TEST",
             "session": DAY.isoformat(), "signal_start": SIGNAL_START.isoformat(),
-            "signal_close_at": SIGNAL_CLOSE.isoformat(), "as_of": now.isoformat(), **extra}
+            "signal_close_at": SIGNAL_CLOSE.isoformat(), "as_of": now.isoformat(),
+            "pivot": 100.0, "stop": 96.0, "max_entry": 102.0, **extra}
 
 
 def _runner(tmp_path, results, clock, *, availability=None, on_call=None):
@@ -302,7 +304,7 @@ def test_local_delivery_writes_once_and_records_the_attempt(tmp_path):
     runner, store, clock = _saved_alert(tmp_path)
     channel = LocalDelivery(tmp_path / "state")
     report = runner.deliver_pending(channel)
-    assert report == {"delivered": 1, "expired": 0, "failed": 0}
+    assert report == {"delivered": 1, "expired": 0, "failed": 0, "skipped": 0}
     (alert,) = store.alerts()
     assert alert["state"] == "DELIVERED"
     path = tmp_path / "state" / "outbox" / "vcp" / f"{alert['event_id']}.json"
@@ -310,7 +312,7 @@ def test_local_delivery_writes_once_and_records_the_attempt(tmp_path):
     assert data["event_id"] == alert["event_id"] and data["order_submitted"] is False
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     assert [a["outcome"] for a in store.attempts(alert["event_id"])] == ["delivered"]
-    assert runner.deliver_pending(channel) == {"delivered": 0, "expired": 0, "failed": 0}
+    assert runner.deliver_pending(channel) == {"delivered": 0, "expired": 0, "failed": 0, "skipped": 0}
 
 
 def test_crash_after_write_before_mark_is_found_on_resume(tmp_path, monkeypatch):
@@ -388,3 +390,144 @@ def test_shadow_modules_import_no_order_code():
     for forbidden in ("TradingClient", "submit_order", "place_order", "OrderRequest", "cancel_order",
                       "adapters.alpaca"):
         assert forbidden not in text, forbidden
+
+
+# -- review follow-ups: exception paths, labels, plan, revision, races -------
+
+
+def test_fetch_error_is_recorded_and_the_judge_not_called(tmp_path):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    runner, store, ev = _runner(tmp_path, [], clock)
+
+    class Down:
+        def fetch(self, **kw):  # noqa: ANN003
+            raise ConnectionError("feed down")
+    runner.data = Down()
+    sid = _start(runner, tmp_path)
+    assert runner.poll_once(sid).status == "DATA_ERROR"
+    row = store.evaluations(sid)[0]
+    assert (row["origin"], row["reason"]) == ("hermes_error", "ConnectionError")
+    assert ev.calls == [] and store.session(sid)["state"] == "ACTIVE"
+
+
+def test_judge_timeout_is_recorded_as_a_possible_loss(tmp_path):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    runner, store, _ = _runner(tmp_path, [{"status": "CLI_TIMEOUT"}], clock)
+    sid = _start(runner, tmp_path)
+    assert runner.poll_once(sid).status == "CLI_TIMEOUT"
+    assert "LOST_ALERT_SUSPECTED" in store.evaluations(sid)[0]["note"]
+    assert store.alerts() == []
+
+
+@pytest.mark.parametrize("bad", [
+    {"status": "ALERT_READY", "mode": "live"},  # no signal times
+    {"status": "ALERT_READY", "mode": "live", "signal_start": "nonsense", "signal_close_at": "x"},
+])
+def test_malformed_cts_result_is_recorded_not_raised(tmp_path, bad):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    runner, store, _ = _runner(tmp_path, [bad], clock)
+    sid = _start(runner, tmp_path)
+    assert runner.poll_once(sid).status == "INVALID_OUTPUT"
+    row = store.evaluations(sid)[0]
+    assert row["origin"] == "hermes_error" and row["notify_candidate"] == 0 and row["cts_status"] == "ALERT_READY"
+    assert store.alerts() == []
+
+
+def test_duplicate_after_hermes_held_the_alert_back_is_not_called_a_crash(tmp_path):
+    start = SIGNAL_CLOSE + timedelta(seconds=95)
+    clock = Clock(start)
+    dup = _alert(start, status="DUPLICATE", reason="ALERT_ALREADY_CLAIMED")
+    runner, store, _ = _runner(tmp_path, [_alert(start), {**dup, "mode": "live"}], clock)
+    sid = _start(runner, tmp_path)
+    assert runner.poll_once(sid).status == "STALE"
+    runner.poll_once(sid)
+    first, second = store.evaluations(sid)
+    assert first["cts_status"] == "ALERT_READY" and first["status"] == "STALE"
+    assert "LOST_ALERT_SUSPECTED" not in (second["note"] or "")
+    assert "held back" in second["note"]
+
+
+def test_cts_levels_that_differ_from_the_frozen_plan_raise_no_alert(tmp_path):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    runner, store, _ = _runner(tmp_path, [_alert(clock.now, pivot=99.5)], clock)
+    sid = _start(runner, tmp_path)
+    assert runner.poll_once(sid).status == "PLAN_MISMATCH"
+    assert store.alerts() == []
+    assert store.session(sid)["end_reason"] == "PLAN_MISMATCH"
+
+
+def test_cts_revision_change_mid_session_stops_the_session(tmp_path):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    runner, store, ev = _runner(tmp_path, [_alert(clock.now)], clock)
+    sid = _start(runner, tmp_path)
+    runner.recheck = lambda: Availability(Capability.AVAILABLE, "pulled", cts_revision="d" * 40, pinned_revision="d" * 40)
+    assert runner.poll_once(sid).status == "CTS_REVISION_CHANGED"
+    assert ev.calls == [] and store.session(sid)["state"] == "ENDED"
+
+
+def test_capability_lost_mid_session_stops_the_session(tmp_path):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    runner, store, ev = _runner(tmp_path, [], clock)
+    sid = _start(runner, tmp_path)
+    runner.recheck = lambda: Availability(Capability.UNPINNED, "dirty", PIN, PIN)
+    assert runner.poll_once(sid).status == "CAPABILITY_UNAVAILABLE"
+    assert ev.calls == []
+
+
+def test_stop_during_a_poll_raises_no_alert(tmp_path):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    holder = {}
+    runner, store, _ = _runner(tmp_path, [_alert(clock.now)], clock,
+                               on_call=lambda: store.end_session(holder["sid"], "operator"))
+    holder["sid"] = sid = _start(runner, tmp_path)
+    runner.poll_once(sid)
+    assert store.alerts() == []
+    row = store.evaluations(sid)[0]
+    assert row["notify_candidate"] == 0 and "SESSION_ENDED_DURING_POLL" in row["note"]
+
+
+def test_fatal_precheck_ends_the_session(tmp_path):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    runner, store, _ = _runner(tmp_path, [], clock)
+    runner.data = FakeData(lambda: (series([], feed="sip"), clock.now, clock.now))
+    sid = _start(runner, tmp_path)
+    assert runner.poll_once(sid).status == "INVALID"
+    assert store.session(sid)["end_reason"] == "INVALID:FEED_MISMATCH"
+
+
+def test_partial_outbox_file_is_not_taken_as_delivered(tmp_path):
+    runner, store, clock = _saved_alert(tmp_path)
+    (alert,) = store.alerts()
+    outbox = tmp_path / "state" / "outbox" / "vcp"
+    outbox.mkdir(parents=True)
+    (outbox / f"{alert['event_id']}.json").write_text("{\"trunc")
+    report = runner.deliver_pending(LocalDelivery(tmp_path / "state"))
+    assert report["failed"] == 1 and store.alerts()[0]["state"] == "PENDING"
+    assert "different content" in store.attempts(alert["event_id"])[0]["detail"]
+
+
+def test_two_deliver_runs_do_not_crash_on_the_same_alert(tmp_path):
+    runner, store, clock = _saved_alert(tmp_path)
+    channel = LocalDelivery(tmp_path / "state")
+    other = ShadowStore(tmp_path / "state", now=clock)
+    real = channel.deliver
+
+    def deliver_and_race(event_id, payload):  # noqa: ANN001
+        out = real(event_id, payload)
+        other.mark_delivered(event_id, "local", out)  # the other run wins the mark
+        return out
+    channel.deliver = deliver_and_race
+    report = runner.deliver_pending(channel)
+    assert report["skipped"] == 1 and store.alerts()[0]["state"] == "DELIVERED"
+
+
+def test_planner_copy_is_verified_on_reuse(tmp_path):
+    clock = Clock(TODAY.open - timedelta(minutes=5))
+    runner, store, _ = _runner(tmp_path, [], clock)
+    sid = _start(runner, tmp_path)
+    kept = Path(store.session(sid)["planner_path"])
+    runner.stop(sid)
+    os.chmod(kept, 0o600)
+    kept.write_text("{}")
+    with pytest.raises(ValueError, match="hash"):
+        _start(runner, tmp_path)

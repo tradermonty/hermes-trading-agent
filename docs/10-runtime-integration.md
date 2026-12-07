@@ -1339,6 +1339,8 @@ This scaffold is the part that does not need the judge: the capability gate, the
 | `UNPINNED` | the checkout has the skill but is not the pinned revision (CTS main today). Not enabled: the judge would come from a revision nobody validated with this runtime |
 | `DISABLED` | `strategies.vcp_intraday.enabled` is false (the default) |
 | `NOT_CONFIGURED` | `market_data.feed` is not set (HERMES-04b) |
+| `UNPINNED` | the pinned checkout has uncommitted changes to `skills-index.yaml` or the skill, or git cannot tell: only the committed pin is used |
+| `NOT_CONFIGURED` | the Python that runs the CLI lacks Python 3.11+ or `pandas-market-calendars` (the CTS CLI needs both) |
 | `AVAILABLE` | all of the above hold |
 
 The upstream reason wins over local settings, so the default config still shows `BLOCKED_UPSTREAM`. Doctor maps these to `UPSTREAM_PENDING`, `WARN`, `NOT_CONFIGURED` and `OK`; an invalid setting is `ERROR`.
@@ -1356,10 +1358,11 @@ delivery:
 
 ### What a poll does
 
-1. Fetch bars for the session's feed and adjustment and build the CTS input snapshot (`vcp/snapshot.py`, CTS input contract schema 1.0). Only completed regular-session 5-minute bars are used: a bar counts when its end is at or before both `as_of` and `received_at`, so a bar returned before its end is dropped whatever the clock boundary says. The current session runs from its own open to the last completed bar and stops at its own close (half days included). The reference is the 20 most recent **full** sessions before it, every slot present. A missing slot is `DATA_INSUFFICIENT`; an older day is never substituted and nothing is interpolated. Feed, adjustment and timeframe must match the session (`FEED_MISMATCH` and the like otherwise). Times carry the New York offset of the calendar session. A failed pre-check is recorded with origin `hermes_precheck` and the judge is not called.
-2. Run the pinned CLI in `live` mode (`CtsCliEvaluator`, a subprocess; no network, no broker) with copies of the planner and screener files frozen at start and one persistent claim directory under `<state>/vcp/claims/`.
-3. Read the clock **after** the judge returns. A live `ALERT_READY` decided more than 90 s after the confirming bar's close becomes `STALE` (`HERMES_DECISION_BUDGET_EXCEEDED`); one decided after the next bar closed becomes `EXPIRED`. Fetching and judging share this one budget; CTS applies its own 90 s checks as well. The loop is plain Python: no model call sits inside the deadline.
-4. Save the evaluation, its alert (if any) and the session end in **one** SQLite transaction.
+1. Recheck the capability (when the runner is given a recheck) and that the CTS revision is still the one the session started with. If not, record `CAPABILITY_UNAVAILABLE` or `CTS_REVISION_CHANGED` and end the session without judging.
+2. Fetch bars for the session's feed and adjustment and build the CTS input snapshot (`vcp/snapshot.py`, CTS input contract schema 1.0). Only completed regular-session 5-minute bars are used: a bar counts when its end is at or before both `as_of` and `received_at`, so a bar returned before its end is dropped whatever the clock boundary says. The current session runs from its own open to the last completed bar and stops at its own close (half days included). The reference is the 20 most recent **full** sessions before it, every slot present. A missing slot is `DATA_INSUFFICIENT`; an older day is never substituted and nothing is interpolated. Feed, adjustment and timeframe must match the session (`FEED_MISMATCH` and the like otherwise). Times carry the New York offset of the calendar session. Two different bars for one slot are `CONFLICTING_DUPLICATE_BAR` (identical ones collapse); a bar with a missing or non-numeric value or a naive time is `MALFORMED_BAR`. The source label is kept within the CTS limit of 128 characters (capture count and a short hash). A failed pre-check is recorded with origin `hermes_precheck` and the judge is not called; a feed, adjustment, timeframe or symbol mismatch also ends the session. A fetch error is recorded as `DATA_ERROR` (origin `hermes_error`).
+3. Run the pinned CLI in `live` mode (`CtsCliEvaluator`, a subprocess; no network, no broker) with copies of the planner and screener files frozen at start and one persistent claim directory under `<state>/vcp/claims/`.
+4. Read the clock **after** the judge returns. A live `ALERT_READY` decided more than 90 s after the confirming bar's close becomes `STALE` (`HERMES_DECISION_BUDGET_EXCEEDED`); one decided after the next bar closed becomes `EXPIRED`. Fetching and judging share this one budget; CTS applies its own 90 s checks as well. The loop is plain Python: no model call sits inside the deadline. In live mode CTS derives pivot, stop and cap from the planner and screener; if they differ from the levels frozen at start, the result is `PLAN_MISMATCH`, no alert is raised and the session ends, so the stored plan is always the one CTS judged. A result without valid signal times is `INVALID_OUTPUT` (origin `hermes_error`). CTS's own status and reason are kept in `cts_status` / `cts_reason` beside the recorded status.
+5. Save the evaluation, its alert (if any) and the session end in **one** SQLite transaction. If the session was stopped while the poll ran, the evaluation is saved with `SESSION_ENDED_DURING_POLL` and no alert.
 
 Only a live `ALERT_READY` that CTS stamped `mode: live` becomes an alert. Offline `CONFIRMED` / `REPLAY_ELIGIBLE`, `DUPLICATE`, `STALE` and a CLI exit code of 0 never do. An alert is a notification candidate, not a trade approval: the payload says so and carries `order_submitted: false`.
 
@@ -1372,11 +1375,12 @@ Only a live `ALERT_READY` that CTS stamped `mode: live` becomes an alert. Offlin
 | Crash | What is left | Next run |
 |---|---|---|
 | before or during the judge | nothing saved | judged again |
-| after CTS claimed an alert, before the Hermes save | the CTS claim marker only | CTS answers `DUPLICATE`; Hermes records it with `LOST_ALERT_SUSPECTED` and does **not** resend. The alert is lost, not doubled |
+| the judge times out (30 s) | a `CLI_TIMEOUT` evaluation noting `LOST_ALERT_SUSPECTED` | CTS may have claimed an alert it never printed; a later `DUPLICATE` is not resent |
+| after CTS claimed an alert, before the Hermes save | the CTS claim marker only | CTS answers `DUPLICATE`; Hermes records it with `LOST_ALERT_SUSPECTED` and does **not** resend. The alert is lost, not doubled. A `DUPLICATE` after Hermes itself held the alert back (`STALE`, `EXPIRED`, `PLAN_MISMATCH`) is labelled as that instead |
 | after the save, before delivery | a `PENDING` alert in the outbox | delivered if before its deadline (close of the bar after the signal bar), else `EXPIRED` |
-| after the local file write, before it is marked | the file | found and recorded as `already_present`; not written twice |
+| during or after the local file write, before it is marked | nothing, or the complete file (temp file, fsync, then link) | an identical file is recorded as `already_present`; a file with other content is a failed attempt, never taken as delivered |
 
-CTS claims before it prints (claim-before-stdout), and CTS offers no evaluation API whose result and outbox commit together, so the second row cannot be closed from this side. No delivery is promised to be exactly once; a future external channel that cannot drop duplicates must say so.
+CTS claims before it prints (claim-before-stdout), and CTS offers no evaluation API whose result and outbox commit together, so the claim rows cannot be closed from this side. No delivery is promised to be exactly once; a future external channel that cannot drop duplicates must say so. Two `deliver` runs at once write the file once; the run that loses the mark counts it as `skipped`. A delivered alert may arrive up to its deadline, later than the 90 s decision; the payload carries `decision_latency_seconds` and `deliver_by`.
 
 ### Commands
 
@@ -1391,7 +1395,7 @@ On every `deliver`, alerts past their deadline are expired with a note and never
 
 ### Tests and what they do not show
 
-- `tests/test_vcp_contract.py`, `test_vcp_snapshot.py`, `test_vcp_shadow.py`, `test_vcp_cli.py`: the gate, the notification rule, settings, doctor, snapshot rules (missing slots, feed mix, provisional bars, half day, DST, out-of-order times), duplicate start, concurrent poll, the 90 s budget at and over the limit, next-bar expiry, each crash point, delivery, expiry on resume and ack. The judge is a test-only fake.
+- `tests/test_vcp_contract.py`, `test_vcp_snapshot.py`, `test_vcp_shadow.py`, `test_vcp_cli.py`: the gate, the notification rule, settings, doctor, snapshot rules (missing slots, feed mix, provisional bars, conflicting or malformed bars, the source length, half day, DST, out-of-order times), local edits at the pin, the missing calendar dependency, duplicate start, concurrent poll, stop during a poll, the 90 s budget at and over the limit, next-bar expiry, plan mismatch, a CTS revision change mid-session, fetch errors, judge timeouts, malformed results, each crash point and its label, a partial outbox file, two deliver runs, expiry on resume and ack. The judge is a test-only fake.
 - `test_the_real_pinned_cts_state_is_reported_as_it_is` runs against the pinned checkout in CI and expects `BLOCKED_UPSTREAM`. It flips when the pin moves, as a reminder to recheck the contract.
 - `tests/test_vcp_cts_parity.py` (opt-in, `HERMES_VCP_CTS_REPO`): the CTS example run directly and through the Hermes snapshot and evaluator give the same result. Run on 2026-12-06 against an export of CTS 4f936fa (not the pin), offline `signal` mode only.
 - Not run: live mode against the real CLI, Alpaca bars, a real session. Operational tests show session handling, freshness and delivery; they are not evidence that the strategy makes money.
@@ -1399,7 +1403,7 @@ On every `deliver`, alerts past their deadline are expired with a note and never
 ### Moving the pin later
 
 1. Move the pin as `data/compatibility-lock.yaml` describes, to a revision that ships the skill; `test_the_real_pinned_cts_state_is_reported_as_it_is` then expects `AVAILABLE`.
-2. Recheck the contract against that revision: statuses, CLI flags, the live clock and claim behaviour, and `requirements.txt` (`pandas-market-calendars==5.2.2` at 4f936fa, which the runtime does not install today). Report a difference as a contract change rather than remapping it here.
+2. Recheck the contract against that revision: statuses, CLI flags, the live clock and claim behaviour, and `requirements.txt` (`pandas-market-calendars==5.2.2` at 4f936fa, which the runtime does not install today; the gate reports it as `NOT_CONFIGURED` until it is installed). Report a difference as a contract change rather than remapping it here.
 3. Wire the bar source (HERMES-04b `verified_ohlcv`) and a start command, then run the shadow session observation that HERMES-08 defines.
 
 ### Migration and rollback

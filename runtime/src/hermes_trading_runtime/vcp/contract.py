@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -83,14 +83,50 @@ class Availability:
         }
 
 
+def local_changes(path: Path) -> bool | None:
+    """Uncommitted changes to the index or the skill in a CTS checkout; None if git cannot tell."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all", "--",
+             "skills-index.yaml", str(Path("skills") / SKILL_ID)],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return bool(proc.stdout.strip())
+
+
+def judge_dependency_missing(python: str | None = None) -> str | None:
+    """What the CTS CLI needs that ``python`` lacks (Python >= 3.11, pandas-market-calendars), or None."""
+    code = ("import sys; assert sys.version_info >= (3, 11), 'python < 3.11'; "
+            "import pandas_market_calendars")
+    try:
+        proc = subprocess.run([python or sys.executable, "-c", code], capture_output=True, text=True,
+                              check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"cannot run {python or sys.executable}: {exc}"
+    if proc.returncode != 0:
+        tail = (proc.stderr.strip().splitlines() or ["failed"])[-1]
+        return f"the CTS CLI needs Python 3.11+ and pandas-market-calendars ({tail[:160]})"
+    return None
+
+
 def check_availability(
     checkout: cts.CtsCheckout | None,
     lock: cts.ProfileLock | None,
     settings: VcpSettings | None,
     *,
     feed_configured: bool,
+    changed: Callable[[Path], bool | None] = local_changes,
+    missing_dependency: Callable[[], str | None] = judge_dependency_missing,
 ) -> Availability:
-    """Upstream first: the reason the capability is off upstream is shown even when disabled locally."""
+    """Upstream first: the reason the capability is off upstream is shown even when disabled locally.
+
+    ``changed`` and ``missing_dependency`` run only once everything before
+    them passed, so the default (blocked or disabled) never spawns them.
+    """
     pinned = lock.cts_revision if lock else None
     if checkout is None:
         return Availability(Capability.NOT_CONFIGURED, "no CTS checkout (CLAUDE_TRADING_SKILLS_REPO is not set)",
@@ -116,6 +152,15 @@ def check_availability(
     if not feed_configured:
         return Availability(Capability.NOT_CONFIGURED, "market_data.feed is not set; VCP needs an explicit feed",
                             revision, pinned)
+    dirty = changed(checkout.path)
+    if dirty is not False:
+        why = "has uncommitted changes" if dirty else "cannot be checked with git"
+        return Availability(Capability.UNPINNED,
+                            f"the CTS index or {SKILL_ID} at the pinned revision {why}; only the committed pin is used",
+                            revision, pinned)
+    missing = missing_dependency()
+    if missing:
+        return Availability(Capability.NOT_CONFIGURED, missing, revision, pinned)
     return Availability(Capability.AVAILABLE, f"{SKILL_ID} at pinned {revision}", revision, pinned, cli)
 
 
@@ -158,15 +203,20 @@ class CtsCliEvaluator:
             if not (planner and screener and claim_dir):
                 raise ValueError("live mode needs the frozen planner, screener and a persistent claim dir")
             args += ["--planner", str(planner), "--screener", str(screener), "--state-dir", str(claim_dir)]
-        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            args,
-            input=json.dumps(snapshot),
-            capture_output=True,
-            text=True,
-            timeout=self.timeout,
-            cwd=self.cli_path.parent.parent,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                args,
+                input=json.dumps(snapshot),
+                capture_output=True,
+                text=True,
+                timeout=self.timeout,
+                cwd=self.cli_path.parent.parent,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            # In live mode CTS may already have claimed the alert: its state is unknown.
+            return EvalOutcome(result={"status": "CLI_TIMEOUT", "error": f"no result within {self.timeout} s"},
+                               exit_code=-1, stderr="")
         if proc.returncode == 0:
             try:
                 result = json.loads(proc.stdout)
