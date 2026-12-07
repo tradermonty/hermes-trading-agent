@@ -217,11 +217,18 @@ def _cts_check(
     return Check("cts", Status.OK, f"{summary}; revision {checkout.revision} ({pin_note})"), checkout
 
 
-def _capability_checks(checkout: cts.CtsCheckout | None, cts_status: Status) -> list[Check]:
+def _capability_checks(
+    checkout: cts.CtsCheckout | None,
+    cts_status: Status,
+    env: Mapping[str, str] | None = None,
+    lock: cts.ProfileLock | None = None,
+) -> list[Check]:
     checks = []
     for name, needs in CAPABILITIES.items():
         label = f"capability:{name}"
-        if needs is None:
+        if name == "vcp_intraday" and env is not None and checkout is not None:
+            checks.append(_vcp_check(label, checkout, lock, env))
+        elif needs is None:
             checks.append(Check(label, Status.OK, "built in; needs no API keys"))
         elif checkout is None:
             why = "CTS checkout unusable" if cts_status is Status.ERROR else f"{CTS_ENV} is not set"
@@ -235,6 +242,32 @@ def _capability_checks(checkout: cts.CtsCheckout | None, cts_status: Status) -> 
             else:
                 checks.append(Check(label, Status.OK, f"uses {', '.join(needs)}"))
     return checks
+
+
+_VCP_STATUS = {
+    "AVAILABLE": Status.OK,
+    "BLOCKED_UPSTREAM": Status.UPSTREAM_PENDING,
+    "UNPINNED": Status.WARN,
+    "DISABLED": Status.NOT_CONFIGURED,
+    "NOT_CONFIGURED": Status.NOT_CONFIGURED,
+}
+
+
+def _vcp_check(label: str, checkout: cts.CtsCheckout, lock: cts.ProfileLock | None, env: Mapping[str, str]) -> Check:
+    """VCP shadow monitoring (HERMES-07): on only with the skill at the pinned CTS revision."""
+    from .vcp.contract import check_availability
+    from .vcp.settings import VcpConfigError, load_vcp_settings
+
+    try:
+        settings = load_vcp_settings(env)
+    except VcpConfigError as exc:
+        return Check(label, Status.ERROR, f"strategies.vcp_intraday: {exc}")
+    try:
+        feed_configured = load_market_data_settings(env).configured
+    except MarketDataConfigError:
+        feed_configured = False  # the market_data check reports the error itself
+    av = check_availability(checkout, lock, settings, feed_configured=feed_configured)
+    return Check(label, _VCP_STATUS[av.capability.value], f"{av.capability.value}: {av.reason}; shadow only, no orders")
 
 
 def _alpaca_observe_check(settings, boundary_status: Status | None) -> Check:  # noqa: ANN001 - BrokerSettings | None
@@ -519,7 +552,7 @@ def run_doctor(
     report.checks.extend(_path_checks(env, root))
     cts_check, checkout = _cts_check(env, lock, strict)
     report.checks.append(cts_check)
-    report.checks.extend(_capability_checks(checkout, cts_check.status))
+    report.checks.extend(_capability_checks(checkout, cts_check.status, env, lock))
     report.checks.extend(_broker_checks(env, root))
     report.checks.extend(_time_checks(env, root))
     report.checks.extend(_market_data_checks(env))

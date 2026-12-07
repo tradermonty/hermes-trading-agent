@@ -423,15 +423,23 @@ def build_parser() -> argparse.ArgumentParser:
     from . import memory_cli
 
     memory_cli.add_parser(sub)
+
+    from . import vcp_cli
+
+    vcp_cli.add_parser(sub)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .vcp.settings import VcpConfigError
+    from .vcp.shadow_store import ShadowStoreError
+    from .vcp_cli import VcpCliError
+
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
     except (PathConfigError, OSError, market_settings.MarketConfigError, review.ReviewError, _UsageError,
-            StoreError, sqlite3.Error) as exc:
+            StoreError, sqlite3.Error, VcpCliError, VcpConfigError, ShadowStoreError) as exc:
         # OSError covers NotADirectoryError, PermissionError
         print(f"error: {exc}", file=sys.stderr)
         return 2
