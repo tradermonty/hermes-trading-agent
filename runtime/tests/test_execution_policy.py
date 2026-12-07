@@ -221,3 +221,19 @@ def test_policy_symlink_is_refused(env, tmp_path):
     (directory / "policy.yaml").symlink_to(real)
     with pytest.raises(ExecutionPolicyError, match="regular file"):
         load_execution_policy(_env(env, directory))
+
+
+def test_execution_dir_writable_by_others_is_refused(env, tmp_path):
+    directory = tmp_path / "exec"
+    write_policy(directory)
+    directory.chmod(0o777)
+    with pytest.raises(ExecutionPolicyError, match="chmod 700"):
+        load_execution_policy(_env(env, directory))
+
+
+@pytest.mark.parametrize("word", ["on", "Off", "yes", "n"])
+def test_bool_like_names_are_refused(env, tmp_path, word):
+    directory = tmp_path / "exec"
+    write_policy(directory, policy_doc(authorized_operators=[word]))
+    with pytest.raises(ExecutionPolicyError, match="boolean"):
+        load_execution_policy(_env(env, directory))

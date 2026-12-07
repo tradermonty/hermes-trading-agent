@@ -31,9 +31,10 @@ from .policy import ExecutionPolicy
 SYMBOL = re.compile(r"^[A-Z]{1,5}(?:\.[A-Z])?$")
 DISCIPLINE_GO = "GO"
 CIRCUIT_ALLOWED = "TRADING_ALLOWED"
-# CTS drawdown-circuit-breaker data_quality values that may allow an entry.
-# EMPTY_STATE (no theses yet) is accepted with a note; PARTIAL never is.
-CIRCUIT_QUALITY_OK = ("OK", "EMPTY_STATE")
+# CTS drawdown-circuit-breaker data_quality that may allow an entry. EMPTY_STATE
+# (no theses) is refused: a missing or wrong state dir looks the same, and the
+# journal limits would silently not apply. PARTIAL is refused by CTS itself.
+CIRCUIT_QUALITY_OK = ("OK",)
 MAX_PRICE = Decimal("1000000")
 MARKET_TZ = ZoneInfo("America/New_York")
 
@@ -340,14 +341,19 @@ def _check_reports(policy: ExecutionPolicy, req: EntryRequest, ctx: EntryContext
     if breaker.get("recommendation") != CIRCUIT_ALLOWED:
         out.reasons.append(f"circuit breaker recommendation is {breaker.get('recommendation')!r}, not TRADING_ALLOWED")
     quality = breaker.get("data_quality")
-    if quality not in CIRCUIT_QUALITY_OK:
-        out.reasons.append(f"circuit breaker data_quality is {quality!r}, not OK or EMPTY_STATE")
+    if quality == "EMPTY_STATE":
+        out.reasons.append(
+            "circuit breaker data_quality is 'EMPTY_STATE': it found no theses, which a missing or wrong state dir "
+            "also produces, so its loss limits did not run. Register the thesis in trader-memory-core and rerun it"
+        )
+    elif quality not in CIRCUIT_QUALITY_OK:
+        out.reasons.append(f"circuit breaker data_quality is {quality!r}, not OK")
     if not _fresh(_parse_time(breaker.get("generated_at")), now, limit):
         out.reasons.append("circuit breaker report is stale or has no timezone-aware generated_at")
     if _report_date(breaker.get("as_of_date")) != today:
         out.reasons.append(f"circuit breaker as_of_date {breaker.get('as_of_date')!r} is not today ({today}, New York)")
     metrics = breaker.get("metrics") if isinstance(breaker.get("metrics"), Mapping) else {}
-    if quality == "EMPTY_STATE" or metrics.get("theses_scanned") == 0:
+    if metrics.get("theses_scanned") == 0:
         out.notes.append(
             "circuit breaker read an empty journal; that says nothing about the account, "
             "so only the broker equity and buying-power checks speak for it"

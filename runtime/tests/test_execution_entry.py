@@ -335,21 +335,38 @@ def test_circuit_breaker_with_partial_data_is_refused(ledger, policy):
     assert "circuit breaker" in _refused(ledger, policy, request(), ctx)
 
 
-def test_partial_journal_is_refused_but_an_empty_one_is_not(ledger, policy):
+def _reasons(ledger, policy, req, ctx):
+    with pytest.raises(EntryRefused) as exc:
+        prepare_entry(ledger, policy, req, ctx, now=NOW)
+    return exc.value.reasons
+
+
+def test_partial_journal_is_refused(ledger, policy):
     partial = replace(context(), circuit_breaker=circuit_report(data_quality="PARTIAL"))
-    assert "data_quality" in _refused(ledger, policy, request(), partial)
+    assert _reasons(ledger, policy, request(), partial) == ["circuit breaker data_quality is 'PARTIAL', not OK"]
 
 
-def test_empty_journal_is_not_evidence_the_account_is_healthy(ledger, policy):
-    """CTS reports EMPTY_STATE with no theses; the broker equity floor still decides."""
+def test_empty_journal_is_refused_not_taken_as_a_healthy_account(ledger, policy):
+    """CTS says EMPTY_STATE for no theses and for a missing state dir alike."""
     ctx = replace(
         context(), circuit_breaker=circuit_report(data_quality="EMPTY_STATE", metrics={"theses_scanned": 0})
     )
+    reasons = _reasons(ledger, policy, request(), ctx)
+    assert len(reasons) == 1
+    assert "EMPTY_STATE" in reasons[0]
+    assert _count(ledger, "intents") == 0
+
+
+def test_breaker_allowing_trading_does_not_waive_the_broker_equity_floor(ledger, policy):
+    ctx = context()
     low = replace(ctx, account=replace(ctx.account, equity=Decimal("1000")))
-    reasons = _refused(ledger, policy, request(), low)
-    assert "min_equity" in reasons
-    intent = prepare_entry(ledger, policy, request(), ctx, now=NOW)
-    assert any("empty" in note for note in intent["notes"])
+    assert _reasons(ledger, policy, request(), low) == ["broker equity 1000 is below min_equity 20000"]
+
+
+def test_a_healthy_context_prepares_with_no_reasons(ledger, policy):
+    intent = prepare_entry(ledger, policy, request(), context(), now=NOW)
+    assert intent["status"] == "PREPARED"
+    assert intent["notes"] == []
 
 
 # --- persisted before sent ---------------------------------------------------

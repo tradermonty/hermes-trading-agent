@@ -70,7 +70,9 @@ The numbers above are an example, not a recommendation. A missing or `null`
 limit is an error: the component does not estimate risk limits from the
 account. Money limits are decimal strings or integers; floats are refused.
 Unknown keys and duplicate keys are refused. Only `true` / `false` are
-booleans (`yes`, `on` are refused), and `version` must be the integer `1`.
+booleans: `enabled: yes` is refused, and names such as `on` or `no` are
+refused because YAML 1.1 reads them as booleans. `version` must be the
+integer `1`.
 The policy file must be a regular file (not a symlink) owned by the user
 running the execution component and not writable by group or others
 (`chmod 600`).
@@ -127,16 +129,17 @@ PREPARED -> ABANDONED
 | Quote | missing, another symbol, older than `max_quote_age_seconds`, crossed, or limit more than `max_limit_above_ask_bps` above the ask |
 | Money | notional above `max_order_notional`; reserved plus notional above `max_reserved_notional`; buying power minus reservations below notional; broker equity below `min_equity` |
 | Exposure | the account already holds the symbol, a broker open order or an active intent exists for it, `max_open_positions` reached, `max_new_entries_per_day` reached (New York date) |
-| CTS reports | pre-trade-discipline-gate `overall_decision` and this symbol's actionable candidate are not both `GO`; drawdown-circuit-breaker `recommendation` is not `TRADING_ALLOWED`, or `data_quality` is neither `OK` nor `EMPTY_STATE`; either report stale, without a timezone-aware `generated_at`, or dated (`as_of`, `as_of_date`) for another New York day |
+| CTS reports | pre-trade-discipline-gate `overall_decision` and this symbol's actionable candidate are not both `GO`; drawdown-circuit-breaker `recommendation` is not `TRADING_ALLOWED`, or `data_quality` is not `OK` (`EMPTY_STATE` and `PARTIAL` are refused); either report stale, without a timezone-aware `generated_at`, or dated (`as_of`, `as_of_date`) for another New York day |
 | Same day | at send time, the intent was prepared on an earlier New York date (orders are day orders) |
 
 The CTS reports are read by their JSON status, never by exit code. The
 circuit breaker reads the realized-P&L journal; the broker equity floor and
 buying power are separate mechanical limits and are always checked. A
 circuit breaker that found no theses (`data_quality: EMPTY_STATE`) is
-accepted, because a new operator has none, but it says nothing about the
-account: the intent records that note and the broker checks decide.
-`PARTIAL` is refused.
+refused: CTS reports the same for a missing or wrong state dir, and then its
+loss limits did not run. Register the thesis in trader-memory-core before
+the entry and rerun the breaker. A `TRADING_ALLOWED` breaker never waives
+the broker equity floor or buying power.
 
 Buying power is checked conservatively: earlier reservations are subtracted
 even when the broker already counts their open orders.

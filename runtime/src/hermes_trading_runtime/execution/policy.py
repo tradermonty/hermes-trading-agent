@@ -13,6 +13,7 @@ for this stage: ``environment: paper``, one account, one strategy,
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
@@ -158,9 +159,14 @@ def _int_limit(name: str, value: object) -> int:
     return value
 
 
+_YAML11_BOOL_WORDS = {"y", "yes", "n", "no", "on", "off", "true", "false"}
+
+
 def _string(value: object, where: str) -> str:
     if not isinstance(value, str) or not value.strip() or value != value.strip():
         raise ExecutionPolicyError(f"{where}={value!r} must be a non-empty string without surrounding spaces")
+    if value.lower() in _YAML11_BOOL_WORDS:
+        raise ExecutionPolicyError(f"{where}={value!r} reads as a boolean in YAML 1.1; use another name")
     return value
 
 
@@ -246,22 +252,50 @@ def _parse(path: Path, raw: bytes) -> ExecutionPolicy | None:
     )
 
 
-def load_execution_policy(env: Mapping[str, str]) -> PolicyState:
-    directory = execution_dir(env)
-    path = directory / POLICY_FILE
-    try:
-        info = path.lstat()
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        return PolicyState(False, None, f"no execution policy at {path}; execution is disabled", directory)
-    except OSError as exc:
-        raise ExecutionPolicyError(f"{path}: cannot read ({exc.strerror})") from exc
-    if not stat.S_ISREG(info.st_mode):
-        raise ExecutionPolicyError(f"{path} is not a regular file (symlinks are refused)")
+def _check_owner_mode(path: Path, info: os.stat_result, hint: str) -> None:
     if info.st_uid != os.geteuid():
         raise ExecutionPolicyError(f"{path} is owned by uid {info.st_uid}, not the user running execution")
     if info.st_mode & 0o022:
-        raise ExecutionPolicyError(f"{path} is writable by group or others; chmod 600 it")
+        raise ExecutionPolicyError(f"{path} is writable by group or others; {hint}")
+
+
+def _check_private(path: Path, label: str, *, missing_ok: bool) -> None:
+    """The execution dir must be the execution user's, a real directory, not writable by others."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        if missing_ok:
+            return
+        raise ExecutionPolicyError(f"{label} {path} does not exist") from None
+    if not stat.S_ISDIR(info.st_mode):
+        raise ExecutionPolicyError(f"{label} {path} is not a directory (symlinks are refused)")
+    _check_owner_mode(path, info, "chmod 700 it")
+
+
+def load_execution_policy(env: Mapping[str, str]) -> PolicyState:
+    directory = execution_dir(env)
+    path = directory / POLICY_FILE
+    _check_private(directory, "execution dir", missing_ok=True)
+    # One descriptor for the checks and the read: no swap between them, no symlink followed.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return PolicyState(False, None, f"no execution policy at {path}; execution is disabled", directory)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ExecutionPolicyError(f"{path} is not a regular file (symlinks are refused)") from exc
+        raise ExecutionPolicyError(f"{path}: cannot read ({exc.strerror})") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ExecutionPolicyError(f"{path} is not a regular file (symlinks are refused)")
+        _check_owner_mode(path, info, "chmod 600 it")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
     policy = _parse(path, raw)
     if policy is None:
         return PolicyState(False, None, f"{path} says enabled: false; execution is disabled", directory)
