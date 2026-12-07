@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Reconcile PR #3 input-freshness rules with the merged morning/evening provenance contract: shared table and status vocabulary, timestamp/calendar semantics, current-format acceptance audit, and exact-source snapshots for historical inference evidence.
+- FIX-R3 (review finding 5): an Alpaca capture now reads by id (`GET /v2/orders/{id}`, read-only, UUID paths only) every order that neither order list returned and that the store or the previous complete capture last saw as not final, or that a new fill refers to, so an old GTC order that fills, is canceled or expires after the `orders_days` window reaches its final state and its memory entry is no longer held as "not final"; a failed lookup leaves the capture `partial`, never `complete`.
 
 ### HERMES-05b: broker fills to the trader-memory-core lifecycle
 
