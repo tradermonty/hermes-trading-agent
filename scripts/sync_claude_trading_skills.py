@@ -76,13 +76,17 @@ UPSTREAM_WORKFLOW_DECISIONS: dict[str, tuple[str, str]] = {
         "deferred",
         "Study/edge-research loop over market data (api_profile mixed); the "
         "HERMES-06a review path starts from the operator's own decision "
-        "records without data providers. Revisit with HERMES-06b.",
+        "records without data providers. HERMES-06b links those records to "
+        "broker fills and hands VCP decisions to decision replay, but still "
+        "runs no market-data study loop; adopt with a study bundle.",
     ),
     "stockbee-fluency-loop": (
         "deferred",
         "Setup-fluency training loop that starts from momentum-burst screener "
         "reports; the HERMES-06a review path starts from the operator's own "
-        "decision records. Revisit with HERMES-06b.",
+        "decision records. HERMES-06b writes `decision_replay.py capture` "
+        "decision files from those records (hand-off only); the screener-driven "
+        "training loop itself is not scheduled.",
     ),
     "strategy-research-pipeline": (
         "deferred",

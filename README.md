@@ -253,6 +253,8 @@ python3.11 -m venv ~/trading-research/venv
 
 To start reviewing your own decisions on day one, without API keys: `hermes-trading review template`, `review record`, `review run` and `review summary` save one decision record, review it, propose the next small experiment as a rule candidate, and recompute the denominators (candidates, assessable, passed, data issues and more). A rule candidate changes state (`proposed`, `trial`, `adopted`, `rejected`) only when you run `review rules set --decided-by <you>`. See [docs/10-runtime-integration.md](docs/10-runtime-integration.md#manual-review-without-api-keys-hermes-06a).
 
+Once Alpaca captures are in the store, `review link` ties a decision record to its broker order, fill or ticket, and `review broker-summary` shows each decision next to its fills: every fill counted once, passes and expired records kept in the denominators, and broker trades with no record listed separately. `review handoffs` writes input files for the CTS coach, decision replay and rule experiment without running them, and `review share-export` writes de-identified cases to a local file for you to check before sharing. See [docs/10-runtime-integration.md](docs/10-runtime-integration.md#decision-records-with-broker-fills-hermes-06b).
+
 Reinstall the runtime after every `hermes profile update`. When the
 profile pins a different runtime version, `doctor --profile-root` reports
 `ERROR` on `profile_lock` until you do. Since HERMES-03a, `profile update`
