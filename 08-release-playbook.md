@@ -20,6 +20,15 @@
 - [ ] Update `CHANGELOG.md` (move `[Unreleased]` items into the new version, add release date).
 - [ ] Update `distribution.yaml` `version` field.
 
+### Runtime and the research-and-review release (HERMES-08)
+
+- [ ] Required for the first research-and-review release: HERMES-01, 02, 03, 04a, 05 and 06 are merged. HERMES-04b (VCP market data) may be unset; HERMES-07 may stay `UPSTREAM_PENDING`. A capability that is turned off and falls back to records and manual review is a passing result.
+- [ ] Run the "Runtime install, update and documentation" checks in `docs/07-testing-acceptance-criteria.md` and add a record under `docs/verification/`. Report the test counts from this run.
+- [ ] `runtime/pyproject.toml` version equals `runtime.version` in `data/compatibility-lock.yaml` (doctor `profile_lock`).
+- [ ] The release notes say, per capability, whether it is available, not configured, waiting upstream or not yet verified against a real connection, and list what is `NOT_RUN` (real Alpaca GET, model run, delivery, Paper order). If the profile update does not reinstall the runtime automatically, the notes say so and give the reinstall command.
+- [ ] The release notes state the non-goals: no order placement, no large web UI, one broker, no options, no short selling, no copy trading.
+- [ ] A VCP release adds the HERMES-04b and HERMES-07 contract and failure tests and the result of the trading-session observation, counted from the start of operation. A merged development PR does not stand in for the observation.
+
 ## Tagging and release
 
 Pre-release commits (CHANGELOG fold, `distribution.yaml:version` bump, etc.) should already be on `main`. Use annotated tags so `git describe` and GitHub Releases show a meaningful message, and push the tag separately from `main` so a tag-only re-push is possible later.
