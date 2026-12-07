@@ -442,6 +442,141 @@ def test_entitlement_check_is_saved_and_read_by_doctor(tmp_path, feed, route, ou
     assert check.status is getattr(Status, status)
 
 
+# -- review fixes ------------------------------------------------------------
+
+
+def test_guard_refuses_a_repeated_feed_or_adjustment_key():
+    fake = FakeAlpaca()
+    sdk = AlpacaMarketData(md(feed="iex"), CREDS, transport=fake, sleep=lambda s: None)._sdk_client_for_tests()
+    with pytest.raises(MutationRefused, match="repeated"):
+        sdk.get("/stocks/quotes/latest", {"symbols": "FICTA", "feed": ["iex", "sip"]})
+    with pytest.raises(MutationRefused, match="repeated"):
+        sdk.get("/stocks/quotes/latest?feed=iex", {"symbols": "FICTA", "feed": "sip"})
+    with pytest.raises(MutationRefused, match="repeated"):
+        sdk.get("/stocks/bars", {"symbols": "FICTA", "timeframe": "1Day", "feed": "iex",
+                                 "adjustment": ["raw", "all"]})
+    assert fake.requests == []
+
+
+def test_whole_number_prices_become_strings(state):
+    body = (b'{"bars": {"FICTA": [{"t": "2026-12-01T05:00:00Z", "o": 12, "h": 12.5, "l": 11, "c": 12.0, '
+            b'"v": 10, "n": 2, "vw": 12}]}, "next_page_token": null}')
+    result = fetch(state, FakeAlpaca({"/v2/stocks/bars": (200, body)}))
+    row = result.records["FICTA"][0]
+    assert (row["o"], row["h"], row["l"], row["c"], row["vw"]) == ("12", "12.5", "11", "12.0", "12")
+    assert row["v"] == 10 and row["n"] == 2  # counts stay integers
+
+
+def test_bars_null_for_an_empty_window_is_empty_not_failed(state):
+    result = fetch(state, FakeAlpaca({"/v2/stocks/bars": {"bars": None, "next_page_token": None}}))
+    assert result.status == "complete"
+    assert result.records == {} and result.manifest["missing_symbols"] == ["FICTA", "FICTB"]
+
+
+def test_partial_read_lists_unread_symbols_as_not_reached(state):
+    fake = FakeAlpaca({"/v2/stocks/bars": bars_route(page_size=2)})
+    first = bars_route(page_size=2)({"symbols": "FICTA,FICTB", "limit": "10000"})
+    fake.queue("/v2/stocks/bars", first, (500, {"message": "boom"}))
+    result = fetch(state, fake, max_attempts=1)
+    assert result.status == "partial"
+    assert result.manifest["not_reached_symbols"] == ["FICTB"]
+    assert result.manifest["missing_symbols"] == []
+
+
+def test_old_value_on_a_delayed_feed_is_stale_not_delayed(state):
+    later = Clock(NOW + timedelta(days=36))
+    result = fetch(state, FakeAlpaca(), MarketDataRequest(operation="latest_bar", symbols=("FICTA",)),
+                   settings=md(feed="delayed_sip"), clock=later)
+    assert result.manifest["delay"]["freshness"]["FICTA"] == "stale"
+
+
+def test_403_that_is_not_about_a_subscription_is_auth_failed(state):
+    fake = FakeAlpaca({"/v2/stocks/bars": (403, {"message": "access not permitted for this key"})})
+    result = fetch(state, fake)
+    assert result.manifest["error"]["kind"] == "auth_failed"
+
+
+def test_refused_request_still_writes_a_manifest(state, monkeypatch):
+    from hermes_trading_runtime.adapters.alpaca import market_data as module
+
+    def boom(*args, **kwargs):
+        raise MutationRefused("refused for the test")
+
+    monkeypatch.setattr(module.AlpacaMarketData, "latest_quotes", boom)
+    with pytest.raises(MutationRefused):
+        fetch(state, FakeAlpaca(), MarketDataRequest(operation="latest_quote", symbols=("FICTA",)))
+    manifests = list((state / "raw" / "alpaca" / "market-data").glob("*/manifest.json"))
+    assert len(manifests) == 1
+    saved = json.loads(manifests[0].read_text())
+    assert saved["status"] == "failed" and saved["error"]["kind"] == "refused"
+
+
+@pytest.mark.parametrize("bad", [{"o": None}, {"c": None}, {"v": None}, {"t": "yesterday"}])
+def test_bars_with_missing_ohlcv_are_not_verified(state, bad):
+    row = {"t": "2026-12-01T05:00:00Z", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1, **bad}
+    result = _bars(state, "iex", bars={"FICTA": [row]})
+    assert result.status == "complete"
+    with pytest.raises(NotVerifiedOhlcv):
+        verified_ohlcv([result], "FICTA")
+
+
+def _window_bars(state: Path, start: datetime, end: datetime, t: str):
+    fake = FakeAlpaca({"/v2/stocks/bars": bars_route({"FICTA": [
+        {"t": t, "o": 1, "h": 1, "l": 1, "c": 1, "v": 1}]})})
+    return fetch(state, fake, MarketDataRequest(operation="bars", symbols=("FICTA",), timeframe="1Day",
+                                                start=start, end=end))
+
+
+def test_gap_between_capture_windows_is_refused_and_windows_are_reported(state):
+    jan = _window_bars(state, datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 2, 1, tzinfo=timezone.utc),
+                       "2026-01-02T05:00:00Z")
+    feb = _window_bars(state, datetime(2026, 2, 1, tzinfo=timezone.utc), datetime(2026, 3, 1, tzinfo=timezone.utc),
+                       "2026-02-02T05:00:00Z")
+    mar = _window_bars(state, datetime(2026, 3, 2, tzinfo=timezone.utc), datetime(2026, 4, 1, tzinfo=timezone.utc),
+                       "2026-03-02T05:00:00Z")
+    series = verified_ohlcv([feb, jan], "FICTA")
+    assert series["start"] == "2026-01-01T00:00:00Z" and series["end"] == "2026-03-01T00:00:00Z"
+    assert [w["capture_id"] for w in series["windows"]] == [jan.manifest["capture_id"], feb.manifest["capture_id"]]
+    assert series["windows"][0]["feed_profile"]["coverage"] == "single_venue_iex"
+    with pytest.raises(MarketDataMismatch, match="gap"):
+        verified_ohlcv([jan, mar], "FICTA")
+
+
+def _rewrite_manifest(capture_dir: Path, change) -> None:
+    path = capture_dir / "manifest.json"
+    data = json.loads(path.read_text())
+    change(data)
+    path.chmod(0o600)
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    "change, needle",
+    [
+        (lambda m: m.update(feed="sip"), "feed"),
+        (lambda m: m.update(adjustment="raw"), "adjustment"),
+        (lambda m: m["files"][0].update(path="../other/bars-001.json"), "plain file name"),
+        (lambda m: m["files"][0].update(request_path="/v2/positions"), "request path"),
+        (lambda m: m.update(pages=5), "page"),
+        (lambda m: m["files"][0].pop("sha256"), "hash"),
+        (lambda m: m.pop("provider"), "provider"),
+    ],
+)
+def test_reload_cross_checks_the_manifest(state, change, needle):
+    result = _bars(state, "iex")
+    _rewrite_manifest(result.capture_dir, change)
+    with pytest.raises(NotVerifiedOhlcv, match=needle):
+        load_market_data_capture(result.capture_dir)
+
+
+def test_reload_wraps_unreadable_pages(state):
+    result = _bars(state, "iex")
+    page = result.capture_dir / result.manifest["files"][0]["path"]
+    page.unlink()
+    with pytest.raises(NotVerifiedOhlcv, match="cannot read back"):
+        load_market_data_capture(result.capture_dir)
+
+
 def test_manifest_is_valid_json_with_private_modes(state):
     result = _bars(state, "iex")
     manifest = json.loads((result.capture_dir / "manifest.json").read_text())

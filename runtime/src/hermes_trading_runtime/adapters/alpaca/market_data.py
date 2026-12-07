@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 
@@ -68,8 +68,11 @@ _TIMEFRAME = re.compile(
 _TS = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$")
 BAR_FIELDS = ("t", "o", "h", "l", "c", "v", "n", "vw")
 QUOTE_FIELDS = ("t", "bp", "bs", "bx", "ap", "as", "ax", "c", "z")
-# Words Alpaca uses when a key lacks the data subscription for a feed.
-_ENTITLEMENT_WORDS = ("subscription", "permit")
+# Alpaca's 403 for a key without the data subscription for a feed says
+# "subscription does not permit ...". Other 403s stay auth_failed.
+_ENTITLEMENT_WORD = "subscription"
+PRICE_FIELDS = frozenset({"o", "h", "l", "c", "vw", "bp", "ap"})
+OHLCV_REQUIRED = ("t", "o", "h", "l", "c", "v")
 
 
 class MarketDataMismatch(ValueError):
@@ -196,7 +199,7 @@ class AlpacaMarketData(_GuardedReader):
 
     def _forbidden_kind(self, status: int, body: bytes) -> str:
         text = body.decode("utf-8", errors="replace").lower()
-        if status == 403 and any(word in text for word in _ENTITLEMENT_WORDS):
+        if status == 403 and _ENTITLEMENT_WORD in text:
             return "not_entitled"
         return "auth_failed"
 
@@ -241,6 +244,10 @@ def _row(raw: object, fields: tuple[str, ...]) -> dict:
     if not isinstance(raw, dict):
         raise FetchError("invalid_response", f"expected an object per record, got {type(raw).__name__}")
     row = {name: _plain(raw.get(name)) for name in fields}
+    for name in PRICE_FIELDS & set(fields):
+        value = row[name]
+        if isinstance(value, int) and not isinstance(value, bool):
+            row[name] = str(value)  # a whole-number price arrives as a JSON integer
     extra = {k: _plain(v) for k, v in raw.items() if k not in fields}
     if extra:
         row["extra"] = extra
@@ -262,6 +269,8 @@ def parse_timestamp(value: object) -> datetime | None:
 
 def _container(page: Page, key: str) -> dict:
     data = page.data
+    if isinstance(data, dict) and key in data and data[key] is None:
+        return {}  # nothing in the window: an empty result, not a malformed one
     if not isinstance(data, dict) or not isinstance(data.get(key), dict):
         raise FetchError("invalid_response", f"expected an object with {key!r} from {page.path}", status=page.status)
     return data[key]
@@ -335,8 +344,12 @@ class _MdCapture:
 
 
 def _summarise(manifest: dict, records: dict[str, list[dict]], received: dict[str, datetime],
-               stale_after: int) -> None:
-    manifest["missing_symbols"] = [s for s in manifest["symbols"] if s not in records]
+               stale_after: int, status: str) -> None:
+    absent = [s for s in manifest["symbols"] if s not in records]
+    if status == "complete":
+        manifest["missing_symbols"] = absent  # every page read: Alpaca returned nothing for these
+    else:
+        manifest["not_reached_symbols"] = absent  # may be on pages that were never read
     for sym, rows in records.items():
         manifest["per_symbol"][sym] = {"records": len(rows), "first_t": rows[0]["t"] if rows else None,
                                        "last_t": rows[-1]["t"] if rows else None}
@@ -351,10 +364,10 @@ def _summarise(manifest: dict, records: dict[str, list[dict]], received: dict[st
             continue
         age = (received[sym] - when).total_seconds()
         delay["observed_age_seconds"][sym] = round(age, 3)
-        if delay["declared_seconds"]:
+        if age > delay["declared_seconds"] + stale_after:
+            delay["freshness"][sym] = "stale"  # older than the feed's own delay explains
+        elif delay["declared_seconds"]:
             delay["freshness"][sym] = "delayed"
-        elif age > stale_after:
-            delay["freshness"][sym] = "stale"
         else:
             delay["freshness"][sym] = "current"
 
@@ -444,11 +457,20 @@ def run_market_data_capture(
             status, detail = "failed", f"no data: {exc.kind}"
         if status != "partial":
             records = {}  # only a partial read keeps the pages it finished
-        _summarise(cap.manifest, records, received, settings.stale_after_seconds)
+        _summarise(cap.manifest, records, received, settings.stale_after_seconds, status)
         cap.finish(status)
         return MarketDataResult(status, detail, cap.dir, cap.manifest, records)
+    except BaseException as exc:
+        # A refused request or a local I/O error still leaves a manifest behind.
+        kind = "refused" if isinstance(exc, MutationRefused) else "internal_error"
+        cap.manifest["error"] = {"kind": kind, "detail": f"{exc.__class__.__name__}: {str(exc)[:200]}"}
+        try:
+            cap.finish("failed")
+        except OSError:
+            pass
+        raise
     cap.manifest["pagination_complete"] = True
-    _summarise(cap.manifest, records, received, settings.stale_after_seconds)
+    _summarise(cap.manifest, records, received, settings.stale_after_seconds, "complete")
     cap.finish("complete")
     return MarketDataResult("complete", f"{request.operation} for {len(records)} symbol(s) on feed {settings.feed}",
                             cap.dir, cap.manifest, records)
@@ -456,9 +478,38 @@ def run_market_data_capture(
 
 # -- reading back and forming one series -----------------------------------
 
+_OP_LAYOUT = {"bars": ("bars", BAR_FIELDS, "/v2/stocks/bars"),
+              "latest_bar": ("bars", BAR_FIELDS, "/v2/stocks/bars/latest"),
+              "latest_quote": ("quotes", QUOTE_FIELDS, "/v2/stocks/quotes/latest")}
+
+
+def _check_entry(manifest: dict, entry: object, path_expected: str) -> str:
+    """The file name of one manifest entry, after checking it matches the manifest's request."""
+    if not isinstance(entry, dict):
+        raise NotVerifiedOhlcv("a manifest file entry is not an object")
+    name = entry.get("path")
+    if not isinstance(name, str) or not name or "/" in name or "\\" in name or name.startswith("."):
+        raise NotVerifiedOhlcv(f"manifest file path {name!r} is not a plain file name in the capture")
+    if entry.get("request_path") != path_expected:
+        raise NotVerifiedOhlcv(f"{name}: request path {entry.get('request_path')!r} is not {path_expected}")
+    query = parse_qs(str(entry.get("request_query") or ""), keep_blank_values=True)
+    if query.get("feed") != [manifest.get("feed")]:
+        raise NotVerifiedOhlcv(f"{name}: requested feed {query.get('feed')} does not match the manifest feed "
+                               f"{manifest.get('feed')!r}")
+    if manifest.get("operation") == "bars" and query.get("adjustment") != [manifest.get("adjustment")]:
+        raise NotVerifiedOhlcv(f"{name}: requested adjustment {query.get('adjustment')} does not match the "
+                               f"manifest adjustment {manifest.get('adjustment')!r}")
+    return name
+
 
 def load_market_data_capture(capture_dir: Path) -> MarketDataResult:
-    """Re-read a saved market data capture, checking every page against its hash."""
+    """Re-read a saved market data capture.
+
+    Checks every page against its hash, and each page's recorded request
+    (path, feed, adjustment) against the manifest. This catches damage and
+    mismatched files; it is not tamper-proof against someone who rewrites
+    both the pages and the manifest.
+    """
     try:
         manifest = json.loads((capture_dir / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -469,31 +520,58 @@ def load_market_data_capture(capture_dir: Path) -> MarketDataResult:
             "account valuation, not OHLCV)"
         )
     op = manifest.get("operation")
-    key, fields = {"bars": ("bars", BAR_FIELDS), "latest_bar": ("bars", BAR_FIELDS),
-                   "latest_quote": ("quotes", QUOTE_FIELDS)}.get(op, (None, None))
-    if key is None:
+    if op not in _OP_LAYOUT:
         raise NotVerifiedOhlcv(f"{capture_dir}: unknown operation {op!r}")
+    key, fields, path_expected = _OP_LAYOUT[op]
+    for name in ("provider", "feed", "capture_id"):
+        if not isinstance(manifest.get(name), str):
+            raise NotVerifiedOhlcv(f"{capture_dir}: manifest has no {name}")
+    files = manifest.get("files")
+    if not isinstance(files, list) or len(files) != manifest.get("pages"):
+        raise NotVerifiedOhlcv(f"{capture_dir}: manifest lists {len(files) if isinstance(files, list) else '?'} "
+                               f"file(s) for {manifest.get('pages')!r} page(s)")
     records: dict[str, list[dict]] = {}
-    for entry in manifest.get("files", []):
-        body = (capture_dir / entry["path"]).read_bytes()
-        if hashlib.sha256(body).hexdigest() != entry["sha256"]:
-            raise NotVerifiedOhlcv(f"{capture_dir / entry['path']}: hash does not match the manifest")
-        if manifest.get("status") not in ("complete", "partial"):
-            continue
-        data = json.loads(body, parse_float=Decimal)
-        for sym, value in (data.get(key) or {}).items():
-            rows = value if op == "bars" else [value]
-            records.setdefault(sym, []).extend(_row(r, fields) for r in rows)
+    try:
+        for entry in files:
+            name = _check_entry(manifest, entry, path_expected)
+            body = (capture_dir / name).read_bytes()
+            if hashlib.sha256(body).hexdigest() != entry.get("sha256"):
+                raise NotVerifiedOhlcv(f"{capture_dir / name}: hash does not match the manifest")
+            if manifest.get("status") not in ("complete", "partial"):
+                continue
+            data = json.loads(body, parse_float=Decimal)
+            if not isinstance(data, dict):
+                raise NotVerifiedOhlcv(f"{capture_dir / name}: not a JSON object")
+            for sym, value in (data.get(key) or {}).items():
+                rows = value if op == "bars" else [value]
+                records.setdefault(sym, []).extend(_row(r, fields) for r in rows)
+    except NotVerifiedOhlcv:
+        raise
+    except (OSError, ValueError, TypeError, AttributeError, FetchError) as exc:
+        raise NotVerifiedOhlcv(f"{capture_dir}: cannot read back ({exc.__class__.__name__}: {str(exc)[:160]})") from None
     return MarketDataResult(manifest.get("status"), "loaded from disk", capture_dir, manifest, records)
 
 
+def _window(m: dict) -> tuple[datetime, datetime]:
+    start = parse_timestamp(m.get("start"))
+    end = parse_timestamp(m.get("end")) or parse_timestamp(m.get("started_at"))
+    if start is None or end is None:
+        raise NotVerifiedOhlcv(f"capture {m.get('capture_id')} has no usable start/end window")
+    return start, end
+
+
 def verified_ohlcv(results: Sequence[object], symbol: str) -> dict:
-    """One OHLCV series for *symbol* from complete bars captures of one feed, adjustment and timeframe."""
+    """One OHLCV series for *symbol* from complete bars captures of one feed, adjustment and timeframe.
+
+    Every bar must have a timestamp, open, high, low, close and volume as
+    Alpaca sent them. Capture windows must overlap or touch; a gap between
+    windows is refused rather than hidden.
+    """
     if not results:
         raise NotVerifiedOhlcv("no captures given")
     basis = None
     bars: dict[str, dict] = {}
-    sources = []
+    windows = []
     for result in results:
         if not isinstance(result, MarketDataResult) or result.manifest.get("kind") != "market_data":
             raise NotVerifiedOhlcv(
@@ -504,7 +582,9 @@ def verified_ohlcv(results: Sequence[object], symbol: str) -> dict:
             raise NotVerifiedOhlcv(f"capture {m.get('capture_id')} is {m.get('operation')}, not bars")
         if result.status != "complete" or not m.get("complete") or not m.get("pagination_complete"):
             raise NotVerifiedOhlcv(f"capture {m.get('capture_id')} is not complete ({result.status})")
-        this = {"provider": m["provider"], "feed": m["feed"], "adjustment": m["adjustment"], "timeframe": m["timeframe"]}
+        this = {name: m.get(name) for name in ("provider", "feed", "adjustment", "timeframe")}
+        if not all(isinstance(v, str) for v in this.values()):
+            raise NotVerifiedOhlcv(f"capture {m.get('capture_id')} does not state provider, feed, adjustment and timeframe")
         if basis is None:
             basis = this
         for name in ("provider", "feed", "adjustment", "timeframe"):
@@ -515,13 +595,30 @@ def verified_ohlcv(results: Sequence[object], symbol: str) -> dict:
         if symbol not in result.records:
             raise NotVerifiedOhlcv(f"capture {m['capture_id']} has no bars for {symbol}")
         for row in result.records[symbol]:
+            missing = [f for f in OHLCV_REQUIRED if row.get(f) is None]
+            if missing or parse_timestamp(row.get("t")) is None:
+                raise NotVerifiedOhlcv(f"{symbol} bar {row.get('t')!r} lacks {', '.join(missing) or 'a valid t'}")
             prior = bars.get(row["t"])
             if prior is not None and prior != row:
                 raise MarketDataMismatch(f"{symbol} bar {row['t']} differs between captures")
             bars[row["t"]] = row
-        sources.append(m["capture_id"])
-    ordered = sorted(bars.values(), key=lambda r: parse_timestamp(r["t"]) or datetime.min.replace(tzinfo=timezone.utc))
-    return {**basis, "symbol": symbol, "price_basis": "market_data", "bars": ordered, "sources": sources}
+        start, end = _window(m)
+        windows.append({"capture_id": m["capture_id"], "start": _iso(start), "end": _iso(end),
+                        "end_source": "request" if m.get("end") else "started_at",
+                        "feed_profile": m.get("feed_profile"),
+                        "credentials_environment": m.get("credentials_environment"), "_s": start, "_e": end})
+    windows.sort(key=lambda w: w["_s"])
+    reach = windows[0]["_e"]
+    for w in windows[1:]:
+        if w["_s"] > reach:
+            raise MarketDataMismatch(f"gap between capture windows: nothing covers {_iso(reach)} .. {w['start']}")
+        reach = max(reach, w["_e"])
+    for w in windows:
+        del w["_s"], w["_e"]
+    ordered = sorted(bars.values(), key=lambda r: parse_timestamp(r["t"]))
+    return {**basis, "symbol": symbol, "price_basis": "market_data", "bars": ordered,
+            "sources": [w["capture_id"] for w in windows], "windows": windows,
+            "start": windows[0]["start"], "end": _iso(reach)}
 
 
 # -- entitlement check -----------------------------------------------------

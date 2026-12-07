@@ -104,6 +104,28 @@ def test_account_capture_completes_without_a_feed(env, tmp_path):
     assert not [p for p in fake.paths() if p in MARKET_DATA_PATHS]
 
 
+def test_account_capture_completes_when_the_feed_is_not_entitled(env, tmp_path):
+    """A configured feed without a data subscription stops market data only."""
+    from conftest import require_alpaca
+
+    require_alpaca()
+    from alpaca_fakes import CREDS, SIP_NOT_ENTITLED, FakeAlpaca
+
+    from hermes_trading_runtime.adapters.alpaca import MarketDataRequest, run_capture, run_market_data_capture
+
+    _config(env, tmp_path, BROKER + "market_data:\n  feed: sip\n  adjustment: split\n")
+    fake = FakeAlpaca({"/v2/stocks/quotes/latest": SIP_NOT_ENTITLED, "/v2/stocks/bars": SIP_NOT_ENTITLED})
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    md = run_market_data_capture(load_market_data_settings(env), CREDS, state,
+                                 MarketDataRequest(operation="latest_quote", symbols=("FICTA",)),
+                                 transport=fake, sleep=lambda s: None)
+    assert md.status == "not_entitled"
+    account = run_capture(load_broker_settings(env), CREDS, state, transport=fake, sleep=lambda s: None)
+    assert account.status == "complete"
+    assert account.manifest["operations"]["positions"]["records"] == 2
+
+
 def test_positions_normalize_through_cts_without_a_feed(env, tmp_path):
     """The holdings review path (capture -> CTS normalizer) runs with market_data unset."""
     from conftest import require_alpaca
@@ -197,6 +219,26 @@ def test_doctor_entitlement_for_another_feed_or_old_is_a_warning(env, tmp_path):
     _save(path, feed="sip", checked_at=old)
     check = _by_name(run_doctor(env))["market_data_entitlement"]
     assert check.status is Status.WARN and "older than" in check.detail
+
+
+@pytest.mark.parametrize("checked_at", ["2026-12-05T10:00:00", "2030-01-01T00:00:00Z", "soon", None, 5])
+def test_doctor_survives_a_bad_check_time(env, tmp_path, checked_at):
+    path = _with_feed(env, tmp_path)
+    _save(path, checked_at=checked_at)
+    report = run_doctor(env)  # must not raise
+    assert _by_name(report)["market_data_entitlement"].status is Status.WARN
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_doctor_names_the_owner_when_the_result_is_private(env, tmp_path):
+    path = _with_feed(env, tmp_path)
+    _save(path)
+    path.chmod(0o000)
+    try:
+        check = _by_name(run_doctor(env))["market_data_entitlement"]
+    finally:
+        path.chmod(0o600)
+    assert check.status is Status.WARN and "another user" in check.detail
 
 
 # -- CLI ---------------------------------------------------------------------

@@ -205,6 +205,8 @@ def _render_md(result) -> str:  # noqa: ANN001 - adapters.alpaca.MarketDataResul
             lines.append(f"  {sym:<8} {info['records']} record(s) {info['first_t']} .. {info['last_t']}{extra}")
         if m.get("missing_symbols"):
             lines.append(f"no data returned for: {', '.join(m['missing_symbols'])} (not filled in)")
+        if m.get("not_reached_symbols"):
+            lines.append(f"not reached before the read stopped: {', '.join(m['not_reached_symbols'])}")
     lines.append("Read-only market data; account valuation prices are never used as bars.")
     return "\n".join(lines)
 

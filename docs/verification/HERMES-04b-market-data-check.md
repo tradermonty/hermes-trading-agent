@@ -33,8 +33,14 @@ that names the configured feed (see `docs/10-runtime-integration.md`,
    Check `pages`, `pagination_complete: true`, `per_symbol.SPY.records`
    against the number of sessions in the range, and that every
    `request_query` contains the feed and the adjustment.
-4. As the research user, `hermes-trading doctor`: `market_data` and
-   `market_data_entitlement` match what step 1 saved.
+4. Still as the broker adapter's user, with the same
+   `HERMES_TRADING_STATE_DIR`, `hermes-trading doctor`: `market_data` and
+   `market_data_entitlement` match what step 1 saved. Then as the research
+   user: `market_data_entitlement` is `WARN` ("belongs to another user") or
+   `NOT_CONFIGURED`, because the saved result is private to the broker user.
+5. Note for the open questions: what Alpaca returns for an empty window
+   (`bars: {}` or `null`), whether whole-number prices arrive as JSON
+   integers, and the exact 403 wording for a missing subscription.
 
 Do not paste keys, account numbers or full responses here.
 

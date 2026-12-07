@@ -424,7 +424,12 @@ def _entitlement_check(env: Mapping[str, str], settings) -> Check:  # noqa: ANN0
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return Check(name, Status.NOT_CONFIGURED, f"feed {settings.feed} not checked yet; {how}. Doctor reads no keys")
+        return Check(name, Status.NOT_CONFIGURED,
+                     f"feed {settings.feed} not checked yet in {state_dir}; {how}. Doctor reads no keys. "
+                     "The result is private to the user who ran the check: run doctor as that user to see it")
+    except PermissionError:
+        return Check(name, Status.WARN, f"{path} belongs to another user (the broker adapter's); "
+                                        "run doctor as that user to see the saved result")
     except (OSError, ValueError) as exc:
         return Check(name, Status.WARN, f"{path} is unreadable ({exc.__class__.__name__}); {how}")
     if not isinstance(saved, dict):
@@ -433,18 +438,23 @@ def _entitlement_check(env: Mapping[str, str], settings) -> Check:  # noqa: ANN0
     if saved.get("feed") != settings.feed:
         return Check(name, Status.WARN, f"last check ({when}) was for feed {saved.get('feed')!r}, "
                                         f"the setting is now {settings.feed}; {how}")
+    age_days = None
     try:
         checked = datetime.fromisoformat(str(saved.get("checked_at")).replace("Z", "+00:00"))
-        age_days = (datetime.now(timezone.utc) - checked).total_seconds() / 86400
-    except ValueError:
-        age_days = None
+        if checked.tzinfo is not None:
+            age = (datetime.now(timezone.utc) - checked).total_seconds() / 86400
+            # More than 5 minutes in the future (beyond clock skew) is not a usable check time.
+            age_days = max(age, 0.0) if age >= -300 / 86400 else None
+    except (ValueError, TypeError):
+        pass
     outcome = saved.get("outcome")
     scope = f"latest bars on feed {settings.feed} ({saved.get('credentials_environment') or '?'} keys), checked {when}"
     if outcome == "entitled":
         stale = age_days is None or age_days > ENTITLEMENT_MAX_AGE_DAYS
         detail = f"entitled to {scope}; Paper access is not proof of real-time SIP data"
         return Check(name, Status.WARN if stale else Status.OK,
-                     detail + (f"; older than {ENTITLEMENT_MAX_AGE_DAYS} days, {how}" if stale else ""))
+                     detail + (f"; check time unknown or older than {ENTITLEMENT_MAX_AGE_DAYS} days, {how}"
+                               if stale else ""))
     if outcome == "not_entitled":
         return Check(name, Status.WARN, f"NOT entitled to {scope}; nothing falls back to another feed. "
                                         "Change market_data.feed or the data subscription")

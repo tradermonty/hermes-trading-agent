@@ -744,7 +744,9 @@ holdings review keep working.
 - Every request names the configured feed. Alpaca picks the best feed the
   key is entitled to when `feed` is missing; the guard refuses such a
   request before it is sent, and also refuses a request naming any other
-  feed. Bars must name their adjustment, or the guard refuses them.
+  feed or repeating a query key (a second `feed` or `adjustment` could
+  otherwise slip past). Bars must name their adjustment, or the guard
+  refuses them.
 - A key without the subscription for a feed gets `403 ... subscription does
   not permit ...` from Alpaca. That is reported as `not_entitled` (not
   `auth_failed`), after one request. Nothing is retried and no other feed is
@@ -771,18 +773,24 @@ symbols, `feed`, `feed_profile` (coverage, declared delay, note),
 market_data`, the key's environment (`credentials_environment`), adapter and
 SDK versions, start/finish, pages, attempts, `complete`,
 `pagination_complete`, the error, every file with SHA-256 and receive time,
-per-symbol record counts with the first and last provider timestamp, and
-`missing_symbols` (asked for, not returned). `atomic_snapshot` is `false`.
+per-symbol record counts with the first and last provider timestamp,
+`missing_symbols` (every page read, nothing returned for them; `bars: null`
+for an empty window counts as empty) and, after a partial read,
+`not_reached_symbols` (possibly on pages never read). `atomic_snapshot` is
+`false`.
 
 For latest quotes and bars, `delay` holds the feed's declared delay and, per
 symbol, the observed age (receive time minus the provider timestamp `t`) and
-a label: `delayed` (the feed is delayed), `stale` (older than
-`stale_after_seconds`; normal outside market hours), `current`, or `unknown`
-(no usable timestamp). Bars keep their provider timestamps; their freshness
+a label: `stale` (older than the feed's declared delay plus
+`stale_after_seconds`; normal outside market hours, but also what a halted
+symbol looks like), `delayed` (a delayed feed, within its delay),
+`current`, or `unknown` (no usable timestamp). Bars keep their provider timestamps; their freshness
 is not labelled.
 
-Values Alpaca did not send stay `null`; nothing is filled in. Prices stay
-exact decimal strings (`"12.30"` stays `"12.30"`). Fields the runtime does
+Values Alpaca did not send stay `null`; nothing is filled in. Prices
+(`o h l c vw bp ap`) are exact decimal strings: `"12.30"` stays `"12.30"`,
+and a whole-number price sent as a JSON integer becomes `"12"`. Counts
+(`v`, `n`, sizes) stay as sent. Fields the runtime does
 not know are kept under `extra`.
 
 Outcomes: `complete`, `partial` (some pages read, then a failure or a
@@ -796,10 +804,17 @@ errors).
 `verified_ohlcv(captures, symbol)` is the only way to turn captures into one
 bar series. It accepts only complete bars captures with one provider, feed,
 adjustment and timeframe; the same bar with different values in two
-captures is refused. A latest quote is not a bar. An account capture is not
+captures is refused, and so is a bar without a valid `t` or with `o`, `h`,
+`l`, `c` or `v` missing. Capture windows must overlap or touch: a gap
+between them is refused, not hidden. The series lists each source window
+(start, end, feed profile, key environment) and its overall start and end. A latest quote is not a bar. An account capture is not
 market data: a position's `current_price` and `market_value` are account
 valuation, and `load_market_data_capture` refuses an account capture
-directory. Reading a capture back re-checks every page's hash.
+directory. Reading a capture back (`load_market_data_capture`) re-checks
+every page's hash and that each page's recorded request matches the
+manifest (path, feed, adjustment, page count, plain file names). That
+catches damaged or mismatched files; it is not tamper-proof against someone
+who can rewrite both the pages and the manifest.
 
 ### Commands
 
@@ -834,6 +849,13 @@ Doctor still reads no keys and opens no connection.
   it was `not_entitled`, did not settle, was for another feed, or is older;
   `NOT_CONFIGURED` when never checked. None of these fail doctor.
 
+`entitlement.json` is written by the broker adapter's user and is private
+to it (0600 in 0700 directories), like the captures. Doctor run as the
+research user therefore reports `WARN` ("belongs to another user") when it
+points at the same state dir, or `NOT_CONFIGURED` when it uses its own.
+To see the saved result, run doctor as the broker adapter's user with the
+same `HERMES_TRADING_STATE_DIR`.
+
 ### Tests and real-API check
 
 `runtime/tests/test_alpaca_market_data.py` and
@@ -857,6 +879,12 @@ A real request has **not** been sent (NOT_RUN). Procedure and record:
   CTS `vcp-intraday-entry` contract.
 - `boats`, `overnight` and `otc` feeds, trades, snapshots, streaming and
   options data are not included.
+- Handing the entitlement result (and market data captures) to the
+  research user is not solved here; it is the same open item as for
+  account captures in HERMES-04a.
+- An invalid `market_data` section makes doctor exit 1 even for a user who
+  only reviews holdings. That is deliberate (a typo should be seen), and
+  nothing else reads doctor's exit code.
 - The entitlement check covers latest bars only. Historical SIP bars older
   than 15 minutes may work on a key that `check` reports as `not_entitled`
   for `sip`; the runtime does not rely on that.

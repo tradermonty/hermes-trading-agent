@@ -72,7 +72,12 @@ def check_request(method: str | None, url: str | None, host: str,
     if parts.path not in allowed_paths:
         raise MutationRefused(f"GET {parts.path} refused: not in the read allowlist")
     if query_check is not None:
-        query_check(parts.path, {k: v[0] for k, v in parse_qs(parts.query, keep_blank_values=True).items()})
+        parsed = parse_qs(parts.query, keep_blank_values=True)
+        repeated = sorted(k for k, v in parsed.items() if len(v) > 1)
+        if repeated:
+            # A repeated key could carry a second feed or adjustment past the check.
+            raise MutationRefused(f"GET {parts.path} refused: repeated query key(s) {', '.join(repeated)}")
+        query_check(parts.path, {k: v[0] for k, v in parsed.items()})
 
 
 class _GuardedAdapter(BaseAdapter):
