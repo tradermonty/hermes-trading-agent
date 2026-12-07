@@ -204,6 +204,12 @@ class AlpacaObserver:
         request = GetOrdersRequest(status=query_status, limit=limit, direction=Sort.ASC, after=after, nested=True)
         return self._fetch(lambda: self._client.get_orders(request))
 
+    def order(self, order_id: str) -> Page:
+        """One order by its id, legs nested. Read only; the guard refuses anything but GET."""
+        from alpaca.trading.requests import GetOrderByIdRequest
+
+        return self._fetch(lambda: self._client.get_order_by_id(order_id, GetOrderByIdRequest(nested=True)))
+
     def activities(self, *, page_size: int, page_token: str | None = None, after: date | None = None) -> Page:
         params: dict[str, object] = {"direction": "asc", "page_size": page_size}
         if page_token is not None:
