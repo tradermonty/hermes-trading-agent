@@ -96,6 +96,52 @@ def test_apply_reports_unknown_with_exit_1(cli_env, fake, capsys):
     assert code == 0 and "applied" in out
 
 
+def test_conflict_is_held_then_settled_with_store_event_record(cli_env, fake, tmp_path, capsys):
+    # FIX-R2 (review finding 3): no new command; the decision is an operational event.
+    caps = tmp_path / "caps"
+    changed = [dict(f) for f in ENTRY_FILLS]
+    changed[0]["price"] = "15"
+    make_capture(caps, "cap-2", orders=[order(ORDER_A, qty="10", filled="10", status="filled")], activities=changed,
+                 received_at="2026-12-07T16:00:00Z",
+                 extra_files={"positions-001.json": ("positions", [{"symbol": "FICTA", "qty": "10"}])})
+    with Store(cli_env) as store:
+        ingest_capture(store, caps / "cap-2")
+        row = dict(store.conn.execute("SELECT * FROM conflicts").fetchone())
+    code, out, _ = run(capsys, "memory", "plan")
+    assert code == 1 and "conflicting broker data" in out and "0 new" in out
+    run(capsys, "memory", "apply")  # no call was derived, so there is nothing to send
+    assert fake.calls == []
+    code, out, _ = run(capsys, "memory", "status")
+    assert code == 1 and "unverifiable" in out
+    decision = tmp_path / "decision.json"
+    decision.write_text(json.dumps({"conflict_kind": "fill", "identity": row["identity"],
+                                    "keep_sha256": row["kept_sha256"], "rejected_sha256": [row["seen_sha256"]],
+                                    "by": "operator"}))
+    code, _, err = run(capsys, "store", "event", "record", "--key", "settle-f-1", "--kind", "conflict-resolution",
+                       "--file", str(decision))
+    assert code == 0, err
+    assert run(capsys, "memory", "plan")[0] == 0
+    assert run(capsys, "memory", "apply")[0] == 0
+    code, out, _ = run(capsys, "memory", "status")
+    assert code == 0 and ": matched" in out
+
+
+def test_holdings_of_an_account_with_no_fills_are_listed_without_changing_the_exit_code(cli_env, fake, tmp_path,
+                                                                                       capsys):
+    # FIX-R2 (review finding 4): reported as unmanaged; exit code keeps its meaning (all groups matched → 0).
+    from store_fakes import OTHER_ACCOUNT_ID
+
+    make_capture(tmp_path / "caps", "cap-b", orders=[], activities=[], account_id=OTHER_ACCOUNT_ID,
+                 extra_files={"positions-001.json": ("positions", [{"symbol": "FICTB", "qty": "500"}])})
+    with Store(cli_env) as store:
+        ingest_capture(store, tmp_path / "caps" / "cap-b")
+    run(capsys, "memory", "plan")
+    run(capsys, "memory", "apply")
+    code, out, _ = run(capsys, "memory", "status")
+    assert code == 0
+    assert f"alpaca/paper/{OTHER_ACCOUNT_ID} FICTB: broker 500, no managed thesis" in out
+
+
 def test_lifecycle_process_inherits_the_bridge_lock(tmp_path, monkeypatch):
     """A killed bridge must not free the lock while its CTS child may still write."""
     import sys

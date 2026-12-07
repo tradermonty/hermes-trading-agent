@@ -876,3 +876,177 @@ def test_missing_shares_remaining_after_a_trim_is_not_applied(world):
     del world.memory.theses[TH]["position"]["shares_remaining"]
     result = mb.apply(world.store, world.memory)
     assert result.recovered[0]["state"] == "unknown"
+
+
+# -- code review of main fc9e362 (FIX-R2): conflicting fills, accounts with no fills ------
+
+
+ONE_ORDER = [order(ORDER_A, qty="10", filled="10", status="filled")]
+
+
+def _conflicting_fill(world: World, *, link_first: bool = True) -> None:
+    """The same fill id f-1 arrives as 10 @ 12.50, then as 10 @ 15.00."""
+    world.capture(orders=ONE_ORDER, activities=[fill("f-1", qty="10", price="12.5")],
+                  positions=[{"symbol": "FICTA", "qty": "10"}])
+    if link_first:
+        world.link(("order", ORDER_A), ("thesis", TH))
+    world.capture(orders=ONE_ORDER, activities=[fill("f-1", qty="10", price="15")],
+                  positions=[{"symbol": "FICTA", "qty": "10"}])
+    conflicts = world.store.conn.execute("SELECT * FROM conflicts WHERE kind = 'fill'").fetchall()
+    assert len(conflicts) == 1  # ingest keeps both versions: the row as first seen, the other in conflicts
+
+
+def _resolve_conflict(world: World, *, keep: str, key: str = "res-1") -> None:
+    row = world.store.conn.execute("SELECT * FROM conflicts WHERE kind = 'fill'").fetchone()
+    world.store.record_event(key, mb.CONFLICT_RESOLUTION_KIND, {
+        "conflict_kind": "fill", "identity": row["identity"],
+        "keep_sha256": row["kept_sha256"] if keep == "kept" else row["seen_sha256"],
+        "rejected_sha256": [row["seen_sha256"] if keep == "kept" else row["kept_sha256"]],
+        "by": "operator", "note": "checked the broker statement"})
+
+
+def test_conflicting_fill_holds_the_plan_and_the_apply(world):
+    # Review finding 3: plan said nothing, apply sent 12.50, status said matched.
+    _conflicting_fill(world)
+    report = mb.plan(world.store)
+    assert report.created == []
+    assert report.held and all("conflicting" in h["reason"] for h in report.held)
+    assert report.held[0]["fill"] == f"{SCOPE}/f-1"
+    result = mb.apply(world.store, world.memory)
+    assert world.memory.calls == []
+    assert result.applied == []
+    (group,) = mb.status(world.store, world.memory)["groups"]
+    assert group["status"] == "unverifiable"
+    assert any("conflicting" in r for r in group["unverified_because"])
+
+
+def test_conflict_after_the_op_was_derived_holds_the_pending_op(world):
+    world.capture(orders=ONE_ORDER, activities=[fill("f-1", qty="10", price="12.5")])
+    world.link(("order", ORDER_A), ("thesis", TH))
+    assert mb.plan(world.store).created == [ENTRY]
+    world.capture(orders=ONE_ORDER, activities=[fill("f-1", qty="10", price="15")])
+    report = mb.plan(world.store)
+    assert world.ops()[ENTRY] == "normalized"
+    assert any(h.get("op") == ENTRY and "conflicting" in h["reason"] for h in report.held)
+    result = mb.apply(world.store, world.memory)
+    assert world.memory.calls == []
+    (held,) = [h for h in result.held if h["op"] == ENTRY]
+    assert "conflicting" in held["reason"]
+    assert mb.CONFLICT_RESOLUTION_KIND in held["reason"]  # says how to settle it
+
+
+def test_conflict_settled_by_a_recorded_decision_lets_the_entry_through(world):
+    _conflicting_fill(world)
+    _resolve_conflict(world, keep="kept")
+    assert mb.plan(world.store).created == [ENTRY]
+    mb.apply(world.store, world.memory)
+    assert world.memory.calls[0][2]["price"] == "12.5"
+    (group,) = mb.status(world.store, world.memory)["groups"]
+    assert group["status"] == "matched", group
+
+
+def test_conflict_settled_for_the_later_version_stays_held(world):
+    # The stored fill row is immutable and holds the first version; it cannot carry 15.00.
+    _conflicting_fill(world)
+    _resolve_conflict(world, keep="seen")
+    report = mb.plan(world.store)
+    assert report.created == []
+    assert any("by hand" in h["reason"] for h in report.held)
+    mb.apply(world.store, world.memory)
+    assert world.memory.calls == []
+    (group,) = mb.status(world.store, world.memory)["groups"]
+    assert group["status"] == "unverifiable"
+
+
+def test_a_decision_covers_only_the_versions_it_names(world):
+    _conflicting_fill(world)
+    _resolve_conflict(world, keep="kept")
+    world.capture(orders=ONE_ORDER, activities=[fill("f-1", qty="10", price="16")])  # a third version
+    report = mb.plan(world.store)
+    assert report.created == []
+    assert any("conflicting" in h["reason"] for h in report.held)
+
+
+def test_conflicting_trim_fill_is_held(world):
+    entered(world)
+    sell = [sell_order(ORDER_SELL, qty="3", filled="3")]
+    world.capture(orders=sell, activities=[fill("s-1", order_id=ORDER_SELL, side="sell", qty="3",
+                                                when="2026-12-03T15:00:00Z")])
+    world.capture(orders=sell, activities=[fill("s-1", order_id=ORDER_SELL, side="sell", qty="3", price="13",
+                                                when="2026-12-03T15:00:00Z")])
+    world.link(("order", ORDER_SELL), ("thesis", TH))
+    report = mb.plan(world.store)
+    assert f"{TH}:trim:{SCOPE}/s-1" not in report.created
+    assert any(h["fill"] == f"{SCOPE}/s-1" and "conflicting" in h["reason"] for h in report.held)
+    mb.apply(world.store, world.memory)
+    assert [c[0] for c in world.memory.calls] == ["open_position"]
+
+
+@pytest.mark.parametrize("derived_first", [False, True])
+def test_later_sell_waits_while_an_earlier_sell_is_in_conflict(world, derived_first):
+    # Independent review: s-2 (clean) must not be trimmed while s-1 (earlier) is unsettled.
+    entered(world)
+    s1 = fill("s-1", order_id=ORDER_SELL, side="sell", qty="3", when="2026-12-03T15:00:00Z")
+    s2 = fill("s-2", order_id=ORDER_SELL2, side="sell", qty="2", when="2026-12-04T15:00:00Z")
+    orders = [sell_order(ORDER_SELL, qty="3", filled="3"), sell_order(ORDER_SELL2, qty="2", filled="2")]
+    world.link(("order", ORDER_A), ("thesis", TH))
+    if derived_first:
+        world.capture(orders=orders, activities=[s1, s2])
+        world.link(("order", ORDER_SELL), ("thesis", TH))
+        world.link(("order", ORDER_SELL2), ("thesis", TH))
+        mb.plan(world.store)
+        world.capture(orders=orders, activities=[dict(s1, price="13")])
+    else:
+        world.capture(orders=orders, activities=[s1, s2])
+        world.capture(orders=orders, activities=[dict(s1, price="13")])
+        world.link(("order", ORDER_SELL), ("thesis", TH))
+        world.link(("order", ORDER_SELL2), ("thesis", TH))
+    report = mb.plan(world.store)
+    assert any(h["fill"] == f"{SCOPE}/s-2" for h in report.held) or \
+        world.ops().get(f"{TH}:trim:{SCOPE}/s-2") in (None, "normalized")
+    mb.apply(world.store, world.memory)
+    assert [c[0] for c in world.memory.calls] == ["open_position"]
+
+
+def test_decision_without_a_person_does_not_settle(world):
+    _conflicting_fill(world)
+    row = world.store.conn.execute("SELECT * FROM conflicts WHERE kind = 'fill'").fetchone()
+    world.store.record_event("res-x", mb.CONFLICT_RESOLUTION_KIND, {
+        "conflict_kind": "fill", "identity": row["identity"], "keep_sha256": row["kept_sha256"],
+        "rejected_sha256": [row["seen_sha256"]]})
+    assert mb.plan(world.store).created == []
+
+
+def test_account_with_only_unattributable_captures_is_noted(world):
+    entered(world, positions=[{"symbol": "FICTA", "qty": "10"}])
+    make_capture(world.caps, "cap-b", orders=[], activities=[], account_id=OTHER_ACCOUNT_ID, status="partial",
+                 recheck=None, extra_files={"positions-001.json": ("positions", [{"symbol": "FICTB", "qty": "500"}])})
+    ingest_capture(world.store, world.caps / "cap-b")
+    report = mb.status(world.store, world.memory)
+    assert report["unmanaged_holdings"] == []
+    assert any(OTHER_ACCOUNT_ID in n and "not attributable" in n for n in report["notes"])
+
+
+def test_account_with_holdings_but_no_fills_is_reported(world):
+    # Review finding 4: account B (500 FICTB, no fills in the window) vanished from status.
+    entered(world, positions=[{"symbol": "FICTA", "qty": "10"}])
+    mb.plan(world.store)
+    mb.apply(world.store, world.memory)
+    make_capture(world.caps, "cap-b", orders=[], activities=[], account_id=OTHER_ACCOUNT_ID,
+                 extra_files={"positions-001.json": ("positions", [{"symbol": "FICTB", "qty": "500"}])})
+    ingest_capture(world.store, world.caps / "cap-b")
+    report = mb.status(world.store, world.memory)
+    (group,) = report["groups"]
+    assert group["status"] == "matched"
+    (unmanaged,) = report["unmanaged_holdings"]
+    assert (unmanaged["scope"], unmanaged["symbol"], unmanaged["broker_qty"]) == (
+        f"alpaca/paper/{OTHER_ACCOUNT_ID}", "FICTB", "500")
+    assert "no managed thesis" in unmanaged["note"]
+
+
+def test_account_with_no_usable_positions_and_no_fills_is_noted(world):
+    entered(world, positions=[{"symbol": "FICTA", "qty": "10"}])
+    make_capture(world.caps, "cap-b", orders=[], activities=[], account_id=OTHER_ACCOUNT_ID)  # no positions read
+    ingest_capture(world.store, world.caps / "cap-b")
+    report = mb.status(world.store, world.memory)
+    assert any(OTHER_ACCOUNT_ID in n and "did not read positions" in n for n in report["notes"])
