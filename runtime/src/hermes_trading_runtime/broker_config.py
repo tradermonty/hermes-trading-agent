@@ -46,8 +46,10 @@ ENDPOINT_ENV_NAMES = ("APCA_API_BASE_URL", "ALPACA_BASE_URL")
 
 _TOP_KEYS = {"broker", "execution"}
 # Other sections of the same file. ``market`` and ``display`` are validated by
-# ``market_settings``; the rest are planned by later work (work order section
-# 8) and accepted so one file serves every runtime version.
+# ``market_settings``, ``market_data`` by ``market_data_settings`` (an invalid
+# market_data section never stops broker settings: holdings and account
+# captures do not need market data); the rest are planned by later work
+# (work order section 8) and accepted so one file serves every runtime version.
 RESERVED_TOP_KEYS = {"strategies", "market_data", "delivery", "market", "display"}
 _BROKER_KEYS = {"provider", "environment", "access", "account_alias", "endpoint", "credentials_file"}
 _EXECUTION_KEYS = {"enabled"}

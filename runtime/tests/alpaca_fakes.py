@@ -79,6 +79,59 @@ CLOCK = {"timestamp": "2026-12-06T11:00:00-05:00", "is_open": False,
          "next_open": "2026-12-07T09:30:00-05:00", "next_close": "2026-12-07T16:00:00-05:00"}
 
 
+# Market data (HERMES-04b). Times are fictional; FICTA/FICTB are not real symbols.
+BARS = {
+    "FICTA": [
+        {"t": "2026-12-01T05:00:00Z", "o": 12.30, "h": 12.9, "l": 12.1, "c": 12.5, "v": 1000, "n": 40, "vw": 12.44},
+        {"t": "2026-12-02T05:00:00Z", "o": 12.5, "h": 13.1, "l": 12.4, "c": 13.0, "v": 1500, "n": 55, "vw": 12.8},
+    ],
+    "FICTB": [
+        {"t": "2026-12-01T05:00:00Z", "o": 200, "h": 205, "l": 199, "c": 204, "v": 300, "n": 12, "vw": 202.5},
+    ],
+}
+LATEST_QUOTES = {
+    "FICTA": {"t": "2026-12-06T15:59:58Z", "bp": 12.98, "bs": 3, "ap": 13.02, "as": 2, "bx": "V", "ax": "V",
+              "c": ["R"], "z": "A"},
+}
+LATEST_BARS = {
+    "FICTA": {"t": "2026-12-06T15:59:00Z", "o": 13.0, "h": 13.05, "l": 12.97, "c": 13.01, "v": 120, "n": 4,
+              "vw": 13.0},
+}
+
+
+def bars_route(bars: dict | None = None, page_size: int | None = None):
+    """A /v2/stocks/bars handler that pages like Alpaca (next_page_token)."""
+    bars = BARS if bars is None else bars
+    flat = [(sym, row) for sym in sorted(bars) for row in bars[sym]]
+
+    def handler(query: dict) -> dict:
+        wanted = set(query.get("symbols", "").split(","))
+        rows = [(s, r) for s, r in flat if s in wanted]
+        size = page_size or int(query.get("limit", "10000"))
+        start = int(query.get("page_token") or 0)
+        chunk = rows[start:start + size]
+        out: dict = {}
+        for sym, row in chunk:
+            out.setdefault(sym, []).append(row)
+        token = str(start + size) if start + size < len(rows) else None
+        return {"bars": out, "next_page_token": token}
+
+    return handler
+
+
+def market_data_routes() -> dict:
+    return {
+        "/v2/stocks/bars": bars_route(),
+        "/v2/stocks/quotes/latest": lambda q: {"quotes": {s: LATEST_QUOTES[s] for s in q["symbols"].split(",")
+                                                          if s in LATEST_QUOTES}},
+        "/v2/stocks/bars/latest": lambda q: {"bars": {s: LATEST_BARS[s] for s in q["symbols"].split(",")
+                                                      if s in LATEST_BARS}},
+    }
+
+
+SIP_NOT_ENTITLED = (403, {"message": "subscription does not permit querying recent SIP data"})
+
+
 Handler = Callable[[dict], object]
 
 
@@ -111,6 +164,7 @@ class FakeAlpaca(BaseAdapter):
             "/v2/account/activities": ACTIVITIES,
             "/v2/calendar": CALENDAR,
             "/v2/clock": CLOCK,
+            **market_data_routes(),
         }
         self._queues: dict[str, list] = {}
         for path, route in (routes or {}).items():

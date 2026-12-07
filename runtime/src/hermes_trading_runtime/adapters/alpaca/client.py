@@ -142,7 +142,73 @@ def _retry_wait(retry_after: str | None, attempt: int) -> float:
     return min(float(2 ** (attempt - 1)), 30.0)
 
 
-class AlpacaObserver:
+class _GuardedReader:
+    """Retries and response parsing shared by the read-only clients.
+
+    Subclasses set ``_client`` (an SDK client whose session records into
+    ``_recorded``), ``_api_error``, ``_sleep`` and ``_max_attempts``.
+    """
+
+    _client: object
+    _api_error: type[Exception]
+    _recorded: list[RecordedResponse]
+    _sleep: Callable[[float], None]
+    _max_attempts: int
+
+    def _forbidden_kind(self, status: int, body: bytes) -> str:  # noqa: ARG002 - overridden
+        return "auth_failed"
+
+    def _sdk_client_for_tests(self):
+        """The private SDK client, for tests that prove the transport guard."""
+        return self._client
+
+    def _fetch(self, call: Callable[[], object]) -> Page:
+        for attempt in range(1, self._max_attempts + 1):
+            self._recorded.clear()
+            retry_after = None
+            try:
+                call()
+            except MutationRefused:
+                raise
+            except self._api_error:
+                rec = self._recorded[-1] if self._recorded else None
+                status = rec.status if rec else None
+                detail = _short(rec.body) if rec else "API error without a response"
+                if status in AUTH_STATUS:
+                    kind = self._forbidden_kind(status, rec.body if rec else b"")
+                    raise FetchError(kind, detail, status=status, attempts=attempt) from None
+                kind = RETRYABLE_STATUS.get(status)
+                if kind is None:
+                    raise FetchError("http_error", detail, status=status, attempts=attempt) from None
+                retry_after = rec.headers.get("Retry-After") if rec else None
+                error = FetchError(kind, detail, status=status, attempts=attempt)
+            except requests.RequestException as exc:
+                rec = self._recorded[-1] if self._recorded else None
+                if rec is not None and 200 <= rec.status < 300:
+                    raise FetchError("invalid_response", "response body is not JSON", status=rec.status, attempts=attempt) from None
+                error = FetchError("network", exc.__class__.__name__, attempts=attempt)
+            else:
+                return self._page(attempt)
+            if attempt == self._max_attempts:
+                raise error
+            self._sleep(_retry_wait(retry_after, attempt))
+        raise AssertionError("unreachable")
+
+    def _page(self, attempt: int) -> Page:
+        if not self._recorded:
+            raise FetchError("invalid_response", "no response was recorded", attempts=attempt)
+        rec = self._recorded[-1]
+        try:
+            data = json.loads(rec.body, parse_float=Decimal) if rec.body.strip() else None
+        except ValueError:
+            raise FetchError("invalid_response", "response body is not JSON", status=rec.status, attempts=attempt) from None
+        return Page(
+            path=rec.path, query=rec.query, status=rec.status, body=rec.body, data=data,
+            headers=rec.headers, received_at=rec.received_at, attempts=attempt,
+        )
+
+
+class AlpacaObserver(_GuardedReader):
     """Read-only Alpaca Trading API access. Public methods are the allowlist."""
 
     def __init__(
@@ -225,54 +291,4 @@ class AlpacaObserver:
 
     def clock(self) -> Page:
         return self._fetch(lambda: self._client.get_clock())
-
-    # -- internals --------------------------------------------------------
-
-    def _sdk_client_for_tests(self):
-        """The private SDK client, for tests that prove the transport guard."""
-        return self._client
-
-    def _fetch(self, call: Callable[[], object]) -> Page:
-        for attempt in range(1, self._max_attempts + 1):
-            self._recorded.clear()
-            retry_after = None
-            try:
-                call()
-            except MutationRefused:
-                raise
-            except self._api_error:
-                rec = self._recorded[-1] if self._recorded else None
-                status = rec.status if rec else None
-                detail = _short(rec.body) if rec else "API error without a response"
-                if status in AUTH_STATUS:
-                    raise FetchError("auth_failed", detail, status=status, attempts=attempt) from None
-                kind = RETRYABLE_STATUS.get(status)
-                if kind is None:
-                    raise FetchError("http_error", detail, status=status, attempts=attempt) from None
-                retry_after = rec.headers.get("Retry-After") if rec else None
-                error = FetchError(kind, detail, status=status, attempts=attempt)
-            except requests.RequestException as exc:
-                rec = self._recorded[-1] if self._recorded else None
-                if rec is not None and 200 <= rec.status < 300:
-                    raise FetchError("invalid_response", "response body is not JSON", status=rec.status, attempts=attempt) from None
-                error = FetchError("network", exc.__class__.__name__, attempts=attempt)
-            else:
-                return self._page(attempt)
-            if attempt == self._max_attempts:
-                raise error
-            self._sleep(_retry_wait(retry_after, attempt))
-        raise AssertionError("unreachable")
-
-    def _page(self, attempt: int) -> Page:
-        if not self._recorded:
-            raise FetchError("invalid_response", "no response was recorded", attempts=attempt)
-        rec = self._recorded[-1]
-        try:
-            data = json.loads(rec.body, parse_float=Decimal) if rec.body.strip() else None
-        except ValueError:
-            raise FetchError("invalid_response", "response body is not JSON", status=rec.status, attempts=attempt) from None
-        return Page(
-            path=rec.path, query=rec.query, status=rec.status, body=rec.body, data=data,
-            headers=rec.headers, received_at=rec.received_at, attempts=attempt,
-        )
 

@@ -339,6 +339,14 @@ def test_guard_refuses_everything_else_on_orders(method, path):
         check_request(method, f"https://{HOST}{path}", HOST)
 
 
+def test_guard_refuses_order_by_id_on_market_data_paths():
+    # The order-by-id read belongs to the trading allowlist only; a session
+    # built with the market data paths must not reach /v2/orders/{id}.
+    from hermes_trading_runtime.adapters.alpaca import MARKET_DATA_PATHS
+    with pytest.raises(MutationRefused):
+        check_request("GET", f"https://{HOST}/v2/orders/{OLD_ID}", HOST, MARKET_DATA_PATHS)
+
+
 def test_permanent_lookup_failure_does_not_freeze_the_cursor(state):
     # A 404 would fail on every retry: the cursor moves on, the id is carried forward.
     _, gone = live_then(None, activities=[FILL], order_route=(404, {"message": "order not found"}))

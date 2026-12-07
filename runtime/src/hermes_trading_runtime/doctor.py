@@ -8,16 +8,24 @@ doctor does not authorize order execution.
 from __future__ import annotations
 
 import importlib.metadata
+import json
 import os
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import MIN_PYTHON, PACKAGE_NAME, __version__, boundary, cts
 from .broker_config import BrokerConfigError, load_broker_settings
 from .doctor_status import Status  # re-exported: doctor.Status stays the public name
 from .market_calendar import CalendarContractError
+from .market_data_settings import (
+    FEED_PROFILES,
+    FEEDS,
+    MarketDataConfigError,
+    load_market_data_settings,
+)
 from .market_settings import (
     MarketConfigError,
     build_calendar_provider,
@@ -370,6 +378,106 @@ def _calendar_check(settings) -> Check:
     )
 
 
+ENTITLEMENT_MAX_AGE_DAYS = 7
+
+
+def _market_data_checks(env: Mapping[str, str]) -> list[Check]:
+    """Market data feed setting and the last saved entitlement check. Local files only.
+
+    Market data is never required for holdings, orders or account captures, so
+    nothing here is reported as failing when the feed is not set or not
+    entitled; only an invalid setting is an error.
+    """
+    try:
+        settings = load_market_data_settings(env)
+    except MarketDataConfigError as exc:
+        return [
+            Check("market_data", Status.ERROR, f"{exc}; account captures and holdings review do not read this section"),
+            Check("market_data_entitlement", Status.NOT_CONFIGURED, "skipped: market_data is invalid"),
+        ]
+    if settings.feed is None:
+        return [
+            Check(
+                "market_data",
+                Status.NOT_CONFIGURED,
+                "market_data.feed is not set: holdings review, orders and account captures work without it; "
+                f"VCP monitoring and bar captures stay off until a feed ({', '.join(FEEDS)}) is chosen "
+                f"[{settings.source}]",
+            ),
+            Check("market_data_entitlement", Status.NOT_CONFIGURED, "skipped: no feed configured"),
+        ]
+    note = FEED_PROFILES[settings.feed]["note"]
+    adjustment = "" if settings.adjustment else "; bars need market_data.adjustment (or --adjustment)"
+    checks = [Check("market_data", Status.OK, f"{settings.summary()}: {note}{adjustment} [{settings.source}]")]
+    checks.append(_entitlement_check(env, settings))
+    return checks
+
+
+def _owner_note(path: Path) -> str:
+    """Who owns an unreadable file, as far as this user can tell."""
+    try:
+        uid = path.stat().st_uid
+    except OSError:
+        return "not readable by this user (a directory on the way is closed; likely the broker adapter's)"
+    if uid == os.geteuid():
+        return "owned by this user but not readable (check its mode)"
+    try:
+        import pwd
+
+        who = pwd.getpwuid(uid).pw_name
+    except (ImportError, KeyError):
+        who = f"uid {uid}"
+    return f"owned by another user ({who}) and not readable here"
+
+
+def _entitlement_check(env: Mapping[str, str], settings) -> Check:  # noqa: ANN001 - MarketDataSettings
+    name = "market_data_entitlement"
+    how = "run `hermes-trading alpaca market-data check` as the broker adapter's user"
+    try:
+        state_dir = resolve_paths(env).state_dir
+    except PathConfigError as exc:
+        return Check(name, Status.NOT_CONFIGURED, f"skipped: {exc}")
+    path = state_dir / "raw" / "alpaca" / "market-data" / "entitlement.json"
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return Check(name, Status.NOT_CONFIGURED,
+                     f"feed {settings.feed} not checked yet in {state_dir}; {how}. Doctor reads no keys. "
+                     "The result is private to the user who ran the check: run doctor as that user to see it")
+    except PermissionError:
+        return Check(name, Status.WARN, f"{path} is {_owner_note(path)}; "
+                                        "run doctor as the user who ran the check to see the saved result")
+    except (OSError, ValueError) as exc:
+        return Check(name, Status.WARN, f"{path} is unreadable ({exc.__class__.__name__}); {how}")
+    if not isinstance(saved, dict):
+        return Check(name, Status.WARN, f"{path} is not a JSON object; {how}")
+    when = saved.get("checked_at") or "?"
+    if saved.get("feed") != settings.feed:
+        return Check(name, Status.WARN, f"last check ({when}) was for feed {saved.get('feed')!r}, "
+                                        f"the setting is now {settings.feed}; {how}")
+    age_days = None
+    try:
+        checked = datetime.fromisoformat(str(saved.get("checked_at")).replace("Z", "+00:00"))
+        if checked.tzinfo is not None:
+            age = (datetime.now(timezone.utc) - checked).total_seconds() / 86400
+            # More than 5 minutes in the future (beyond clock skew) is not a usable check time.
+            age_days = max(age, 0.0) if age >= -300 / 86400 else None
+    except (ValueError, TypeError):
+        pass
+    outcome = saved.get("outcome")
+    scope = f"latest bars on feed {settings.feed} ({saved.get('credentials_environment') or '?'} keys), checked {when}"
+    if outcome == "entitled":
+        stale = age_days is None or age_days > ENTITLEMENT_MAX_AGE_DAYS
+        detail = f"entitled to {scope}; Paper access is not proof of real-time SIP data"
+        return Check(name, Status.WARN if stale else Status.OK,
+                     detail + (f"; check time unknown or older than {ENTITLEMENT_MAX_AGE_DAYS} days, {how}"
+                               if stale else ""))
+    if outcome == "not_entitled":
+        return Check(name, Status.WARN, f"NOT entitled to {scope}; nothing falls back to another feed. "
+                                        "Change market_data.feed or the data subscription")
+    return Check(name, Status.WARN, f"last check did not settle it ({outcome}) for {scope}: {saved.get('detail')}")
+
+
 def _network_checks(network: bool, probes: Mapping[str, Probe]) -> list[Check]:
     if not network:
         return [Check("network", Status.NOT_CONFIGURED, "not requested; key-free mode (use --network)")]
@@ -414,6 +522,7 @@ def run_doctor(
     report.checks.extend(_capability_checks(checkout, cts_check.status))
     report.checks.extend(_broker_checks(env, root))
     report.checks.extend(_time_checks(env, root))
+    report.checks.extend(_market_data_checks(env))
     report.checks.extend(_network_checks(network, probes or {}))
     return report
 
