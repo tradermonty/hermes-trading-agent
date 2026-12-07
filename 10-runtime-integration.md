@@ -1045,6 +1045,11 @@ Broker records and theses stay separate: fills and orders live in the
 store, theses in trader-memory-core, and the link between them is the only
 join. `store trace fill:<id>` / `order:<id>` show the links; `store unlink`
 retracts a wrong one, and a call not yet applied goes back to `normalized`.
+Each source fill of a call is checked on its own: if any one of them is no
+longer linked to the call's thesis alone (unlinked, or linked to a second
+thesis), the whole call is held, even when its other fills still point at
+the thesis, and the hold reason names that fill. Drop the call and plan
+again to derive it from the current links, or restore the link.
 If the entry came from the wrong order, retract that link, link the
 right order, and `memory drop` the old call; the next `plan` derives the
 entry from the orders linked now. A call already applied
