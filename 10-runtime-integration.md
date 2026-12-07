@@ -1018,8 +1018,9 @@ it.
 - `matched` only when all three are present and equal, exactly one thesis
   is involved, every attributed fill is the source of an `applied` call, no
   call of the thesis is outstanding, no fill of that symbol is unassigned,
-  no order has a fill gap, and memory lists no other open thesis on the
-  ticker.
+  no order has a fill gap, no fill of that symbol rests on unsettled
+  conflicting broker data (see below), and memory lists no other open thesis
+  on the ticker.
 - `mismatch` when everything is present but the numbers differ. The
   differences are listed; an existing core holding shows up here rather
   than being dropped.
@@ -1032,12 +1033,55 @@ attributable, the positions may be out of date and the result is
 `unverifiable`.
 
 Symbols the broker holds with no managed thesis are listed as unmanaged
-holdings, not reconciled. trader-memory-core has no account binding or
+holdings, not reconciled. Every account with an attributable capture is
+included, also one with no fills in the capture window (for example an
+account of long-term holdings): its positions appear as unmanaged holdings,
+and are never tied to a thesis automatically. If such an account has no
+usable positions, a note says why; an account whose captures are all
+non-attributable gets a note too, and its holdings are not listed. Unmanaged holdings do not change the exit
+code: it stays 0 when every managed group is `matched`, and 1 when a group
+is not `matched` or there is no managed group. trader-memory-core has no account binding or
 complete export (CTS #493): the thesis-to-account association is the
 operator's link in the store, and the report says so every time. The
 `list --ticker` index is used only to find other open theses on the same
 ticker (which makes the result `unverifiable`), never as a complete
 snapshot of memory.
+
+### Conflicting broker data
+
+When the same fill id (or an order's parent) arrives again with different
+content, ingest keeps the first version in the fill row and the other in
+`conflicts`; both stay (`store trace capture:<id>` lists them). Until a
+person settles which one the broker really reported, nothing derived from
+that fill is sent to memory: `memory plan` derives no call from it and lists
+it as held, a call derived before the conflict arrived goes back to
+`normalized`, `memory apply` sends nothing for it, and `memory status` is
+`unverifiable` for its account and symbol.
+
+There is no separate command for the decision: record it as an operational
+event of kind `conflict-resolution`.
+
+```bash
+hermes-trading store event record --kind conflict-resolution --key settle-<fill_id> --file decision.json
+```
+
+```json
+{"conflict_kind": "fill", "identity": "alpaca/paper/<account_id>/<fill_id>",
+ "keep_sha256": "<kept_sha256>", "rejected_sha256": ["<seen_sha256>"], "by": "<person>"}
+```
+
+The hold reason quotes the identity and the hashes. A decision without `by`
+does not count. A decision covers only the versions it names: a version seen
+later holds the fill again. If several decisions cover every version, the
+one recorded last wins; to correct a decision, record a new one under a new
+key. Later sells of the same thesis wait while an earlier sell is held this
+way, so trims stay in order.
+
+Fill rows are immutable, so if the version to keep is not the stored one,
+the fill stays held: record it in trader-memory-core by hand, `memory drop`
+the call, and leave the link off the fill. That account and symbol then stay
+`unverifiable` in `memory status`; there is no "handled by hand" outcome
+yet.
 
 ### Correcting an association
 
