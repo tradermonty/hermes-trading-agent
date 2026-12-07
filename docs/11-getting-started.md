@@ -98,7 +98,7 @@ that is not confirmed.
 | Market calendar | `market_calendar` | `market.calendar.provider` | Not configured (sessions reported as degraded) |
 | Market data bars | `market_data` | `market_data.feed` | Not configured |
 | VCP shadow monitoring | `capability:vcp_intraday` | CTS `vcp-intraday-entry`, a feed, `strategies.vcp_intraday.enabled` | Not configured; Upstream pending once CTS is set |
-| Order execution | `broker_config` | not in this release | Refused (`execution.enabled: true` is an error) |
+| Order execution | `broker_config` | the separate execution component and its own policy file ([docs/12](12-paper-execution.md)); no broker sender in this release | Refused (`execution.enabled: true` is an error) |
 
 The capability names above come from the runtime (`CAPABILITIES` in
 `runtime/src/hermes_trading_runtime/doctor.py`). A test,

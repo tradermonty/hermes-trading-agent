@@ -127,7 +127,7 @@ def test_execute_access_without_enabled_execution_is_a_contradiction(env, tmp_pa
 @pytest.mark.parametrize("access", ["read", "execute"])
 def test_enabling_execution_is_refused_in_this_runtime(env, tmp_path, access):
     _config(env, tmp_path, {**FULL, "access": access}, execution={"enabled": True})
-    with pytest.raises(BrokerConfigError, match="not available"):
+    with pytest.raises(BrokerConfigError, match="never executes orders"):
         load_broker_settings(env)
 
 
