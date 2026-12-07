@@ -94,18 +94,51 @@ def set_stop_mode(ledger: ExecutionLedger, policy: ExecutionPolicy, mode: str, *
 
 
 def entry_costs(ledger: ExecutionLedger) -> dict[str, Decimal]:
-    """Average entry price per symbol over the filled entry shares the ledger attributes."""
+    """Average entry price per symbol of the shares still held (average cost of the current position).
+
+    Intents are walked in creation order. An exit lowers the shares at the
+    same average; when the position goes back to zero the basis starts over,
+    so a closed round trip never moves the stop of a later position. Entries
+    and exits of one symbol cannot overlap (an exit waits for every entry to be
+    final, and an active exit blocks new entries), so creation order is fill
+    order. A symbol is left out (its stop is then unchecked) when the basis
+    cannot be determined: an intent of the current position is in CONFLICT or
+    OPERATOR_CLOSED, a filled entry has no price, or the result does not match
+    ``ledger.holdings``.
+    """
     shares: dict[str, Decimal] = {}
     cost: dict[str, Decimal] = {}
+    unknown: set[str] = set()
     for row in ledger.intents():
-        if row["purpose"] != "entry" or row["status"] in _NOT_ATTRIBUTED:
-            continue
+        symbol = row["symbol"]
         qty = Decimal(row["filled_qty"] or "0")
-        if qty <= 0 or row["filled_avg_price"] is None:
+        if row["status"] in _NOT_ATTRIBUTED:
+            unknown.add(symbol)
             continue
-        shares[row["symbol"]] = shares.get(row["symbol"], Decimal(0)) + qty
-        cost[row["symbol"]] = cost.get(row["symbol"], Decimal(0)) + qty * Decimal(row["filled_avg_price"])
-    return {s: cost[s] / shares[s] for s in shares}
+        if qty <= 0:
+            continue
+        held = shares.get(symbol, Decimal(0))
+        if row["purpose"] == "entry":
+            if row["filled_avg_price"] is None:
+                unknown.add(symbol)
+                continue
+            shares[symbol] = held + qty
+            cost[symbol] = cost.get(symbol, Decimal(0)) + qty * Decimal(row["filled_avg_price"])
+        else:
+            remaining = held - qty
+            if remaining <= 0:
+                # Position closed: the next entry starts a new basis.
+                shares[symbol], cost[symbol] = Decimal(0), Decimal(0)
+                unknown.discard(symbol)
+            else:
+                cost[symbol] = cost[symbol] / held * remaining
+                shares[symbol] = remaining
+    holdings = ledger.holdings()
+    return {
+        s: cost[s] / shares[s]
+        for s in shares
+        if shares[s] > 0 and s not in unknown and holdings.get(s) == shares[s]
+    }
 
 
 def stop_price(policy: ExecutionPolicy, average_entry_price: Decimal) -> Decimal:

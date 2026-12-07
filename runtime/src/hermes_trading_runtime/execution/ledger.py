@@ -466,17 +466,23 @@ class ExecutionLedger:
     def holdings(self) -> dict[str, Decimal]:
         """Shares the ledger attributes to this component: filled entry shares less filled exit shares.
 
-        Intents in CONFLICT or OPERATOR_CLOSED are left out: the ledger no
+        Entries in CONFLICT or OPERATOR_CLOSED add nothing: the ledger no
         longer describes their orders, so their shares are the operator's.
+        Exits in those states still subtract what they last showed filled:
+        shares that may have been sold are never counted as held. A
+        negative result counts as zero.
         """
         held: dict[str, Decimal] = {}
-        rows = self.conn.execute(
-            "SELECT symbol, purpose, filled_qty FROM intents WHERE status NOT IN ('CONFLICT', 'OPERATOR_CLOSED')"
-        )
+        rows = self.conn.execute("SELECT symbol, purpose, status, filled_qty FROM intents")
         for r in rows:
             qty = Decimal(r["filled_qty"] or "0")
-            held[r["symbol"]] = held.get(r["symbol"], Decimal(0)) + (qty if r["purpose"] == "entry" else -qty)
-        return {s: q for s, q in held.items() if q != 0}
+            if r["purpose"] == "entry":
+                if r["status"] in ("CONFLICT", "OPERATOR_CLOSED"):
+                    continue
+                held[r["symbol"]] = held.get(r["symbol"], Decimal(0)) + qty
+            else:
+                held[r["symbol"]] = held.get(r["symbol"], Decimal(0)) - qty
+        return {s: q for s, q in held.items() if q > 0}
 
     def stop_mode(self) -> dict:
         """The current stop mode. A ledger with no change recorded is NORMAL."""

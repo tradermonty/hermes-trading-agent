@@ -284,6 +284,96 @@ def test_protective_stop_is_below_the_average_entry_price(ledger, policy, broker
     ]
 
 
+def _round_trip(ledger, policy, broker, buy_avg, sell_avg):
+    """Buy 10 AAPL, sell all 10 through an exit; the ledger then holds nothing."""
+    _held(ledger, policy, broker, avg=buy_avg)
+    intent = prepare_exit(ledger, policy, _exit_req(OPERATOR_EXIT), _exit_ctx(), now=LATER)
+    sent = send_prepared_exit(ledger, policy, intent["intent_id"], broker, _exit_ctx(), now=LATER)
+    broker.set_state(sent["broker_order_id"], **fill(broker.orders[sent["broker_order_id"]], "10", sell_avg))
+    reconcile_intents(ledger, broker, now=LATER)
+    assert ledger.holdings() == {}
+
+
+def test_a_closed_round_trip_does_not_move_the_stop_of_a_new_position(ledger, policy, broker):
+    from hermes_trading_runtime.execution.protection import entry_costs
+
+    _round_trip(ledger, policy, broker, buy_avg="200.00", sell_avg="99.90")
+    # A new position at 100: its stop is 95.00, not one from the 200 average of the closed trade.
+    later = LATER + timedelta(minutes=5)
+    again = request(request_id="req-2", authorization=authorization(request_id="req-2",
+                                                                    authorized_at=later - timedelta(minutes=1)))
+    ctx = _entry_ctx_later(account=replace(_account(held=None), observed_at=later - timedelta(seconds=5)))
+    ctx = replace(ctx, quote=Quote(symbol="AAPL", bid=Decimal("100.00"), ask=Decimal("100.05"),
+                                   as_of=later - timedelta(seconds=2)),
+                  reconciliation=replace(ctx.reconciliation, checked_at=later - timedelta(minutes=1)),
+                  discipline_gate=discipline_report(generated_at=(LATER - timedelta(minutes=5)).isoformat(),
+                                                    as_of=(LATER - timedelta(minutes=5)).isoformat()))
+    intent = prepare_entry(ledger, policy, again, ctx, now=later)
+    sent = send_prepared(ledger, policy, intent["intent_id"], broker, ctx, now=later)
+    broker.set_state(sent["broker_order_id"], **fill(broker.orders[sent["broker_order_id"]], "10", "100.00"))
+    reconcile_intents(ledger, broker, now=later)
+    assert entry_costs(ledger) == {"AAPL": Decimal("100.00")}
+    report = check_protection(ledger, policy, _account(price=Decimal("100")), now=LATER)
+    assert report.protective_stops == []
+    with pytest.raises(ExitRefused, match="is not reached"):
+        prepare_exit(ledger, policy, _exit_req(PROTECTIVE_STOP, auth=None, request_id="exit-9"), _exit_ctx(),
+                     now=LATER)
+
+
+def test_a_partial_exit_keeps_the_average_entry_price(ledger, policy, broker):
+    from hermes_trading_runtime.execution.protection import entry_costs
+
+    _held(ledger, policy, broker, avg="100.00")
+    intent = prepare_exit(ledger, policy, _exit_req(OPERATOR_EXIT, qty=4), _exit_ctx(), now=LATER)
+    sent = send_prepared_exit(ledger, policy, intent["intent_id"], broker, _exit_ctx(), now=LATER)
+    broker.set_state(sent["broker_order_id"], **fill(broker.orders[sent["broker_order_id"]], "4", "99.90"))
+    reconcile_intents(ledger, broker, now=LATER)
+    assert ledger.holdings() == {"AAPL": Decimal("6")}
+    assert entry_costs(ledger) == {"AAPL": Decimal("100.00")}
+
+
+def test_a_conflicting_exit_still_counts_its_fill_as_sold_and_leaves_the_stop_unchecked(ledger, policy, broker):
+    from hermes_trading_runtime.execution.protection import entry_costs
+
+    _held(ledger, policy, broker)
+    intent = prepare_exit(ledger, policy, _exit_req(), _exit_ctx(), now=LATER)
+    sent = send_prepared_exit(ledger, policy, intent["intent_id"], broker, _exit_ctx(), now=LATER)
+    broker.set_state(sent["broker_order_id"], **fill(broker.orders[sent["broker_order_id"]], "3", "99.85"))
+    reconcile_intents(ledger, broker, now=LATER)
+    broker.set_state(sent["broker_order_id"], qty="20")  # the broker order no longer matches the intent
+    reconcile_intents(ledger, broker, now=LATER)
+    assert ledger.intent(intent["intent_id"])["status"] == "CONFLICT"
+    assert ledger.holdings() == {"AAPL": Decimal("7")}  # the 3 shares sold stay subtracted
+    assert entry_costs(ledger) == {}
+    report = check_protection(ledger, policy, _account(held=Decimal("7")), now=LATER)
+    assert report.unchecked == ["AAPL: no filled entry price in the ledger"]
+    plan = plan_exits(ledger, policy, _account(held=Decimal("7")), None, now=LATER)
+    assert plan.exits == [] and "already CONFLICT" in plan.blocked[0]
+
+
+def test_a_foreign_open_order_on_the_symbol_blocks_the_exit(ledger, policy, broker):
+    _held(ledger, policy, broker)
+    acct = _account(open_order_symbols=frozenset({"AAPL"}))  # e.g. a sell placed by hand at the broker
+    with pytest.raises(ExitRefused, match="an open broker order exists for AAPL"):
+        prepare_exit(ledger, policy, _exit_req(), _exit_ctx(account=acct), now=LATER)
+    plan = plan_exits(ledger, policy, acct, read_exit_report(_report(), evaluated_at=LATER), now=LATER)
+    assert plan.exits == [] and "open broker order" in plan.blocked[0]
+    # Also re-checked at send time.
+    intent = prepare_exit(ledger, policy, _exit_req(), _exit_ctx(), now=LATER)
+    with pytest.raises(ExitRefused, match="open broker order"):
+        send_prepared_exit(ledger, policy, intent["intent_id"], broker, _exit_ctx(account=acct), now=LATER)
+    assert [o for o in broker.submitted if o.side == "sell"] == []
+
+
+def test_a_protective_exit_is_not_sent_once_the_price_recovers(ledger, policy, broker):
+    _held(ledger, policy, broker, avg="100.00")
+    low = _exit_ctx(account=_account(price=Decimal("94")), quote=_quote(bid="94.00", ask="94.05"))
+    intent = prepare_exit(ledger, policy, _exit_req(PROTECTIVE_STOP, price="93.90", auth=None), low, now=LATER)
+    with pytest.raises(ExitRefused, match="is not reached"):
+        send_prepared_exit(ledger, policy, intent["intent_id"], broker, _exit_ctx(), now=LATER)
+    assert [o for o in broker.submitted if o.side == "sell"] == []
+
+
 # -- the empty journal is not evidence of a healthy account ------------------------
 
 

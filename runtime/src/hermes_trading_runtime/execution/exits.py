@@ -215,6 +215,16 @@ def _blocking_intents(ledger: ExecutionLedger, symbol: str, exclude: str | None 
     return found
 
 
+def _open_order_block(account: AccountView | None, symbol: str) -> list[str]:
+    """A broker order already working on the symbol. Our own intents for it are blocked separately,
+    and an exit is prepared only when none of ours is active, so any open order here is another one
+    (for example a sell the operator placed by hand) that could cover the same shares."""
+    if account is not None and symbol in account.open_order_symbols:
+        return [f"an open broker order exists for {symbol}; two working sells could cover the same shares. "
+                "Settle it at the broker and reconcile first"]
+    return []
+
+
 def plan_exits(ledger: ExecutionLedger, policy: ExecutionPolicy, account: AccountView | None,
                report: ExitReport | None, *, now: datetime) -> ExitPlan:
     """What could be exited now. Proposals only: nothing is prepared or sent."""
@@ -232,7 +242,7 @@ def plan_exits(ledger: ExecutionLedger, policy: ExecutionPolicy, account: Accoun
         if mode == FROZEN:
             plan.blocked.append(f"{symbol}: stop mode FROZEN; this component sends nothing")
             continue
-        blockers = _blocking_intents(ledger, symbol)
+        blockers = _blocking_intents(ledger, symbol) or _open_order_block(account, symbol)
         if blockers:
             plan.blocked.append(f"{symbol}: " + "; ".join(blockers))
             continue
@@ -322,6 +332,7 @@ def evaluate_exit(ledger: ExecutionLedger, policy: ExecutionPolicy, req: ExitReq
     if mismatch:
         out.notes.append(mismatch)
     out.reasons.extend(_blocking_intents(ledger, req.symbol, exclude))
+    out.reasons.extend(_open_order_block(ctx.account, req.symbol))
     if req.reason == PROTECTIVE_STOP:
         average = entry_costs(ledger).get(req.symbol)
         if average is None:

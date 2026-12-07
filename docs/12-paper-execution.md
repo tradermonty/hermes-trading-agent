@@ -419,10 +419,14 @@ account is healthy, and a `TRADING_ALLOWED` breaker does not clear a broker
 breach.
 
 The same check lists **protective stops**: for each symbol the ledger holds,
-the stop is `protective_stop_bps` below the average entry price of the filled
-entry shares (rounded down to the tick). A position whose broker price
-(market value / quantity) is at or below it is listed; a position without a
-price or an entry price is listed as unchecked.
+the stop is `protective_stop_bps` below the average entry price of the shares
+still held (rounded down to the tick). The average is the average cost of the
+current position: a partial exit keeps it, and once a position is closed the
+next entry starts a new basis, so a closed round trip never moves the stop of
+a later position. A position whose broker price (market value / quantity) is
+at or below the stop is listed. A position without a price, or whose basis
+cannot be determined (an intent of it in CONFLICT or OPERATOR_CLOSED, a fill
+without a price), is listed as unchecked and gets no protective exit.
 
 ### Exits
 
@@ -452,7 +456,7 @@ Checks for an exit (prepare and send):
 | Authorization | CTS (`cts_exit`) and operator (`operator`) exits: missing, unlisted, not covering this exact sell, or expired. A `protective_stop` exit needs none, but its stop must hold on the broker price and the fresh bid |
 | Account view, quote | as for an entry; the limit may not be more than `max_limit_below_bid_bps` below the bid |
 | Quantity | more than the whole shares both attributed by the ledger and held at the broker (the smaller of the two) |
-| Working orders | an entry intent for the symbol is PREPARED, unsettled or in CONFLICT (cancel it and reconcile until final first), or another exit for it is active |
+| Working orders | an entry intent for the symbol is PREPARED, unsettled or in CONFLICT (cancel it and reconcile until final first), another exit for it is active, or the account view shows an open broker order for it (for example a sell placed by hand: two working sells could cover the same shares) |
 | CTS report | for `cts_exit`: missing, stale, or this symbol's decision is not `SELL` |
 
 Exits do not wait for the pre-trade discipline gate or the circuit breaker
@@ -462,7 +466,10 @@ the quantity is already bounded by both the ledger and the broker.
 ### Partial holdings
 
 The ledger attributes shares per symbol: filled entry shares minus filled
-exit shares, leaving out intents in CONFLICT or OPERATOR_CLOSED. A partial
+exit shares. Entries in CONFLICT or OPERATOR_CLOSED add nothing (the ledger
+no longer describes their orders); exits in those states still subtract the
+fill they last showed, so shares that may have been sold are never counted
+as held. A partial
 entry fill is held; to exit it while the rest of the buy order works, cancel
 the entry (`cancel_intent`), reconcile until it is CANCELED, then exit the
 filled shares. A partial exit fill lowers the holding by the shares sold.
@@ -495,9 +502,13 @@ ledger, so they survive a restart.
 - **The caller builds the account view.** `last_equity` and market values
   must come from the broker account and positions; building them from Alpaca
   is still open.
-- **Average entry price** is the average over filled entry shares in the
-  ledger; exits do not change it, and shares outside the ledger are not part
-  of it.
+- **Average entry price** is the average cost of the ledger's current
+  position; shares outside the ledger are not part of it. It is computed in
+  intent creation order, which is fill order because an exit waits for every
+  entry of the symbol to be final and an active exit blocks new entries.
+- **The exit report's figures are not cross-checked.** Its `qty`, entry and
+  current prices are not compared with the ledger or the broker; the quantity
+  sold always comes from the ledger and the broker, never from the report.
 - **exit-manager has no time field.** Freshness rests on the `evaluated_at`
   the caller passes. A CTS-side timestamp would be a contract request to CTS
   (not made here).
