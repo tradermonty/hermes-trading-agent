@@ -14,6 +14,7 @@ so captures keep exactly what Alpaca returned.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -33,6 +34,10 @@ ALLOWED_GET_PATHS = frozenset(
         "/v2/clock",
     }
 )
+# One order read by its id (GET only, a lower-case or upper-case UUID, no
+# further path segment). Cancel and replace use the same path with DELETE /
+# PATCH, which the GET-only rule above refuses first.
+ORDER_BY_ID_PATH = re.compile(r"^/v2/orders/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 # (connect, read) seconds for every request.
 DEFAULT_TIMEOUT = (10, 30)
 # Response headers kept with a capture (no auth material is ever in them).
@@ -69,7 +74,10 @@ def check_request(method: str | None, url: str | None, host: str,
         raise MutationRefused(f"GET {parts.scheme}://{parts.netloc} refused: only https://{host} is allowed")
     if parts.username or parts.password:
         raise MutationRefused("credentials in the URL are refused")
-    if parts.path not in allowed_paths:
+    # A read of one order by id is allowed only where the order list is
+    # (the trading allowlist), never on the market data host's paths.
+    order_by_id = "/v2/orders" in allowed_paths and ORDER_BY_ID_PATH.fullmatch(parts.path)
+    if parts.path not in allowed_paths and not order_by_id:
         raise MutationRefused(f"GET {parts.path} refused: not in the read allowlist")
     if query_check is not None:
         parsed = parse_qs(parts.query, keep_blank_values=True)

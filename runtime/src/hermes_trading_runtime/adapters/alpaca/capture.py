@@ -11,6 +11,15 @@ A capture is a sequence of GETs over a time window, not an atomic snapshot:
 the manifest records when each response arrived. ``complete`` is true only
 when every requested operation finished every page and the account did not
 change between the first and the last account read.
+
+Orders are listed twice: everything submitted within ``orders_days``, and
+everything still open however old. An old GTC order that fills, is canceled
+or expires in between drops out of both lists, so the capture then reads
+by id every order that (a) the store or the previous capture last saw as
+not final and neither list returned, or (b) a fill in this capture refers
+to and no list returned as final. A failed lookup leaves the orders
+operation incomplete, and when the order came from a fill the activities
+cursor stays put so the next capture sees the fill again.
 """
 from __future__ import annotations
 
@@ -19,12 +28,14 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from ... import __version__
@@ -139,6 +150,13 @@ def _op_record() -> dict:
         "empty": None, "pages": 0, "attempts": 0, "first_observed_at": None, "last_observed_at": None,
         "params": {}, "error": None,
     }
+
+
+ORDER_BY_ID_LABEL = "orders-by-id"
+# Failures worth reading the same fills again for (see _fill_orders_unresolved).
+TRANSIENT_KINDS = frozenset({"network", "rate_limited", "server_error"})
+# How many earlier capture directories to look through for the last orders read.
+PREVIOUS_CAPTURE_SCAN = 50
 
 
 class _Capture:
@@ -364,6 +382,193 @@ def _run_operation(cap: _Capture, observer: AlpacaObserver, op: str, cursor: dic
         record["cursor_after"] = last or record["cursor_before"]
 
 
+def _stored_open_orders(state_dir: Path, settings: BrokerSettings, account_id: str) -> tuple[set[str], str]:
+    """Order ids the store last saw as not final for this account, read only.
+
+    Returns the ids and how the store was read: ``read``, ``absent`` (no
+    store yet) or ``unreadable`` (for example a store owned by another OS
+    user when the capture runs as the broker adapter's user, or a store
+    locked for longer than the timeout). The previous capture's manifest is
+    the second source, so ``unreadable`` loses nothing that capture tracked.
+    """
+    from ...store import STORE_FILE
+
+    path = state_dir / "runs" / STORE_FILE
+    final = sorted(FINAL_ORDER_STATES)
+    try:
+        # os.stat, not Path.is_file(): the latter hides PermissionError on
+        # Python 3.14 and raises it before; both must read as "unreadable".
+        os.stat(path)
+    except FileNotFoundError:
+        return set(), "absent"
+    except OSError:
+        return set(), "unreadable"
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+        try:
+            rows = conn.execute(
+                "SELECT order_id FROM orders WHERE provider = ? AND environment = ? AND account_id = ? "
+                f"AND (status IS NULL OR status NOT IN ({', '.join('?' * len(final))}))",
+                (settings.provider, settings.environment, account_id, *final)).fetchall()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        return set(), "unreadable"
+    return {r[0] for r in rows if isinstance(r[0], str) and r[0]}, "read"
+
+
+def _tracked_in(manifest: dict) -> set[str]:
+    """Orders a capture left open or could not resolve: its unresolved orders plus by-id ids it did not read."""
+    ids = {o.get("id") for o in (manifest.get("summary") or {}).get("unresolved_orders") or [] if isinstance(o, dict)}
+    by_id = ((manifest.get("operations") or {}).get("orders") or {}).get("by_id") or {}
+    ids.update(by_id.get("unresolved") or [])
+    return {i for i in ids if isinstance(i, str) and i}
+
+
+def _previous_open_orders(cap: _Capture, account_id: str) -> tuple[set[str], str | None]:
+    """Tracked order ids from the latest earlier capture of this account whose order lists read completely.
+
+    Capture ids start with the UTC start time, so name order is time order.
+    A capture whose lists completed but whose by-id reads failed still
+    counts: the ids it could not read are carried forward, not lost.
+    """
+    captures = cap.root / "captures"
+    try:
+        names = sorted((d.name for d in captures.iterdir() if d.is_dir() and d.name != cap.capture_id), reverse=True)
+    except OSError:
+        return set(), None
+    for name in names[:PREVIOUS_CAPTURE_SCAN]:
+        try:
+            manifest = json.loads((captures / name / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(manifest, dict):
+            continue
+        account = manifest.get("account") or {}
+        orders = (manifest.get("operations") or {}).get("orders") or {}
+        lists_complete = orders.get("lists_complete", orders.get("complete"))
+        if (manifest.get("provider") != cap.settings.provider or manifest.get("environment") != cap.settings.environment
+                or account.get("account_id") != account_id
+                or (account.get("recheck") or {}).get("account_id") != account_id or not lists_complete):
+            continue
+        return _tracked_in(manifest), name
+    return set(), None
+
+
+def _read_orders_by_id(cap: _Capture, observer: AlpacaObserver, state_dir: Path, account_id: str) -> None:
+    """Read by id the tracked orders the order lists did not settle (see the module docstring).
+
+    Store and previous-capture ids are read when neither list returned them.
+    An order a fill in this capture refers to is read unless a list returned
+    it final, or open with a ``filled_qty`` at least the sum of this
+    capture's fills for it: an open copy below that predates the fill.
+    """
+    record = cap.manifest["operations"]["orders"]
+    lists_complete = bool(record["complete"])
+    record["lists_complete"] = lists_complete
+    merged: dict = cap.rows["orders"]
+    listed = _flatten_orders(list(merged.values()))
+    seen = {o.get("id") for o in listed}
+    fill_rows = [a for a in (cap.rows.get("activities") or {}).values()
+                 if isinstance(a, dict) and a.get("activity_type") == "FILL"]
+    fills = [a.get("order_id") for a in fill_rows]
+    # A listed copy settles a fill's order when it is final, or when its
+    # cumulative filled_qty already covers the largest cumulative quantity
+    # (cum_qty) any of this capture's fills reports for the order. A fill
+    # without a readable cum_qty settles nothing: the order is read by id.
+    fill_cum: dict[object, Decimal] = {}
+    for a in fill_rows:
+        try:
+            cum = Decimal(str(a.get("cum_qty")))
+            if not cum.is_finite():
+                raise ValueError
+        except (InvalidOperation, ValueError):
+            cum = Decimal("Infinity")
+        fill_cum[a.get("order_id")] = max(fill_cum.get(a.get("order_id"), Decimal(0)), cum)
+    settled_by_list = set()
+    for o in listed:
+        if o.get("status") in FINAL_ORDER_STATES:
+            settled_by_list.add(o.get("id"))
+            continue
+        try:
+            if Decimal(str(o.get("filled_qty"))) >= fill_cum.get(o.get("id"), Decimal(0)):
+                settled_by_list.add(o.get("id"))
+        except (InvalidOperation, ValueError):
+            pass
+    sources: dict[str, set[str]] = {}
+    stored, store_state = _stored_open_orders(state_dir, cap.settings, account_id)
+    previous, previous_capture = _previous_open_orders(cap, account_id)
+    for source, ids, settled in (("store", stored, seen), ("previous_capture", previous, seen),
+                                 ("fill", fills, settled_by_list)):
+        for oid in ids:
+            if isinstance(oid, str) and oid and oid not in settled:
+                sources.setdefault(oid, set()).add(source)
+    requested = sorted(sources)
+    by_id = {
+        "requested": requested, "sources": {oid: sorted(sources[oid]) for oid in requested},
+        "store": store_state, "previous_capture": previous_capture, "read": [], "failed": [],
+        "skipped": None, "unresolved": [],
+    }
+    record["by_id"] = by_id
+    if not lists_complete:
+        # The capture is already partial; without complete lists, "not listed"
+        # means nothing. Keep the ids so the next capture reads them.
+        if requested:
+            by_id["skipped"] = "the order lists did not read completely"
+        by_id["unresolved"] = requested
+        by_id["retry_with_fill"] = (record.get("error") or {}).get("kind") in TRANSIENT_KINDS
+        return
+    for index, oid in enumerate(requested, start=1):
+        try:
+            page = observer.order(oid)
+            record["attempts"] += page.attempts
+            record["last_observed_at"] = _iso(page.received_at)
+            if not isinstance(page.data, dict) or page.data.get("id") != oid:
+                # Kept as raw evidence under a label ingest does not read.
+                cap.save(ORDER_BY_ID_LABEL + "-rejected", index, page)
+                raise FetchError("invalid_response", f"GET order {oid} returned another or no order", status=page.status)
+            cap.save(ORDER_BY_ID_LABEL, index, page)
+        except FetchError as exc:
+            if exc.kind != "invalid_response":
+                record["attempts"] += exc.attempts
+            by_id["failed"].append({"order_id": oid, "error": exc.to_dict()})
+            continue
+        except ValueError as exc:  # the SDK refuses an id that is not a UUID before sending anything
+            error = FetchError("invalid_order_id", str(exc)[:160]).to_dict()
+            by_id["failed"].append({"order_id": oid, "error": error})
+            continue
+        merged[oid] = page.data
+        by_id["read"].append(oid)
+    by_id["unresolved"] = [f["order_id"] for f in by_id["failed"]]
+    by_id["retry_with_fill"] = any(f["error"]["kind"] in TRANSIENT_KINDS for f in by_id["failed"]
+                                   if "fill" in by_id["sources"].get(f["order_id"], []))
+    record["records"] = len(merged)
+    if by_id["failed"]:
+        record.update(status="partial", complete=False, empty=None)
+        record["error"] = record["error"] or {
+            "kind": "order_lookup_failed", "http_status": None, "attempts": len(by_id["failed"]),
+            "detail": f"{len(by_id['failed'])} order(s) could not be read by id; their final state is unknown",
+        }
+    else:
+        record["empty"] = record["records"] == 0
+
+
+def _fill_orders_unresolved(cap: _Capture) -> bool:
+    """True when an order a fill in this capture refers to could not be read for a passing reason.
+
+    The activities cursor then stays where it was: the next capture reads
+    the fill again, and with it the order id to look up. Only transient
+    failures (network, rate limit, server error) hold it; a 404, a refused
+    id or a lasting list failure would hold it forever. Those ids are still
+    listed as unresolved, carried to the next capture and retried there,
+    and the capture stays ``partial`` while they fail.
+    """
+    by_id = (cap.manifest["operations"].get("orders") or {}).get("by_id") or {}
+    sources = by_id.get("sources") or {}
+    return bool(by_id.get("retry_with_fill")) and any(
+        "fill" in sources.get(oid, []) for oid in by_id.get("unresolved") or [])
+
+
 def _account_fields(page: Page) -> dict:
     data = page.data
     if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not data["id"]:
@@ -499,6 +704,8 @@ def _capture(cap: _Capture, observer: AlpacaObserver, state_dir: Path) -> Captur
     cursor = _read_json(cpath, {}) or {}
     for op in cap.options.operations:
         _run_operation(cap, observer, op, cursor)
+    if "orders" in cap.rows:
+        _read_orders_by_id(cap, observer, state_dir, account_id)
 
     mismatch = False
     try:
@@ -526,7 +733,8 @@ def _capture(cap: _Capture, observer: AlpacaObserver, state_dir: Path) -> Captur
     cap.manifest["complete"] = status == "complete"
 
     acts = cap.manifest["operations"].get("activities")
-    advance = not mismatch and recheck_ok and acts is not None and acts["complete"]
+    advance = (not mismatch and recheck_ok and acts is not None and acts["complete"]
+               and not _fill_orders_unresolved(cap))
     cursor_after = acts.get("cursor_after") if advance else None
     # Manifest first, cursor second: a failure in between only means the next
     # capture re-reads activities, never that it skips them.
