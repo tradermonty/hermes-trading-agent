@@ -275,10 +275,14 @@ class ShadowRunner:
         started = self.clock()
         base = {"mode": "live", "started_at": self.store.ts(started)}
 
+        # The recheck runs inside the 90 s budget: keep it cheap (revision and
+        # git status; leave the dependency probe to start and doctor).
         current = self.recheck() if self.recheck else self.availability
         if not current.enabled:
+            # A check that could not run is recorded and retried next poll; a
+            # known cause (dirty pin, setting off) ends the session.
             return self._record_local(session_id, base, "hermes_check", "CAPABILITY_UNAVAILABLE",
-                                      current.capability.value, current.reason, end=True)
+                                      current.capability.value, current.reason, end=not current.transient)
         if (current.cts_revision or "") != row["cts_revision"]:
             return self._record_local(session_id, base, "hermes_check", "CTS_REVISION_CHANGED",
                                       "REVISION_CHANGED",
@@ -306,25 +310,39 @@ class ShadowRunner:
         snapshot_sha = hashlib.sha256(json.dumps(pre.snapshot, sort_keys=True).encode()).hexdigest()
         claim_dir = store_dir(self.store.state_dir) / "claims"
         claim_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        outcome = self.evaluator.evaluate(pre.snapshot, mode="live", planner=Path(row["planner_path"]),
-                                          screener=Path(row["screener_path"]), claim_dir=claim_dir)
+        try:
+            outcome = self.evaluator.evaluate(pre.snapshot, mode="live", planner=Path(row["planner_path"]),
+                                              screener=Path(row["screener_path"]), claim_dir=claim_dir)
+        except Exception as exc:  # noqa: BLE001 - recorded, never silently dropped
+            return self._record_local(
+                session_id, base, "hermes_error", "CLI_ERROR", type(exc).__name__,
+                f"{exc}"[:400] + "; CTS claim state unknown (LOST_ALERT_SUSPECTED if a DUPLICATE follows)")
         decided = self.clock()  # after the judge: its run time counts against the budget
         result = outcome.result if isinstance(outcome.result, dict) else {"status": "INVALID_OUTPUT"}
         cts_status, cts_reason = str(result.get("status")), result.get("reason")
         status, reason, origin, note = cts_status, cts_reason, "cts", None
         notify = is_notification_candidate(result, mode="live")
 
-        signal_start = result.get("signal_start")
-        confirm_close = None
-        try:
-            if result.get("signal_close_at"):
-                confirm_close = _parse(result["signal_close_at"])
-            if signal_start is not None:
-                signal_start = _parse(signal_start).isoformat()
-        except (TypeError, ValueError) as exc:
-            notify, signal_start, confirm_close = False, None, None
-            status, reason, origin = "INVALID_OUTPUT", "MALFORMED_CTS_RESULT", "hermes_error"
-            note = f"{type(exc).__name__}: {exc}"[:500]
+        # Parse each signal time on its own, so a valid signal_start survives a
+        # broken signal_close_at (it names the CTS claim on later polls).
+        signal_start, confirm_close, problems = None, None, []
+        for key in ("signal_start", "signal_close_at"):
+            if result.get(key) is None:
+                continue
+            try:
+                parsed = _parse(result[key])
+            except (TypeError, ValueError) as exc:
+                problems.append(f"{key}: {type(exc).__name__}: {exc}")
+                continue
+            if key == "signal_start":
+                signal_start = parsed.isoformat()
+            else:
+                confirm_close = parsed
+        if problems:
+            notify = False
+            note = "; ".join(problems)[:500]
+            if cts_status not in TERMINAL:  # a terminal verdict still ends the session below
+                status, reason, origin = "INVALID_OUTPUT", "MALFORMED_CTS_RESULT", "hermes_error"
         if notify and (confirm_close is None or signal_start is None):
             notify, status, reason, origin = False, "INVALID_OUTPUT", "ALERT_WITHOUT_SIGNAL_TIME", "hermes_error"
         latency = (decided - confirm_close).total_seconds() if confirm_close else None
@@ -371,7 +389,7 @@ class ShadowRunner:
             end_reason = "ALERT_ISSUED"
         elif status in TERMINAL or status == "PLAN_MISMATCH":
             end_reason = status
-        self.store.record_evaluation(session_id, {
+        saved = self.store.record_evaluation(session_id, {
             **base, "origin": origin, "status": status, "reason": reason, "note": note,
             "cts_status": cts_status, "cts_reason": cts_reason, "signal_start": signal_start,
             "decided_at": self.store.ts(decided),
@@ -379,7 +397,8 @@ class ShadowRunner:
             "decision_latency_seconds": latency, "notify_candidate": int(notify), "exit_code": outcome.exit_code,
             "snapshot_sha256": snapshot_sha, "result_json": json.dumps(result, sort_keys=True, default=str),
         }, alert=alert, end_reason=end_reason)
-        return PollOutcome(status=status, event_id=event_id if notify else None)
+        # The store may have dropped the alert (session stopped mid-poll).
+        return PollOutcome(status=saved["status"], event_id=event_id if saved["alert_kept"] else None)
 
     # -- outbox ------------------------------------------------------------
 

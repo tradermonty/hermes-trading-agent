@@ -131,9 +131,11 @@ class ShadowStore:
         self.dir.mkdir(mode=0o700, exist_ok=True)
         os.chmod(self.dir, 0o700)
         self.path = self.dir / STORE_FILE
-        if not self.path.exists():
+        try:
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             os.close(fd)
+        except FileExistsError:
+            pass  # already there, or another first opener created it a moment ago
         self.conn = sqlite3.connect(self.path, isolation_level=None, timeout=10.0)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
@@ -213,17 +215,22 @@ class ShadowStore:
         db.execute(f"INSERT INTO alerts ({names}) VALUES ({marks})", list(row.values()))
 
     def record_evaluation(self, session_id: str, evaluation: dict, alert: dict | None = None,
-                          end_reason: str | None = None) -> str:
-        """Evaluation, its alert (if any) and a session end: all or nothing."""
+                          end_reason: str | None = None) -> dict:
+        """Evaluation, its alert (if any) and a session end: all or nothing.
+
+        Returns ``{"eval_id", "status", "alert_kept"}``. A session stopped
+        while the poll ran keeps the evaluation, gets no alert, and the
+        evaluation's status becomes ``SESSION_ENDED_DURING_POLL``.
+        """
         eval_id = f"vcpe-{uuid.uuid4().hex[:16]}"
         with self.tx() as db:
             state = db.execute("SELECT state FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
             if state is None:
                 raise ShadowStoreError(f"no session {session_id}")
             if state["state"] != "ACTIVE" and alert is not None:
-                # Stopped while this poll ran: keep the evaluation, raise no alert.
                 alert = None
-                evaluation = {**evaluation, "notify_candidate": 0,
+                evaluation = {**evaluation, "notify_candidate": 0, "status": "SESSION_ENDED_DURING_POLL",
+                              "origin": "hermes_check",
                               "note": "; ".join(filter(None, [evaluation.get("note"),
                                                               "SESSION_ENDED_DURING_POLL: no alert raised"]))}
             seq = db.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM evaluations WHERE session_id = ?",
@@ -237,7 +244,7 @@ class ShadowStore:
                                    state_at=now, **alert)
             if end_reason:
                 self.end_session(session_id, end_reason, db)
-        return eval_id
+        return {"eval_id": eval_id, "status": evaluation.get("status"), "alert_kept": alert is not None}
 
     def evaluations(self, session_id: str) -> list[dict]:
         rows = self.conn.execute("SELECT * FROM evaluations WHERE session_id = ? ORDER BY seq", (session_id,))

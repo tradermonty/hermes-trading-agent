@@ -124,8 +124,28 @@ def test_local_changes_reads_git(tmp_path):
     subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.invalid", "-c", "user.name=t",
                     "commit", "-qm", "x"], check=True)
     assert local_changes(repo) is False
+    cache = repo / CLI_RELPATH.parent / "__pycache__"
+    cache.mkdir()
+    (cache / "x.cpython-314.pyc").write_bytes(b"\0")
+    assert local_changes(repo) is False  # bytecode from running the judge is not a local change
     (repo / CLI_RELPATH).write_text("# edited\n")
     assert local_changes(repo) is True
+
+
+def test_probe_that_cannot_run_is_transient(tmp_path):
+    from hermes_trading_runtime.vcp.contract import judge_dependency_missing
+
+    co = _checkout(tmp_path / "c", with_skill=True)
+    msg = judge_dependency_missing(str(tmp_path / "no-such-python"))
+    av = check_availability(co, _lock(), _settings(), feed_configured=True, changed=lambda p: False,
+                            missing_dependency=lambda: msg)
+    assert av.capability is Capability.NOT_CONFIGURED and av.transient
+    git_unknown = check_availability(co, _lock(), _settings(), feed_configured=True, changed=lambda p: None,
+                                     missing_dependency=lambda: None)
+    assert git_unknown.transient
+    dirty = check_availability(co, _lock(), _settings(), feed_configured=True, changed=lambda p: True,
+                               missing_dependency=lambda: None)
+    assert not dirty.transient
 
 
 def test_available_only_with_pinned_skill_enabled_and_feed(tmp_path):

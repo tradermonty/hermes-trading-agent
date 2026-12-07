@@ -472,6 +472,52 @@ def test_capability_lost_mid_session_stops_the_session(tmp_path):
     runner.recheck = lambda: Availability(Capability.UNPINNED, "dirty", PIN, PIN)
     assert runner.poll_once(sid).status == "CAPABILITY_UNAVAILABLE"
     assert ev.calls == []
+    assert store.session(sid)["state"] == "ENDED"
+
+
+def test_a_check_that_could_not_run_does_not_end_the_session(tmp_path):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    runner, store, ev = _runner(tmp_path, [{"status": "WAIT", "mode": "live"}], clock)
+    sid = _start(runner, tmp_path)
+    flaky = [Availability(Capability.UNPINNED, "git timed out", PIN, PIN, transient=True), _available()]
+    runner.recheck = lambda: flaky.pop(0)
+    assert runner.poll_once(sid).status == "CAPABILITY_UNAVAILABLE"
+    assert store.session(sid)["state"] == "ACTIVE"
+    assert runner.poll_once(sid).status == "WAIT"
+
+
+def test_judge_raising_is_recorded(tmp_path):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    runner, store, ev = _runner(tmp_path, [], clock)
+
+    def boom(*a, **k):
+        raise FileNotFoundError("cli gone")
+    runner.evaluator.evaluate = boom
+    sid = _start(runner, tmp_path)
+    assert runner.poll_once(sid).status == "CLI_ERROR"
+    row = store.evaluations(sid)[0]
+    assert row["origin"] == "hermes_error" and "claim state unknown" in row["note"]
+
+
+def test_broken_close_time_keeps_signal_start_for_the_duplicate_label(tmp_path):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    broken = _alert(clock.now, signal_close_at="garbage")
+    dup = _alert(clock.now, status="DUPLICATE", reason="ALERT_ALREADY_CLAIMED")
+    runner, store, _ = _runner(tmp_path, [broken, dup], clock)
+    sid = _start(runner, tmp_path)
+    assert runner.poll_once(sid).status == "INVALID_OUTPUT"
+    runner.poll_once(sid)
+    first, second = store.evaluations(sid)
+    assert first["signal_start"] == SIGNAL_START.isoformat()
+    assert "held back" in second["note"]
+
+
+def test_terminal_verdict_with_garbled_times_still_ends_the_session(tmp_path):
+    clock = Clock(SIGNAL_CLOSE + timedelta(seconds=20))
+    runner, store, _ = _runner(tmp_path, [{"status": "SKIP", "mode": "live", "signal_start": "x"}], clock)
+    sid = _start(runner, tmp_path)
+    runner.poll_once(sid)
+    assert store.session(sid)["end_reason"] == "SKIP"
 
 
 def test_stop_during_a_poll_raises_no_alert(tmp_path):
@@ -480,7 +526,8 @@ def test_stop_during_a_poll_raises_no_alert(tmp_path):
     runner, store, _ = _runner(tmp_path, [_alert(clock.now)], clock,
                                on_call=lambda: store.end_session(holder["sid"], "operator"))
     holder["sid"] = sid = _start(runner, tmp_path)
-    runner.poll_once(sid)
+    out = runner.poll_once(sid)
+    assert out.event_id is None and out.status == "SESSION_ENDED_DURING_POLL"
     assert store.alerts() == []
     row = store.evaluations(sid)[0]
     assert row["notify_candidate"] == 0 and "SESSION_ENDED_DURING_POLL" in row["note"]

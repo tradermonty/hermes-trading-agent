@@ -20,6 +20,7 @@ report the difference as a contract change; do not remap them here.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
@@ -64,6 +65,10 @@ class Availability:
     cts_revision: str | None
     pinned_revision: str | None
     cli_path: Path | None = None
+    # True when the capability is off only because a check could not run
+    # (git or the dependency probe failed or timed out), not because of a
+    # known cause. A running session records it and keeps going.
+    transient: bool = False
 
     @property
     def enabled(self) -> bool:
@@ -88,7 +93,7 @@ def local_changes(path: Path) -> bool | None:
     try:
         proc = subprocess.run(
             ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all", "--",
-             "skills-index.yaml", str(Path("skills") / SKILL_ID)],
+             "skills-index.yaml", str(Path("skills") / SKILL_ID), ":(exclude,glob)**/__pycache__/**"],
             capture_output=True, text=True, check=False, timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
@@ -98,15 +103,22 @@ def local_changes(path: Path) -> bool | None:
     return bool(proc.stdout.strip())
 
 
+CHECK_FAILED = "CHECK_FAILED: "  # prefix for a probe that could not run (transient)
+
+
 def judge_dependency_missing(python: str | None = None) -> str | None:
-    """What the CTS CLI needs that ``python`` lacks (Python >= 3.11, pandas-market-calendars), or None."""
+    """What the CTS CLI needs that ``python`` lacks (Python >= 3.11, pandas-market-calendars), or None.
+
+    Spawns an interpreter that imports pandas: run it at start or in doctor,
+    not inside a poll's 90 s budget.
+    """
     code = ("import sys; assert sys.version_info >= (3, 11), 'python < 3.11'; "
             "import pandas_market_calendars")
     try:
-        proc = subprocess.run([python or sys.executable, "-c", code], capture_output=True, text=True,
+        proc = subprocess.run([python or sys.executable, "-B", "-c", code], capture_output=True, text=True,
                               check=False, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
-        return f"cannot run {python or sys.executable}: {exc}"
+        return f"{CHECK_FAILED}cannot run {python or sys.executable}: {exc}"
     if proc.returncode != 0:
         tail = (proc.stderr.strip().splitlines() or ["failed"])[-1]
         return f"the CTS CLI needs Python 3.11+ and pandas-market-calendars ({tail[:160]})"
@@ -157,10 +169,11 @@ def check_availability(
         why = "has uncommitted changes" if dirty else "cannot be checked with git"
         return Availability(Capability.UNPINNED,
                             f"the CTS index or {SKILL_ID} at the pinned revision {why}; only the committed pin is used",
-                            revision, pinned)
+                            revision, pinned, transient=dirty is None)
     missing = missing_dependency()
     if missing:
-        return Availability(Capability.NOT_CONFIGURED, missing, revision, pinned)
+        return Availability(Capability.NOT_CONFIGURED, missing, revision, pinned,
+                            transient=missing.startswith(CHECK_FAILED))
     return Availability(Capability.AVAILABLE, f"{SKILL_ID} at pinned {revision}", revision, pinned, cli)
 
 
@@ -212,6 +225,8 @@ class CtsCliEvaluator:
                 timeout=self.timeout,
                 cwd=self.cli_path.parent.parent,
                 check=False,
+                # No __pycache__ inside the CTS checkout: it would read as a local change.
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             )
         except subprocess.TimeoutExpired:
             # In live mode CTS may already have claimed the alert: its state is unknown.
