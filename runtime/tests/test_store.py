@@ -79,7 +79,7 @@ def test_reopening_is_idempotent_and_keeps_data(state):
     with Store(state) as s:
         s.add_ticket(ticket())
     with Store(state) as s:
-        assert s.schema_version() == 1
+        assert s.schema_version() == store_mod.STORE_SCHEMA_VERSION
         assert counts(s)["tickets"] == 1
 
 

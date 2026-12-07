@@ -323,6 +323,10 @@ def build_parser() -> argparse.ArgumentParser:
     from . import store_cli
 
     store_cli.add_parser(sub)
+
+    from . import memory_cli
+
+    memory_cli.add_parser(sub)
     return parser
 
 
