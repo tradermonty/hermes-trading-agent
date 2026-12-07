@@ -95,3 +95,22 @@ def test_status_with_invalid_policy_fails(env, tmp_path, capsys):
     code = execution_cli.main(["status"], env={**env, EXECUTION_DIR_ENV: str(directory)})
     assert code == 2
     assert "error" in capsys.readouterr().err
+
+
+def test_only_the_paper_host_is_reachable_from_execution():
+    """HERMES-09b: the order client is Paper only; the live trading host appears nowhere in the package."""
+    from hermes_trading_runtime.execution import alpaca_paper
+
+    assert alpaca_paper.PAPER_BASE_URL == "https://paper-api.alpaca.markets"
+    for path in (PACKAGE / "execution").rglob("*.py"):
+        text = path.read_text()
+        assert "https://api.alpaca.markets" not in text, path
+        assert "AlpacaPaperBroker(" not in text or path.name == "alpaca_paper.py", path
+
+
+def test_no_research_module_reaches_order_endpoints():
+    for path in PACKAGE.rglob("*.py"):
+        if "execution" in path.relative_to(PACKAGE).parts:
+            continue
+        text = path.read_text()
+        assert "alpaca_paper" not in text and "AlpacaPaperBroker" not in text, path
