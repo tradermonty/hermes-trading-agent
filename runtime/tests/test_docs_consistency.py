@@ -204,6 +204,7 @@ def test_command_check_catches_renames():
 ENV_DOCUMENTED_ELSEWHERE = {
     broker_config.LEGACY_PAPER_ENV: "legacy, read only to migrate (docs/10 Broker settings)",
     "HERMES_TIMEZONE": "Hermes' own setting; the runtime only compares it (docs/10 Time zones)",
+    "HERMES_EXECUTION_DIR": "the execution process's setting, not the research profile's (docs/12)",
 }
 
 

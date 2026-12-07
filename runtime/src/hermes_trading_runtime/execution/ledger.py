@@ -1,0 +1,395 @@
+"""The execution ledger: one writer, one bound account, append-only history.
+
+``<HERMES_EXECUTION_DIR>/ledger.sqlite3`` (0600, directory 0700). It is a
+different file from the research store (``<state>/runs/store.sqlite3``) and
+never shares a table with it.
+
+* **Single writer.** ``open_writer`` takes an exclusive ``flock`` on
+  ``writer.lock`` for as long as the ledger is open; a second writer (another
+  process or another handle) is refused with ``LedgerBusy``. Readers do not
+  take the lock and open the database read-only.
+* **Account binding.** The first writer records provider, environment,
+  account id and strategy. A later writer whose policy names another
+  account, environment or strategy is refused.
+* **Intents.** Terms (client_order_id, account, symbol, side, quantity,
+  limit price, authorization) never change once written; triggers refuse
+  UPDATE of those columns and every DELETE. Only status, status time,
+  broker order id and detail move, along the transitions below, and every
+  move is an append-only event.
+* **Reservations.** An intent in PREPARED, SUBMITTING, SUBMITTED or
+  SUBMIT_UNKNOWN reserves its notional. ABANDONED releases it. 09b releases
+  submitted reservations when the broker state is known.
+
+Transitions in 09a::
+
+    PREPARED -> SUBMITTING -> SUBMITTED | SUBMIT_UNKNOWN
+    PREPARED -> ABANDONED
+
+SUBMITTING and SUBMIT_UNKNOWN are never sent again; 09b resolves them from
+broker state, not by resending.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import secrets
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from .gate import EntryRequest, LedgerView, notional
+from .policy import ExecutionPolicy
+
+LEDGER_FILE = "ledger.sqlite3"
+LOCK_FILE = "writer.lock"
+LEDGER_SCHEMA_VERSION = 1
+MARKET_TZ = ZoneInfo("America/New_York")
+
+STATUSES = ("PREPARED", "SUBMITTING", "SUBMITTED", "SUBMIT_UNKNOWN", "ABANDONED")
+RESERVING = ("PREPARED", "SUBMITTING", "SUBMITTED", "SUBMIT_UNKNOWN")
+TRANSITIONS = {
+    ("PREPARED", "SUBMITTING"),
+    ("SUBMITTING", "SUBMITTED"),
+    ("SUBMITTING", "SUBMIT_UNKNOWN"),
+    ("PREPARED", "ABANDONED"),
+}
+_TERMS = (
+    "intent_id", "client_order_id", "request_id", "provider", "environment", "account_id", "strategy",
+    "symbol", "side", "order_type", "time_in_force", "quantity", "limit_price", "notional",
+    "research_ticket_id", "authorized_by", "authorized_at", "policy_sha256", "created_at", "market_date",
+)
+
+
+class LedgerError(Exception):
+    """The ledger refused the request; nothing was written."""
+
+
+class LedgerBusy(LedgerError):
+    """Another writer holds the ledger."""
+
+
+class LedgerBindingError(LedgerError):
+    """The policy names another account, environment or strategy than the ledger is bound to."""
+
+
+def iso(when: datetime) -> str:
+    if when.tzinfo is None:
+        raise ValueError("timestamps must be timezone-aware")
+    return when.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _schema() -> list[str]:
+    statuses = ", ".join(f"'{s}'" for s in STATUSES)
+    transitions = " OR ".join(f"(OLD.status = '{a}' AND NEW.status = '{b}')" for a, b in sorted(TRANSITIONS))
+    changed_terms = " OR ".join(f"NEW.{c} IS NOT OLD.{c}" for c in _TERMS)
+    statements = [
+        """CREATE TABLE binding (
+            only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+            provider TEXT NOT NULL, environment TEXT NOT NULL,
+            account_id TEXT NOT NULL, account_alias TEXT, strategy TEXT NOT NULL,
+            bound_at TEXT NOT NULL)""",
+        f"""CREATE TABLE intents (
+            intent_id TEXT PRIMARY KEY,
+            client_order_id TEXT NOT NULL UNIQUE,
+            request_id TEXT NOT NULL UNIQUE,
+            provider TEXT NOT NULL, environment TEXT NOT NULL, account_id TEXT NOT NULL,
+            strategy TEXT NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL,
+            order_type TEXT NOT NULL, time_in_force TEXT NOT NULL,
+            quantity TEXT NOT NULL, limit_price TEXT NOT NULL, notional TEXT NOT NULL,
+            research_ticket_id TEXT,
+            authorized_by TEXT NOT NULL, authorized_at TEXT NOT NULL,
+            policy_sha256 TEXT NOT NULL,
+            created_at TEXT NOT NULL, market_date TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ({statuses})),
+            status_at TEXT NOT NULL,
+            broker_order_id TEXT,
+            detail TEXT)""",
+        """CREATE TABLE intent_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            intent_id TEXT NOT NULL REFERENCES intents(intent_id),
+            at TEXT NOT NULL, kind TEXT NOT NULL,
+            from_status TEXT, to_status TEXT, detail TEXT NOT NULL)""",
+        """CREATE TABLE refusals (
+            refusal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL, request_id TEXT, request_json TEXT NOT NULL, reasons_json TEXT NOT NULL)""",
+        "CREATE TRIGGER binding_no_update BEFORE UPDATE ON binding BEGIN SELECT RAISE(ABORT, 'binding is fixed'); END",
+        "CREATE TRIGGER binding_no_delete BEFORE DELETE ON binding BEGIN SELECT RAISE(ABORT, 'binding is fixed'); END",
+        "CREATE TRIGGER intents_no_delete BEFORE DELETE ON intents BEGIN SELECT RAISE(ABORT, 'intents are kept'); END",
+        f"""CREATE TRIGGER intents_terms_fixed BEFORE UPDATE ON intents WHEN {changed_terms}
+            BEGIN SELECT RAISE(ABORT, 'intent terms never change'); END""",
+        f"""CREATE TRIGGER intents_transitions BEFORE UPDATE OF status ON intents
+            WHEN NEW.status IS NOT OLD.status AND NOT ({transitions})
+            BEGIN SELECT RAISE(ABORT, 'transition not allowed'); END""",
+    ]
+    for table in ("intent_events", "refusals"):
+        statements.append(
+            f"CREATE TRIGGER {table}_no_update BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END"
+        )
+        statements.append(
+            f"CREATE TRIGGER {table}_no_delete BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END"
+        )
+    return statements
+
+
+def _private_dir(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not directory.is_dir():
+        raise LedgerError(f"{directory} is not a directory")
+    os.chmod(directory, 0o700)
+
+
+class ExecutionLedger:
+    def __init__(self, directory: Path, conn: sqlite3.Connection, lock_fd: int | None):
+        self.directory = directory
+        self.path = directory / LEDGER_FILE
+        self.conn = conn
+        self._lock_fd = lock_fd
+
+    # -- opening -----------------------------------------------------------
+
+    @classmethod
+    def open_writer(cls, directory: Path, policy: ExecutionPolicy | None) -> ExecutionLedger:
+        if policy is None:
+            raise LedgerError("execution is disabled (no enabled execution policy); there is no ledger writer")
+        _private_dir(directory)
+        lock_fd = os.open(directory / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(lock_fd)
+            raise LedgerBusy(f"another writer holds {directory / LOCK_FILE}; only one execution writer may run") from None
+        try:
+            path = directory / LEDGER_FILE
+            if not path.exists():
+                os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            conn = sqlite3.connect(path, isolation_level=None, timeout=10.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA synchronous = FULL")
+            ledger = cls(directory, conn, lock_fd)
+            ledger._migrate()
+            ledger._bind(policy)
+            return ledger
+        except BaseException:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+            raise
+
+    @classmethod
+    def open_reader(cls, directory: Path) -> ExecutionLedger:
+        path = directory / LEDGER_FILE
+        if not path.is_file():
+            raise LedgerError(f"no ledger at {path}")
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, isolation_level=None, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        return cls(directory, conn, None)
+
+    def close(self) -> None:
+        self.conn.close()
+        if self._lock_fd is not None:
+            fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+            os.close(self._lock_fd)
+            self._lock_fd = None
+
+    def __enter__(self) -> ExecutionLedger:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    @property
+    def writable(self) -> bool:
+        return self._lock_fd is not None
+
+    def _require_writer(self) -> None:
+        if not self.writable:
+            raise LedgerError("this ledger handle is read-only")
+
+    @contextmanager
+    def tx(self) -> Iterator[sqlite3.Connection]:
+        self._require_writer()
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self.conn
+        except BaseException:
+            self.conn.execute("ROLLBACK")
+            raise
+        self.conn.execute("COMMIT")
+
+    def _migrate(self) -> None:
+        current = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
+        if current == LEDGER_SCHEMA_VERSION:
+            return
+        if current > LEDGER_SCHEMA_VERSION:
+            raise LedgerError(f"{self.path} has ledger schema {current}, newer than this runtime ({LEDGER_SCHEMA_VERSION})")
+        with self.tx() as db:
+            for statement in _schema():
+                db.execute(statement)
+            db.execute(f"PRAGMA user_version = {LEDGER_SCHEMA_VERSION}")
+
+    def _bind(self, policy: ExecutionPolicy) -> None:
+        with self.tx() as db:
+            row = db.execute("SELECT * FROM binding").fetchone()
+            if row is None:
+                db.execute(
+                    "INSERT INTO binding VALUES (1, ?, ?, ?, ?, ?, ?)",
+                    (policy.provider, policy.environment, policy.account_id, policy.account_alias, policy.strategy,
+                     iso(datetime.now(timezone.utc))),
+                )
+                return
+        expected = (row["provider"], row["environment"], row["account_id"], row["strategy"])
+        given = (policy.provider, policy.environment, policy.account_id, policy.strategy)
+        if expected != given:
+            raise LedgerBindingError(
+                f"{self.path} is bound to {'/'.join(expected)}; the policy names {'/'.join(given)}. "
+                "Use another HERMES_EXECUTION_DIR for another account or strategy"
+            )
+
+    # -- reading -------------------------------------------------------------
+
+    def binding(self) -> dict | None:
+        row = self.conn.execute("SELECT * FROM binding").fetchone()
+        return dict(row) if row else None
+
+    def intent(self, intent_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM intents WHERE intent_id = ?", (intent_id,)).fetchone()
+        return dict(row) if row else None
+
+    def intents(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM intents ORDER BY created_at, intent_id")]
+
+    def events(self, intent_id: str) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM intent_events WHERE intent_id = ? ORDER BY event_id", (intent_id,))
+        return [dict(r) for r in rows]
+
+    def by_request(self, request_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM intents WHERE request_id = ?", (request_id,)).fetchone()
+        return dict(row) if row else None
+
+    def reserved_notional(self, exclude: str | None = None) -> Decimal:
+        marks = ",".join("?" * len(RESERVING))
+        rows = self.conn.execute(
+            f"SELECT intent_id, notional FROM intents WHERE status IN ({marks})", RESERVING  # noqa: S608 - fixed marks
+        )
+        return sum((Decimal(r["notional"]) for r in rows if r["intent_id"] != exclude), Decimal(0))
+
+    def view(self, now: datetime, exclude: str | None = None) -> LedgerView:
+        marks = ",".join("?" * len(RESERVING))
+        active = {
+            r["symbol"]
+            for r in self.conn.execute(
+                f"SELECT intent_id, symbol FROM intents WHERE status IN ({marks})", RESERVING  # noqa: S608
+            )
+            if r["intent_id"] != exclude
+        }
+        today = market_date(now)
+        entries = self.conn.execute(
+            "SELECT COUNT(*) FROM intents WHERE market_date = ? AND status != 'ABANDONED' AND intent_id IS NOT ?",
+            (today, exclude),
+        ).fetchone()[0]
+        return LedgerView(reserved_notional=self.reserved_notional(exclude), active_symbols=frozenset(active), entries_today=entries)
+
+    # -- writing (call inside tx) ----------------------------------------------
+
+    def insert_intent(self, db: sqlite3.Connection, policy: ExecutionPolicy, req: EntryRequest, now: datetime,
+                      notes: list[str]) -> dict:
+        stamp = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        intent_id = f"int-{stamp}-{secrets.token_hex(4)}"
+        client_order_id = f"hte-{secrets.token_hex(12)}"  # 28 chars; Alpaca allows 48
+        auth = req.authorization
+        row = {
+            "intent_id": intent_id,
+            "client_order_id": client_order_id,
+            "request_id": req.request_id,
+            "provider": policy.provider,
+            "environment": policy.environment,
+            "account_id": policy.account_id,
+            "strategy": req.strategy,
+            "symbol": req.symbol,
+            "side": req.side,
+            "order_type": "limit",
+            "time_in_force": "day",
+            "quantity": str(req.quantity),
+            "limit_price": str(req.limit_price),
+            "notional": str(notional(req)),
+            "research_ticket_id": req.research_ticket_id,
+            "authorized_by": auth.authorized_by,
+            "authorized_at": iso(auth.authorized_at),
+            "policy_sha256": policy.sha256,
+            "created_at": iso(now),
+            "market_date": market_date(now),
+            "status": "PREPARED",
+            "status_at": iso(now),
+            "broker_order_id": None,
+            "detail": None,
+        }
+        cols = ", ".join(row)
+        db.execute(f"INSERT INTO intents ({cols}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))  # noqa: S608
+        self._event(db, intent_id, now, "prepared", None, "PREPARED", {"notes": notes})
+        return row
+
+    def record_refusal(self, db: sqlite3.Connection, req: EntryRequest, reasons: list[str], now: datetime) -> None:
+        db.execute(
+            "INSERT INTO refusals (at, request_id, request_json, reasons_json) VALUES (?, ?, ?, ?)",
+            (iso(now), req.request_id if isinstance(req.request_id, str) else None, _json(req), json.dumps(reasons)),
+        )
+
+    def note(self, db: sqlite3.Connection, intent_id: str, now: datetime, kind: str, detail: Any) -> None:
+        status = self.intent(intent_id)["status"]
+        self._event(db, intent_id, now, kind, status, status, detail)
+
+    def move(self, db: sqlite3.Connection, intent_id: str, to: str, now: datetime, kind: str, detail: Any,
+             broker_order_id: str | None = None) -> None:
+        current = self.intent(intent_id)
+        if current is None:
+            raise LedgerError(f"no intent {intent_id}")
+        if (current["status"], to) not in TRANSITIONS:
+            raise LedgerError(f"intent {intent_id} is {current['status']}; cannot move to {to}")
+        db.execute(
+            "UPDATE intents SET status = ?, status_at = ?, broker_order_id = COALESCE(?, broker_order_id), detail = ? "
+            "WHERE intent_id = ?",
+            (to, iso(now), broker_order_id, None if detail is None else str(detail), intent_id),
+        )
+        self._event(db, intent_id, now, kind, current["status"], to, detail)
+
+    def _event(self, db: sqlite3.Connection, intent_id: str, now: datetime, kind: str, frm: str | None, to: str | None,
+               detail: Any) -> None:
+        db.execute(
+            "INSERT INTO intent_events (intent_id, at, kind, from_status, to_status, detail) VALUES (?, ?, ?, ?, ?, ?)",
+            (intent_id, iso(now), kind, frm, to, json.dumps(detail, default=str, sort_keys=True)),
+        )
+
+    def abandon(self, intent_id: str, *, by: str, reason: str, now: datetime) -> dict:
+        """Drop a PREPARED intent that was never sent; its reservation is released."""
+        self._require_writer()
+        with self.tx() as db:
+            self.move(db, intent_id, "ABANDONED", now, "abandoned", {"by": by, "reason": reason})
+        return self.intent(intent_id)
+
+
+def parse_iso(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def market_date(now: datetime) -> str:
+    return now.astimezone(MARKET_TZ).date().isoformat()
+
+
+def _json(req: EntryRequest) -> str:
+    def plain(value: Any) -> Any:
+        if isinstance(value, datetime):
+            return iso(value) if value.tzinfo else value.isoformat()
+        if isinstance(value, Decimal):
+            return str(value)
+        return value
+
+    data = {k: plain(v) for k, v in vars(req).items() if k != "authorization"}
+    auth = req.authorization
+    data["authorization"] = None if auth is None else {k: plain(v) for k, v in vars(auth).items()}
+    return json.dumps(data, default=str, sort_keys=True)

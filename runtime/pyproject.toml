@@ -31,6 +31,8 @@ dev = [
 
 [project.scripts]
 hermes-trading = "hermes_trading_runtime.cli:main"
+# HERMES-09a: the optional execution component has its own entry point.
+hermes-trading-execution = "hermes_trading_runtime.execution.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

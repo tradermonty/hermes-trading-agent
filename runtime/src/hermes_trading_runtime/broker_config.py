@@ -272,8 +272,8 @@ def load_broker_settings(env: Mapping[str, str], profile_root: Path | None = Non
         raise BrokerConfigError("broker.access=execute contradicts execution.enabled=false")
     if enabled:
         raise BrokerConfigError(
-            "execution.enabled=true: order execution is not available in this runtime "
-            "(planned as a separate component, HERMES-09)"
+            "execution.enabled=true: the research runtime never executes orders; the optional "
+            "execution component has its own policy file (docs/12-paper-execution.md)"
         )
 
     return BrokerSettings(
