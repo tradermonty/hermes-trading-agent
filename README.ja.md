@@ -166,7 +166,7 @@ trading-research-assistant chat
 | `/market-regime-daily` | 手動 / 随時 | 15分の相場環境チェック (ブレッド、上昇銘柄比率、エクスポージャー上限) |
 | `/swing-opportunity-daily` | リスクゲート許可時のみ手動 | 規律あるスイング候補発掘 (仮説 / 否定条件 / ポジションサイズ前提) |
 | `/earnings-movers-triage` | イベント駆動 | 決算ギャップ銘柄と PEAD 候補の分類 |
-| `/portfolio-risk-check` | 手動 | エクスポージャー、集中度、ポートフォリオヒート、保有仮説の有効性 |
+| `/portfolio-risk-check` | 手動 | エクスポージャー、集中度、ポートフォリオヒート、保有仮説の有効性。上限に対する銘柄ごとの比率は、保存済みスナップショットに `hermes-trading portfolio check` を実行して求める |
 | `/trade-journal` | 手動 | トレードメモを仮説 / 否定条件 / リスク記録付きの構造化ジャーナルへ |
 | `/trade-ticket` | 手動 | 候補を JSON-Schema 検証付きの trade ticket として記録、明示的な human approval gate (`DRAFT` / `REVIEW_READY` / `APPROVED` / `REJECTED` / `EXPIRED`) を伴う。ticket 出力のみで **発注は一切しない**。保存は operator-confirmed (`HERMES_TRADE_TICKET_DIR`、推奨 basename `<ticket_id>.ticket.yaml`)、optional な `journal_bridge` block で APPROVED ticket を `trader-memory-core` に handoff。`schemas/trade-ticket.schema.json` と `docs/04-skill-integration-strategy.md` の "Trade ticket primitive" / "Ticket persistence and journal bridge" 節を参照 |
 | `/weekly-portfolio-review` | 土曜 09:00 PT | 長期保有・配当・アロケーションドリフト・要レビュー銘柄 |

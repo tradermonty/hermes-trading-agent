@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Practice 05 (#29): position concentration from a dated snapshot
+
+- **`hermes-trading portfolio check --snapshot FILE | --capture DIR [--cap-pct N]`** reports each position's market value divided by account equity and compares it with the cap before rounding; equal to the cap is within it (100,000 equity, 35,000 position: 35%, 10 pp above 25%). Without a cap it shows weights only.
+- Checks are withheld with a reason for nonpositive equity, non-USD accounts or position currency mismatches, duplicated symbols, shorts, missing values, stale data (`--max-age-hours`, default 24), future-dated data and position timestamps more than five minutes from the account's.
+- Cash is reported separately from securities; the report says weights do not measure ETF overlap or leverage-adjusted exposure. Account ids are masked. Long-only USD; reads files only.
+- `/portfolio-risk-check` uses the command. Tests: `runtime/tests/test_portfolio_check.py`.
+
 ### HERMES-09c: exits, mechanical protection, partial holdings and stop modes (library plus `stop-mode`)
 
 - **Stop modes separate new risk from held shares.** `NORMAL`, `ENTRIES_HALTED` (no new entry at prepare or send; exits and protective stops continue) and `FROZEN` (this component sends nothing). No mode cancels an order or closes a position: `set_stop_mode` and `check_protection` take no broker, and there is no cancel-all or liquidate-all. Changes are kept in an append-only `stop_modes` table. New command `hermes-trading-execution stop-mode [--set MODE --by OPERATOR --reason TEXT]`; `status` shows the stop mode and the ledger's held shares.

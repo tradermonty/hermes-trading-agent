@@ -256,6 +256,22 @@ class _UsageError(ValueError):
     pass
 
 
+def _cmd_portfolio_check(args: argparse.Namespace) -> int:
+    from . import portfolio_check
+
+    if args.max_age_hours <= 0:
+        raise _UsageError("--max-age-hours must be above 0")
+    when = _parse_at(args.as_of) if args.as_of else None
+    snapshot = (portfolio_check.load_snapshot(Path(args.snapshot)) if args.snapshot
+                else portfolio_check.load_capture(Path(args.capture)))
+    data = portfolio_check.check(snapshot, cap_pct=args.cap_pct, as_of=when, max_age_hours=args.max_age_hours)
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True))
+    else:
+        print(portfolio_check.render_markdown(data), end="")
+    return 0
+
+
 def _cmd_market_session(args: argparse.Namespace) -> int:
     settings = market_settings.load_market_settings(dict(os.environ))
     at = _parse_at(args.at)
@@ -411,6 +427,18 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--note")
     r.add_argument("--json", action="store_true")
     r.set_defaults(func=_cmd_review_rules_set)
+
+    p = sub.add_parser("portfolio", help="read-only checks of a saved portfolio snapshot")
+    portfolio_sub = p.add_subparsers(dest="portfolio_command", required=True)
+    q = portfolio_sub.add_parser("check", help="position weight vs equity against a cap (long-only, USD)")
+    source = q.add_mutually_exclusive_group(required=True)
+    source.add_argument("--snapshot", help="single-account snapshot JSON (synthetic or exported)")
+    source.add_argument("--capture", help="finished Alpaca capture directory (raw/alpaca/captures/<id>)")
+    q.add_argument("--cap-pct", help="maximum position weight in percent of equity; omit to show weights only")
+    q.add_argument("--as-of", help="check time, ISO 8601 with UTC offset (default: now); used for staleness")
+    q.add_argument("--max-age-hours", type=float, default=24.0, help="data older than this is stale (default 24)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_portfolio_check)
 
     from . import alpaca_cli  # imports no SDK; alpaca-py loads only when a capture runs
 
