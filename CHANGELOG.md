@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Practice 04 (#28): guided decision journaling
+
+- **`hermes-trading review quick`** asks for one decision record field by field on the terminal, so passes and waits are recorded as easily as entries. It asks for the reason for not entering only for `wait` and `pass`, and for `result_r` only for a closed trade. An unusable answer is asked again; Enter keeps the value in brackets and `-` clears an optional field.
+- **Outcomes are not guessed.** The outcome starts as `unknown`; a `wait` or `pass` can only be `unknown` or `not_taken`. When an edit makes the current outcome invalid, it returns to `unknown` and is asked again.
+- **Nothing is written before confirmation.** The record is shown first; `s` saves it once through `validate_record` and the write-once `save_record`, the same path as `review record`, and it is counted by `review summary`. `c`, end of input or Ctrl-C saves nothing and exits with 1.
+- `--from-ticket` starts from the `review template --from-ticket` draft; a ticket with no decision yet (`DRAFT`, `REVIEW_READY`) is refused before any question. The ticket's decision cannot be changed in the session, and a decision date the ticket does not give is asked for instead of defaulting to today.
+- A value that stops applying after an edit (the reason for not entering when the decision becomes `enter`, or `result_r` when the outcome is no longer closed) is dropped with a message, not silently.
+- Tests: `runtime/tests/test_review_quick.py` (scripted input; three decisions, corrections, cancel, end of input, Ctrl-C, tickets). No broker, market data or model call.
+
 ### HERMES-09c: exits, mechanical protection, partial holdings and stop modes (library plus `stop-mode`)
 
 - **Stop modes separate new risk from held shares.** `NORMAL`, `ENTRIES_HALTED` (no new entry at prepare or send; exits and protective stops continue) and `FROZEN` (this component sends nothing). No mode cancels an order or closes a position: `set_stop_mode` and `check_protection` take no broker, and there is no cancel-all or liquidate-all. Changes are kept in an append-only `stop_modes` table. New command `hermes-trading-execution stop-mode [--set MODE --by OPERATOR --reason TEXT]`; `status` shows the stop mode and the ledger's held shares.
