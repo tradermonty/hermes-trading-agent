@@ -6,6 +6,7 @@ Period: Mon 2026-12-07 to Fri 2026-12-11 (New York). All data is synthetic
 from __future__ import annotations
 
 import copy
+from datetime import date, timedelta
 from decimal import Decimal
 import json
 import os
@@ -609,3 +610,52 @@ def test_adjacent_weeks_never_credit_more_than_was_paid(state: Path, tmp_path: P
                                        portfolio_file=pf)["investment"]
         matched += sum((Decimal(r.get("matched_amount", "0")) for r in view["contributions"]["rows"]), Decimal(0))
     assert matched <= 800
+
+
+def _contrib(state: Path, pf: Path, first: str, last: str, as_of: str) -> dict:
+    return wi.weekly_review_report(state, "investment", first, last, as_of=as_of,
+                                   portfolio_file=pf)["investment"]["contributions"]
+
+
+def test_a_due_schedule_is_paid_before_one_not_yet_due(state: Path, tmp_path: Path):
+    # Thu 12-10 500 (due) and Mon 12-14 300 (not yet due on 12-11); one 300 payment on Fri 12-11.
+    pf = _pf(tmp_path, contributions=[{"scheduled_on": "2026-12-10", "amount": 500},
+                                      {"scheduled_on": "2026-12-14", "amount": 300}],
+             transactions=[{"date": "2026-12-11", "type": "contribution", "symbol": "SYN-ETF", "amount": 300}])
+    rows = _contrib(state, pf, FIRST, LAST, "2026-12-11T18:00:00-05:00")["rows"]
+    assert rows[0]["matched_amount"] == "300"
+
+
+def test_a_payment_for_another_week_is_listed_in_its_own_week(state: Path, tmp_path: Path):
+    # Friday 12-04 schedule paid on Monday 12-07: the payment shows in the week of 12-07.
+    pf = _pf(tmp_path, contributions=[{"scheduled_on": "2026-12-04", "amount": 500}],
+             transactions=[{"date": "2026-12-07", "type": "contribution", "symbol": "SYN-ETF", "amount": 500}])
+    out = _contrib(state, pf, FIRST, LAST, AS_OF)
+    assert out["rows"] == [] and out["unscheduled_contributions"] == []
+    assert [(c["date"], c["applied_to"]) for c in out["applied_to_other_periods"]] == [("2026-12-07", "2026-12-04")]
+    assert out["matching"] == "exact"
+
+
+def test_approximate_matching_is_flagged(state: Path, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(wi, "MAX_MATCH_STATES", 1)
+    pf = _pf(tmp_path, contributions=[{"scheduled_on": "2026-12-10", "amount": 500},
+                                      {"scheduled_on": "2026-12-11", "amount": 500}],
+             transactions=[{"date": "2026-12-10", "type": "contribution", "symbol": "SYN-ETF", "amount": 500},
+                           {"date": "2026-12-11", "type": "contribution", "symbol": "SYN-ETF", "amount": 500}])
+    out = _contrib(state, pf, FIRST, LAST, AS_OF)
+    assert out["matching"] == "approximate" and "nearest-first" in out["note"]
+
+
+def test_long_history_from_a_deep_stack(state: Path, tmp_path: Path):
+    start = date(2010, 1, 4)
+    contributions = [{"scheduled_on": (start + timedelta(weeks=k)).isoformat(), "amount": 500} for k in range(1200)]
+    transactions = [{"date": (start + timedelta(weeks=k, days=1)).isoformat(), "type": "contribution",
+                     "symbol": "SYN-ETF", "amount": 500} for k in range(1200)]
+    pf = _pf(tmp_path, contributions=contributions, transactions=transactions,
+             transactions_cover={"from": "2009-01-01", "to": "2033-12-31"})
+
+    def nest(n: int):
+        return _contrib(state, pf, "2026-12-07", "2026-12-11", "2033-01-01T10:00:00-05:00") if n == 0 else nest(n - 1)
+
+    out = nest(700)
+    assert out["matching"] == "exact" and [r["status"] for r in out["rows"]] == ["completed"]
