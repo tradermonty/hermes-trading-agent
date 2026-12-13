@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Practice 07B (#32): Weekly Investment Review
+
+- **`review weekly --mode investment --portfolio <file>`** reviews long-term holdings from a local YAML file (holdings, target weights and tolerances, cash, contribution schedule, transactions, dividends, holding rationale and invalidation, thesis reviews). Unknown keys and non-USD files are refused.
+- **Allocation** uses one denominator (holdings + cash of the same file) for actual and target weights, withholds weights when a value is missing, and flags drift only outside the tolerance (30%/35%/±3 → +5 pp, 2 pp beyond).
+- **Cash flows are not gains**: deposits and contributions are reported as flows and taken out of the change in value. Each scheduled contribution is matched to at most one transaction: completed, partial, not yet due (due today or later), unknown or missed; unscheduled when there is no schedule, with unmatched contributions listed. A received dividend dated after the as-of time is not counted. Announced or projected dividends are not received, and a dividend history that does not cover the period is unknown, not zero.
+- Results are `changes_to_check`, `no_material_change` (no trade suggested; only when every input is present, values are current and the transaction history covers the period) or `insufficient_data`; trading frequency and win rate are not used. An earlier thesis invalidation stands until a later review; a change without evidence is a data gap.
+- **`--mode both`**: one report with a shared summary, trading and long-term sections and separate questions; a symbol traded and held stays in both sections, each judged by its own purpose (goals inside the long-term portfolio wait for #30), unclassified records are counted once, trade warnings are kept, cash only in the long-term section, and either view is kept when the other lacks data.
+- `/weekly-portfolio-review` gains these modes; no extra schedule. Tests: `runtime/tests/test_weekly_investment.py`. Nothing is written.
+
 ### Practice 07A (#31): Weekly Trade Review
 
 - **`hermes-trading review weekly --mode trade --from --to`** reviews New York dates (both ends included) and keeps decisions (by decision date, superseded records left out), executions (each fill once, by fill date; unmatched and contested fills apart) and outcomes (by close date) separate. Markdown and `--json` come from the same data. `--as-of` is the report time: later captures do not count as coverage, and records or captures saved after it are listed. The same saved inputs give the same output, and the command writes nothing, not even an empty store.
