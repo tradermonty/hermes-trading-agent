@@ -111,8 +111,9 @@ def test_contribution_states(state: Path, tmp_path: Path):
     view = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of="2026-12-10T12:00:00-05:00",
                                    portfolio_file=pf)["investment"]
     states = [r["status"] for r in view["contributions"]["rows"]]
-    assert states == ["completed", "missed", "not_yet_due"]
-    assert any(c["kind"] == "contribution" for c in view["checks"])
+    # 12-09 is one day late: inside the posting window, so not a miss yet.
+    assert states == ["completed", "awaiting_posting", "not_yet_due"]
+    assert not any(c["kind"] == "contribution" for c in view["checks"])
 
 
 def test_contribution_unknown_without_history_and_unscheduled(state: Path, tmp_path: Path):
@@ -312,7 +313,9 @@ def test_one_transaction_satisfies_one_schedule_and_short_amounts_are_partial(st
                      {"scheduled_on": "2026-12-09", "amount": 500, "symbol": "SYN-ETF"},
                      {"scheduled_on": "2026-12-09", "amount": 200}]
     transactions = [{"date": "2026-12-08", "type": "contribution", "symbol": "SYN-ETF", "amount": 5}]
-    view = _inv(state, _balanced(tmp_path, contributions=contributions, transactions=transactions))
+    view = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of="2026-12-20T12:00:00-05:00",
+                                   portfolio_file=_balanced(tmp_path, contributions=contributions, transactions=transactions,
+                                                            transactions_cover={"from": "2026-12-01", "to": "2026-12-20"}))["investment"]
     assert [r["status"] for r in view["contributions"]["rows"]] == ["partial", "missed", "missed"]
     assert view["status"] == "changes_to_check"
     ids = [q["id"] for q in view["follow_up_questions"]]
@@ -323,7 +326,8 @@ def test_contribution_due_today_is_not_a_miss(state: Path, tmp_path: Path):
     pf = _balanced(tmp_path, contributions=[{"scheduled_on": "2026-12-11", "amount": 500}])
     view = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of="2026-12-11T18:00:00-05:00",
                                    portfolio_file=pf)["investment"]
-    assert view["contributions"]["rows"][0]["status"] == "not_yet_due"
+    assert view["contributions"]["rows"][0]["status"] == "awaiting_posting"
+    assert view["status"] == "no_material_change"
 
 
 def test_empty_schedule_is_unscheduled_and_unmatched_contributions_are_listed(state: Path, tmp_path: Path):
@@ -362,9 +366,10 @@ def test_same_day_conflicting_thesis_reviews_and_unreferenced_changes_are_gaps(s
                {"symbol": "SYN-ETF", "date": "2026-12-09", "status": "changed"},
                {"symbol": "SYN-OLD", "date": "2026-12-09", "status": "intact"}]
     view = _inv(state, _balanced(tmp_path, thesis_reviews=reviews))
-    assert view["status"] == "insufficient_data"
+    assert view["status"] == "changes_to_check"
+    assert any("different thesis statuses" in c["detail"] for c in view["checks"])
     gaps = " | ".join(view["data_gaps"])
-    assert "different statuses" in gaps and "without an evidence_ref" in gaps and "SYN-OLD" in gaps
+    assert "without an evidence_ref" in gaps and "SYN-OLD" in gaps
 
 
 def test_received_dividend_dated_after_as_of_is_not_counted(state: Path, tmp_path: Path):
@@ -410,3 +415,86 @@ def test_cli_investment_works_with_a_bad_state_dir(monkeypatch, cli_env: Path, t
     monkeypatch.setenv("HERMES_TRADING_STATE_DIR", "relative/not/allowed")
     assert main(["review", "weekly", "--mode", "investment", "--from", FIRST, "--to", LAST, "--as-of", AS_OF,
                  "--portfolio", str(_pf(tmp_path))]) == 0
+
+
+# --- second review round ----------------------------------------------------------
+
+
+def _late(state: Path, tmp_path: Path, contributions, transactions, as_of="2026-12-20T12:00:00-05:00"):
+    pf = _balanced(tmp_path, contributions=contributions, transactions=transactions,
+                   transactions_cover={"from": "2026-12-01", "to": "2026-12-20"})
+    return wi.weekly_review_report(state, "investment", FIRST, LAST, as_of=as_of, portfolio_file=pf)["investment"]
+
+
+def test_exact_date_match_wins_regardless_of_file_order(state: Path, tmp_path: Path):
+    sched = [{"scheduled_on": "2026-12-07", "amount": 100}, {"scheduled_on": "2026-12-10", "amount": 100}]
+    for tx in ([{"date": "2026-12-10", "type": "contribution", "amount": 100}],
+               [{"date": "2026-12-10", "type": "contribution", "amount": 100},
+                {"date": "2026-12-07", "type": "contribution", "amount": 100}]):
+        rows = _late(state, tmp_path, sched, tx)["contributions"]["rows"]
+        assert rows[1]["status"] == "completed" and rows[1]["matched"][0]["date"] == "2026-12-10"
+    assert rows[0]["matched"][0]["date"] == "2026-12-07"
+
+
+def test_early_contribution_before_period_counts(state: Path, tmp_path: Path):
+    rows = _late(state, tmp_path, [{"scheduled_on": "2026-12-07", "amount": 100}],
+                 [{"date": "2026-12-05", "type": "contribution", "amount": 100}])["contributions"]["rows"]
+    assert rows[0]["status"] == "completed"
+
+
+def test_split_contribution_is_completed(state: Path, tmp_path: Path):
+    view = _late(state, tmp_path, [{"scheduled_on": "2026-12-07", "amount": 100}],
+                 [{"date": "2026-12-07", "type": "contribution", "amount": 60},
+                  {"date": "2026-12-08", "type": "contribution", "amount": 40}])
+    assert view["contributions"]["rows"][0]["status"] == "completed"
+    assert view["contributions"]["unscheduled_contributions"] == []
+
+
+def test_future_dated_items_do_not_count(state: Path, tmp_path: Path):
+    reviews = [{"symbol": "SYN-DIV", "date": "2026-12-11", "status": "invalidated", "evidence_ref": "x"}]
+    pf = _balanced(tmp_path, contributions=[{"scheduled_on": "2026-12-08", "amount": 100}],
+                   transactions=[{"date": "2026-12-11", "type": "contribution", "amount": 100}],
+                   thesis_reviews=reviews)
+    view = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of="2026-12-09T12:00:00-05:00",
+                                   portfolio_file=pf)["investment"]
+    assert view["contributions"]["rows"][0]["status"] == "awaiting_posting"
+    assert next(t for t in view["holding_theses"] if t["symbol"] == "SYN-DIV")["status"] == "no_review_recorded"
+
+
+def test_weekend_schedule_is_not_missed_next_day(state: Path, tmp_path: Path):
+    pf = _balanced(tmp_path, contributions=[{"scheduled_on": "2026-12-12", "amount": 100}],
+                   transactions_cover={"from": "2026-12-01", "to": "2026-12-13"},
+                   dividends_cover={"from": "2026-12-01", "to": "2026-12-13"}, as_of="2026-12-11T16:00:00-05:00")
+    view = wi.weekly_review_report(state, "investment", FIRST, "2026-12-13", as_of="2026-12-13T12:00:00-05:00",
+                                   portfolio_file=pf)["investment"]
+    assert view["contributions"]["rows"][0]["status"] == "awaiting_posting"
+
+
+def test_values_observed_after_the_period_are_a_gap(state: Path, tmp_path: Path):
+    view = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of="2026-12-31T12:00:00-05:00",
+                                   portfolio_file=_balanced(tmp_path, as_of="2026-12-30T16:00:00-05:00"))["investment"]
+    assert any("after the period end" in g for g in view["data_gaps"])
+    assert view["change_excluding_flows"]["status"] == "unavailable"
+    weekend = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of="2026-12-13T12:00:00-05:00",
+                                      portfolio_file=_balanced(tmp_path, "wk.yaml",
+                                                               as_of="2026-12-12T10:00:00-05:00"))["investment"]
+    assert weekend["status"] == "no_material_change"
+
+
+def test_nothing_checkable_is_not_no_change(state: Path, tmp_path: Path):
+    holdings = [{**h, "target_weight_pct": None} for h in BASE["holdings"]]
+    view = _inv(state, _pf(tmp_path, holdings=holdings))
+    assert view["status"] == "insufficient_data"
+
+
+def test_mid_period_run_can_be_complete(state: Path, tmp_path: Path):
+    pf = _balanced(tmp_path, as_of="2026-12-10T16:00:00-05:00",
+                   transactions_cover={"from": "2026-12-01", "to": "2026-12-10"},
+                   dividends_cover={"from": "2026-12-01", "to": "2026-12-10"})
+    view = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of="2026-12-10T18:00:00-05:00",
+                                   portfolio_file=pf)["investment"]
+    assert view["status"] == "no_material_change"
+
+
+def test_cli_investment_needs_portfolio(cli_env: Path):
+    assert main(["review", "weekly", "--mode", "investment", "--from", FIRST, "--to", LAST]) == 2

@@ -212,6 +212,8 @@ def _cmd_review_weekly(args: argparse.Namespace) -> int:
 
     if args.portfolio and args.mode == "trade":
         raise _UsageError("--portfolio is for --mode investment or both")
+    if args.mode == "investment" and not args.portfolio:
+        raise _UsageError("--mode investment needs --portfolio FILE")
     if args.mode == "investment" and (args.evidence or args.record):
         raise _UsageError("--evidence and --record are for --mode trade or both")
     # The investment view reads only the portfolio file, so it does not need the state dir.

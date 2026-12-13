@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -218,7 +218,7 @@ def _weights(pf: dict) -> dict:
     rows = []
     for h in holdings:
         # Rounded once to 0.01 pp; the flag and the printed numbers use the same rounded values.
-        actual = (h["market_value"] / total * 100).quantize(cent)
+        actual = (h["market_value"] / total * 100).quantize(cent, ROUND_HALF_UP)
         row: dict[str, Any] = {"symbol": h["symbol"], "actual_pct": _n(actual)}
         target, tol = h["target_weight_pct"], h["tolerance_pct"] if h["tolerance_pct"] is not None else pf["tolerance_pct"]
         if target is None:
@@ -235,61 +235,104 @@ def _weights(pf: dict) -> dict:
                            beyond_tolerance_pp=_n(beyond) if beyond > 0 else "0")
         rows.append(row)
     return {"status": "computed", "denominator": "holdings market value + cash of this portfolio",
-            "portfolio_value": _n(total), "cash_pct": _n((pf["cash"] / total * 100).quantize(cent)),
+            "portfolio_value": _n(total), "cash_pct": _n((pf["cash"] / total * 100).quantize(cent, ROUND_HALF_UP)),
             "rows": rows}
 
 
 EARLY_DAYS = 3  # a contribution made up to this many days before its scheduled date still counts
+LATE_DAYS = 4   # ...or up to this many days after (a weekend plus a holiday); until then it is not a miss
+
+
+def _shift(day: str, days: int) -> str:
+    return (date.fromisoformat(day) + timedelta(days=days)).isoformat()
+
+
+def _cover_end(first: str, last: str, today: str) -> str:
+    """The last day the history must cover: the period end, or today when the period is not over."""
+    return min(last, today)
 
 
 def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
+    """Match scheduled contributions to contribution transactions.
+
+    Transactions dated after the as-of day are ignored. Exact-date matches are
+    made first for every schedule, then the nearest transaction inside the
+    window; several transactions may fill one schedule (a split payment), and
+    each transaction is used at most once.
+    """
     schedule = pf["contributions"]
     tx = pf["transactions"]
-    period_tx = [t for t in (tx or []) if t["type"] == "contribution" and first <= t["date"] <= last]
+    pool_start = _shift(first, -EARLY_DAYS)
+    pool = sorted((t for t in (tx or []) if t["type"] == "contribution" and pool_start <= t["date"] <= min(
+        _shift(last, LATE_DAYS), today)), key=lambda t: (t["date"], t["symbol"] or "", t["amount"]))
+    in_period_tx = [i for i, t in enumerate(pool) if first <= t["date"] <= last]
     if not schedule:
         return {"status": "unscheduled", "rows": [],
-                "unscheduled_contributions": [{**t, "amount": _n(t["amount"])} for t in period_tx],
+                "unscheduled_contributions": [{**pool[i], "amount": _n(pool[i]["amount"])} for i in in_period_tx],
                 "note": "no contribution schedule in the file"}
     in_period = sorted((c for c in schedule if first <= c["scheduled_on"] <= last),
-                       key=lambda c: (c["scheduled_on"], c["symbol"] or ""))
+                       key=lambda c: (c["scheduled_on"], c["symbol"] or "", c["amount"]))
     used: set[int] = set()
-    rows = []
-    for c in in_period:
-        row = {"scheduled_on": c["scheduled_on"], "amount": _n(c["amount"]), "symbol": c["symbol"]}
-        earliest = (date.fromisoformat(c["scheduled_on"]) - timedelta(days=EARLY_DAYS)).isoformat()
-        candidates = [i for i, t in enumerate(period_tx) if i not in used and t["date"] >= earliest
-                      and (c["symbol"] is None or t["symbol"] == c["symbol"])]
-        if candidates:
-            i = candidates[0]  # each transaction satisfies at most one scheduled contribution
+    taken: dict[int, list[int]] = {k: [] for k in range(len(in_period))}
+
+    def fits(c: dict, t: dict) -> bool:
+        return c["symbol"] is None or t["symbol"] == c["symbol"]
+
+    for k, c in enumerate(in_period):  # pass 1: same day
+        for i, t in enumerate(pool):
+            if i not in used and t["date"] == c["scheduled_on"] and fits(c, t):
+                if sum((pool[j]["amount"] for j in taken[k]), Decimal(0)) >= c["amount"]:
+                    break
+                used.add(i)
+                taken[k].append(i)
+    for k, c in enumerate(in_period):  # pass 2: nearest inside the window
+        low, high = _shift(c["scheduled_on"], -EARLY_DAYS), _shift(c["scheduled_on"], LATE_DAYS)
+        near = sorted((i for i, t in enumerate(pool) if i not in used and low <= t["date"] <= high and fits(c, t)),
+                      key=lambda i: (abs((date.fromisoformat(pool[i]["date"])
+                                          - date.fromisoformat(c["scheduled_on"])).days), pool[i]["date"]))
+        for i in near:
+            if sum((pool[j]["amount"] for j in taken[k]), Decimal(0)) >= c["amount"]:
+                break
             used.add(i)
-            t = period_tx[i]
-            row.update(matched_date=t["date"], matched_amount=_n(t["amount"]),
-                       status="completed" if t["amount"] >= c["amount"] else "partial")
-        elif c["scheduled_on"] >= today:
-            # Due today or later: a contribution not posted yet is not a miss.
+            taken[k].append(i)
+
+    rows = []
+    for k, c in enumerate(in_period):
+        row: dict[str, Any] = {"scheduled_on": c["scheduled_on"], "amount": _n(c["amount"]), "symbol": c["symbol"]}
+        paid = sum((pool[i]["amount"] for i in taken[k]), Decimal(0))
+        grace_end = _shift(c["scheduled_on"], LATE_DAYS)
+        if taken[k]:
+            row.update(matched=[{"date": pool[i]["date"], "amount": _n(pool[i]["amount"])} for i in taken[k]],
+                       matched_amount=_n(paid))
+        if paid >= c["amount"]:
+            row["status"] = "completed"
+        elif c["scheduled_on"] > today:
             row["status"] = "not_yet_due"
         elif tx is None or not _covers(pf["transactions_cover"], c["scheduled_on"]):
             row["status"] = "unknown"
             row["reason"] = "no transaction history covering this date"
+        elif today <= grace_end or not _covers(pf["transactions_cover"], min(grace_end, today)):
+            # Inside the posting window (weekends, holidays): not a miss yet.
+            row["status"] = "awaiting_posting"
         else:
-            row["status"] = "missed"
+            row["status"] = "partial" if taken[k] else "missed"
         rows.append(row)
-    status = "scheduled" if rows else "none_due_in_period"
-    return {"status": status, "rows": rows,
-            "unscheduled_contributions": [{**t, "amount": _n(t["amount"])}
-                                          for i, t in enumerate(period_tx) if i not in used]}
+    return {"status": "scheduled" if rows else "none_due_in_period", "rows": rows,
+            "unscheduled_contributions": [{**pool[i], "amount": _n(pool[i]["amount"])}
+                                          for i in in_period_tx if i not in used]}
 
 
-def _flows(pf: dict, first: str, last: str) -> dict:
+def _flows(pf: dict, first: str, last: str, today: str) -> dict:
     tx = pf["transactions"]
     if tx is None:
         return {"status": "unknown", "note": "no transaction history in the file"}
-    period = [t for t in tx if first <= t["date"] <= last]
+    end = _cover_end(first, last, today)
+    period = [t for t in tx if first <= t["date"] <= end]
     inflow = sum((t["amount"] for t in period if t["type"] in ("deposit", "contribution")), Decimal(0))
     outflow = sum((t["amount"] for t in period if t["type"] == "withdrawal"), Decimal(0))
-    covered = _covers(pf["transactions_cover"], first) and _covers(pf["transactions_cover"], last)
-    return {"status": "complete" if covered else "partial", "deposits_and_contributions": _n(inflow),
-            "withdrawals": _n(outflow), "net_flows": _n(inflow - outflow),
+    covered = _covers(pf["transactions_cover"], first) and _covers(pf["transactions_cover"], end)
+    return {"status": "complete" if covered else "partial", "through": end,
+            "deposits_and_contributions": _n(inflow), "withdrawals": _n(outflow), "net_flows": _n(inflow - outflow),
             "note": "Cash flows, not investment gains."}
 
 
@@ -307,7 +350,8 @@ def _change(pf: dict, weights: dict, flows: dict, values_current: bool) -> dict:
 
 def _dividends(pf: dict, first: str, last: str, today: str) -> dict:
     divs = pf["dividends"]
-    if divs is None or not (_covers(pf["dividends_cover"], first) and _covers(pf["dividends_cover"], last)):
+    end = _cover_end(first, last, today)
+    if divs is None or not (_covers(pf["dividends_cover"], first) and _covers(pf["dividends_cover"], end)):
         return {"status": "unknown", "received_total": None,
                 "note": "no dividend history covering the whole period; not treated as zero"}
     in_period = [d for d in divs if first <= d["pay_date"] <= last]
@@ -320,18 +364,18 @@ def _dividends(pf: dict, first: str, last: str, today: str) -> dict:
             "announced_or_projected_not_counted": [{**d, "amount": _n(d["amount"])} for d in expected]}
 
 
-def _theses(pf: dict, first: str, last: str) -> tuple[list[dict], list[str]]:
-    """Latest thesis review per holding up to the end of the period, wherever it falls.
+def _theses(pf: dict, first: str, last: str, today: str) -> tuple[list[dict], list[str]]:
+    """Latest thesis review per holding up to the end of the period (and not after the as-of day).
 
     A change or invalidation recorded before the period stands until a later
     review says otherwise. Two different statuses on the same latest date are
     a conflict, not decided by file order.
     """
-    reviews = pf["thesis_reviews"] or []
+    reviews = [t for t in (pf["thesis_reviews"] or []) if t["date"] <= min(last, today)]
     held = {h["symbol"] for h in pf["holdings"]}
     out = []
     for h in pf["holdings"]:
-        events = [t for t in reviews if t["symbol"] == h["symbol"] and t["date"] <= last]
+        events = [t for t in reviews if t["symbol"] == h["symbol"]]
         row = {"symbol": h["symbol"], "rationale": h["rationale"], "invalidation": h["invalidation"],
                "status": "no_review_recorded", "reviewed_on": None, "in_period": False,
                "evidence_ref": None, "note": None}
@@ -340,18 +384,29 @@ def _theses(pf: dict, first: str, last: str) -> tuple[list[dict], list[str]]:
             latest = [t for t in events if t["date"] == day]
             statuses = {t["status"] for t in latest}
             if len(statuses) > 1:
-                row.update(status="conflicting", reviewed_on=day, in_period=first <= day)
+                row.update(status="conflicting", reviewed_on=day, in_period=first <= day,
+                           conflicting_statuses=sorted(statuses))
             else:
                 t = latest[0]
                 row.update(status=t["status"], reviewed_on=day, in_period=first <= day,
                            evidence_ref=t["evidence_ref"], note=t["note"])
         out.append(row)
-    unheld = sorted({t["symbol"] for t in reviews if t["symbol"] not in held})
+    # Only reviews made in this period for symbols not held are worth asking about.
+    unheld = sorted({t["symbol"] for t in reviews if t["symbol"] not in held and t["date"] >= first})
     return out, unheld
 
 
-def pf_missing_start(pf: dict) -> bool:
-    return pf["start_value"] is None
+def _values_current(observed: str, last: str, today: str) -> tuple[bool, str | None]:
+    """Values must be observed at the period end: not before min(last, today), not after a later trading day."""
+    needed = min(last, today)
+    if observed < needed:
+        return False, f"values: observed {observed}, before {needed}"
+    day = date.fromisoformat(last)
+    while day.isoformat() < observed:
+        day += timedelta(days=1)
+        if day.weekday() < 5:  # a weekday after the period: later flows and prices may be in the values
+            return False, f"values: observed {observed}, after the period end {last}"
+    return True, None
 
 
 def investment_view(portfolio: dict | None, meta: dict | None, first: str, last: str, when: datetime) -> dict:
@@ -361,13 +416,12 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
                                          "should the investment review use (`--portfolio`)?", "evidence_ids": []}]}
     today = when.astimezone(_NY).date().isoformat()
     observed = datetime.fromisoformat(portfolio["as_of"]).astimezone(_NY).date().isoformat()
-    needed = min(last, today)  # values should be observed no earlier than the end of the period (or today)
-    values_current = observed >= needed
+    values_current, values_gap = _values_current(observed, last, today)
     weights = _weights(portfolio)
     contributions = _contributions(portfolio, first, last, today)
-    flows = _flows(portfolio, first, last)
+    flows = _flows(portfolio, first, last, today)
     dividends = _dividends(portfolio, first, last, today)
-    theses, unheld = _theses(portfolio, first, last)
+    theses, unheld = _theses(portfolio, first, last, today)
     change = _change(portfolio, weights, flows, values_current)
 
     checks = []  # items worth a look, each backed by data
@@ -379,8 +433,7 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
     for row in contributions["rows"]:
         if row["status"] in ("missed", "partial"):
             detail = (f"{row['amount']} scheduled {row['scheduled_on']} not found" if row["status"] == "missed" else
-                      f"{row['amount']} scheduled {row['scheduled_on']}, {row['matched_amount']} made "
-                      f"{row['matched_date']}")
+                      f"{row['amount']} scheduled {row['scheduled_on']}, {row['matched_amount']} made")
             checks.append({"kind": "contribution", "symbol": row["symbol"], "detail": detail})
     gaps = []
     for t in theses:
@@ -392,18 +445,22 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
             else:
                 gaps.append(f"thesis {t['symbol']}: marked {t['status']} without an evidence_ref")
         elif t["status"] == "conflicting":
-            gaps.append(f"thesis {t['symbol']}: different statuses recorded on {t['reviewed_on']}")
+            checks.append({"kind": "thesis", "symbol": t["symbol"],
+                           "detail": f"different thesis statuses recorded on {t['reviewed_on']} "
+                                     f"({', '.join(t['conflicting_statuses'])})"})
     if unheld:
         gaps.append(f"thesis reviews for symbols not in holdings: {', '.join(unheld)}")
-    if not values_current:
-        gaps.append(f"values: observed {observed}, before {needed}")
+    if values_gap:
+        gaps.append(values_gap)
     if weights["status"] != "computed":
         gaps.append(f"weights: {weights['reason']}")
+    elif not any(r["check"] in ("within_tolerance", "outside_tolerance") for r in weights["rows"]):
+        gaps.append("allocation: no holding has both a target and a tolerance, so nothing was checked")
     if any(r["status"] == "unknown" for r in contributions["rows"]):
         gaps.append("contributions: transaction history does not cover a scheduled date")
     if flows["status"] != "complete":
         gaps.append("cash flows: transaction history does not cover the whole period")
-    if pf_missing_start(portfolio):
+    if portfolio["start_value"] is None:
         gaps.append("change in value: no start_value")
     if dividends["status"] == "unknown":
         gaps.append("dividends: history does not cover the period")
@@ -525,7 +582,8 @@ def render_investment_markdown(view: dict) -> list[str]:
     contrib = view["contributions"]
     if contrib["rows"]:
         lines += [f"- {r['scheduled_on']} {r['amount']}{' ' + r['symbol'] if r['symbol'] else ''}: {r['status']}"
-                  + (f" ({r['matched_amount']} on {r['matched_date']})" if r.get("matched_date") else "")
+                  + (" (" + ", ".join(f"{m['amount']} on {m['date']}" for m in r["matched"]) + ")"
+                     if r.get("matched") else "")
                   for r in contrib["rows"]]
     else:
         lines.append(f"- Contributions: {contrib['status']}")
