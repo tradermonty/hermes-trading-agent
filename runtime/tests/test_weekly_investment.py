@@ -6,6 +6,7 @@ Period: Mon 2026-12-07 to Fri 2026-12-11 (New York). All data is synthetic
 from __future__ import annotations
 
 import copy
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -566,3 +567,45 @@ def test_a_schedule_is_not_credited_beyond_its_amount(state: Path, tmp_path: Pat
              transactions_cover={"from": "2026-12-01", "to": "2026-12-25"})
     assert _rows(state, pf, FIRST, LAST) == ["completed"]
     assert _rows(state, pf, "2026-12-14", "2026-12-18") == ["completed"]
+
+
+def test_payments_fill_what_is_owed_before_overpaying(state: Path, tmp_path: Path):
+    # Thu 12-10 500 and Mon 12-14 500; payments 300 Thu, 200 Fri, 500 Fri: both schedules are paid in full.
+    pf = _pf(tmp_path, contributions=[{"scheduled_on": "2026-12-10", "amount": 500},
+                                      {"scheduled_on": "2026-12-14", "amount": 500}],
+             transactions=[{"date": "2026-12-10", "type": "contribution", "symbol": "SYN-ETF", "amount": 300},
+                           {"date": "2026-12-11", "type": "contribution", "symbol": "SYN-ETF", "amount": 200},
+                           {"date": "2026-12-11", "type": "contribution", "symbol": "SYN-ETF", "amount": 500}],
+             transactions_cover={"from": "2026-12-01", "to": "2026-12-25"})
+    view = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of="2026-12-26T10:00:00-05:00",
+                                   portfolio_file=pf)["investment"]
+    row = view["contributions"]["rows"][0]
+    assert row["status"] == "completed" and row["matched_amount"] == "500"
+    assert _rows(state, pf, "2026-12-14", "2026-12-18") == ["completed"]
+
+
+def test_assignment_is_chosen_as_a_whole(state: Path, tmp_path: Path):
+    # Fri 12-11 300 and Tue 12-15 500; payments 500 Mon 12-14 and 300 Tue 12-15.
+    # Nearest-first would give the 300 to 12-15 and leave 12-11 unpaid; both can be paid in full.
+    pf = _pf(tmp_path, contributions=[{"scheduled_on": "2026-12-11", "amount": 300},
+                                      {"scheduled_on": "2026-12-15", "amount": 500}],
+             transactions=[{"date": "2026-12-14", "type": "contribution", "symbol": "SYN-ETF", "amount": 500},
+                           {"date": "2026-12-15", "type": "contribution", "symbol": "SYN-ETF", "amount": 300}],
+             transactions_cover={"from": "2026-12-01", "to": "2026-12-25"})
+    assert _rows(state, pf, FIRST, LAST) == ["completed"]
+    assert _rows(state, pf, "2026-12-14", "2026-12-18") == ["completed"]
+
+
+def test_adjacent_weeks_never_credit_more_than_was_paid(state: Path, tmp_path: Path):
+    contributions = [{"scheduled_on": "2026-12-10", "amount": 100}, {"scheduled_on": "2026-12-10", "amount": 500},
+                     {"scheduled_on": "2026-12-17", "amount": 500}]
+    transactions = [{"date": d, "type": "contribution", "symbol": "SYN-ETF", "amount": a}
+                    for d, a in (("2026-12-14", 300), ("2026-12-19", 200), ("2026-12-13", 300))]
+    pf = _pf(tmp_path, contributions=contributions, transactions=transactions,
+             transactions_cover={"from": "2026-12-01", "to": "2026-12-25"})
+    matched = Decimal(0)
+    for first, last in ((FIRST, LAST), ("2026-12-14", "2026-12-18")):
+        view = wi.weekly_review_report(state, "investment", first, last, as_of="2026-12-26T10:00:00-05:00",
+                                       portfolio_file=pf)["investment"]
+        matched += sum((Decimal(r.get("matched_amount", "0")) for r in view["contributions"]["rows"]), Decimal(0))
+    assert matched <= 800
