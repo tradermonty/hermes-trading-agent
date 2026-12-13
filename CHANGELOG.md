@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Practice 09 (#34): validate a TraderMonty Lab experiment handoff for Coach
 
-- `hermes-trading review lab-check --file <handoff.json>` checks a Lab simulation handoff against the new versioned `schemas/lab-experiment-handoff.v1.schema.json` (experiment conditions, summary results, the user's question; sample or real inputs, period, costs, benchmark and fixed units) and previews strategy-minus-benchmark differences in percentage points.
+- `hermes-trading review lab-check --file <handoff.json>` checks a Lab simulation handoff against the new versioned `schemas/lab-experiment-handoff.v1.schema.json` (experiment conditions, summary results, the user's question; sample or real inputs, period, costs, benchmark and fixed units) and previews strategy-minus-benchmark differences in percentage points. `jsonschema>=4.22.0` is now a regular runtime dependency (it was only in the `dev` extra), and `make runtime-wheel-check` runs `lab-check` from a plain wheel install.
 - Unknown keys, account or broker fields, invalid periods, negative drawdowns and ambiguous units are refused. Free text is shown as data. It reads one file, touches no state, decision or broker record, uploads nothing and does not claim to remove personal information. English and Japanese fixtures; tests in `runtime/tests/test_lab_handoff.py`.
 
 ### HERMES-09c: exits, mechanical protection, partial holdings and stop modes (library plus `stop-mode`)

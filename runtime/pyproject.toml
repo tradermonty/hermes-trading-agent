@@ -11,6 +11,8 @@ license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
   "pyyaml>=6.0.1",
+  # `review lab-check` validates handoffs against a JSON Schema.
+  "jsonschema>=4.22.0",
 ]
 
 [project.optional-dependencies]
@@ -23,9 +25,6 @@ alpaca = [
 ]
 dev = [
   "pytest>=8.0.0",
-  # The HERMES-05b contract tests run the pinned trader-memory-core CLI,
-  # which validates theses with jsonschema.
-  "jsonschema>=4",
   "build>=1.2",
 ]
 
