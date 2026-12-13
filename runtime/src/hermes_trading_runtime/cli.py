@@ -238,17 +238,17 @@ def _cmd_review_share_export(args: argparse.Namespace) -> int:
     return 0
 
 
-def _parse_at(raw: str | None) -> datetime:
+def _parse_at(raw: str | None, flag: str = "--at") -> datetime:
     if raw is None:
         return datetime.now(timezone.utc)
     try:
         value = datetime.fromisoformat(raw)
     except ValueError as exc:
-        raise _UsageError(f"--at {raw!r} is not an ISO 8601 time") from exc
+        raise _UsageError(f"{flag} {raw!r} is not an ISO 8601 time") from exc
     if value.tzinfo is None:
-        raise _UsageError(f"--at {raw!r} has no UTC offset; write e.g. 2026-03-09T06:00:00-07:00")
+        raise _UsageError(f"{flag} {raw!r} has no UTC offset; write e.g. 2026-03-09T06:00:00-07:00")
     if not 1900 <= value.year <= 9000:
-        raise _UsageError(f"--at {raw!r} is outside the supported years 1900-9000")
+        raise _UsageError(f"{flag} {raw!r} is outside the supported years 1900-9000")
     return value
 
 
@@ -259,9 +259,9 @@ class _UsageError(ValueError):
 def _cmd_portfolio_check(args: argparse.Namespace) -> int:
     from . import portfolio_check
 
-    if args.max_age_hours <= 0:
-        raise _UsageError("--max-age-hours must be above 0")
-    when = _parse_at(args.as_of) if args.as_of else None
+    if not 0 < args.max_age_hours <= 24 * 366:  # also rejects nan and inf
+        raise _UsageError("--max-age-hours must be above 0 and at most one year")
+    when = _parse_at(args.as_of, "--as-of") if args.as_of else None
     snapshot = (portfolio_check.load_snapshot(Path(args.snapshot)) if args.snapshot
                 else portfolio_check.load_capture(Path(args.capture)))
     data = portfolio_check.check(snapshot, cap_pct=args.cap_pct, as_of=when, max_age_hours=args.max_age_hours)

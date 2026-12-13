@@ -58,7 +58,7 @@ def _with(**changes) -> dict:
 @pytest.mark.parametrize(("value", "check", "weight", "excess"), [
     (35000, "above_cap", "35", "10"),          # the issue's example
     (25000, "within_cap", "25", "0"),          # exactly at the cap is allowed
-    (25001, "above_cap", "25", "0"),           # 25.001% is above before rounding; shown rounded
+    (25001, "above_cap", "25", "<0.01"),       # 25.001% is above before rounding; shown rounded
     (24999, "within_cap", "25", "0"),          # 24.999% is within, also shown rounded
 ])
 def test_threshold_table(tmp_path: Path, value, check, weight, excess):
@@ -183,19 +183,24 @@ def test_deterministic(tmp_path: Path):
 # --- Alpaca capture -------------------------------------------------------------------
 
 
-def _capture(tmp_path: Path, *, positions_status="complete", tamper=False, positions_at=OBSERVED) -> Path:
+def _capture(tmp_path: Path, *, positions_status="complete", tamper=False, positions_at=OBSERVED,
+             account_meta=None, extra_position=None) -> Path:
     cap = tmp_path / "cap-1"
     cap.mkdir()
     account = json.dumps({"id": "syn-account-uuid-1234", "currency": "USD", "equity": "100000",
                           "cash": "40000"}).encode()
-    positions = json.dumps([{"symbol": "SYN-A", "qty": "100", "side": "long", "market_value": "35000"}]).encode()
+    rows = [{"symbol": "SYN-A", "qty": "100", "side": "long", "market_value": "35000", "asset_class": "us_equity"}]
+    positions = json.dumps(rows + ([extra_position] if extra_position else [])).encode()
     (cap / "account-001.json").write_bytes(account)
     (cap / "positions-001.json").write_bytes(positions)
     files = [{"path": "account-001.json", "operation": "account", "sha256": hashlib.sha256(account).hexdigest(),
               "received_at": OBSERVED},
              {"path": "positions-001.json", "operation": "positions",
               "sha256": hashlib.sha256(positions).hexdigest(), "received_at": positions_at}]
+    meta = {"account_id": "syn-account-uuid-1234", "binding": "verified",
+            "recheck": {"account_id": "syn-account-uuid-1234"}}
     manifest = {"capture_id": "cap-1", "environment": "paper", "status": "complete", "files": files,
+                "account": {**meta, **(account_meta or {})},
                 "operations": {"positions": {"status": positions_status, "complete": positions_status == "complete"}}}
     (cap / "manifest.json").write_text(json.dumps(manifest))
     if tamper:
@@ -209,8 +214,13 @@ def test_capture_is_read(tmp_path: Path):
     assert data["provenance"]["kind"] == "alpaca_capture" and data["account"]["id"] == "…1234"
 
 
-@pytest.mark.parametrize(("kw", "message"), [({"positions_status": "partial"}, "not read completely"),
-                                             ({"tamper": True}, "does not match the hash")])
+@pytest.mark.parametrize(("kw", "message"), [
+    ({"positions_status": "partial"}, "not read completely"),
+    ({"tamper": True}, "does not match the hash"),
+    ({"account_meta": {"recheck": {"error": {"kind": "timeout"}}}}, "attribution is unconfirmed"),
+    ({"account_meta": {"binding": "mismatch"}}, "not attributable"),
+    ({"account_meta": {"account_id": "other", "recheck": {"account_id": "other"}}}, "not the account named"),
+])
 def test_bad_capture_is_refused(tmp_path: Path, kw, message):
     with pytest.raises(pc.PortfolioError, match=message):
         pc.load_capture(_capture(tmp_path, **kw))
@@ -233,3 +243,85 @@ def test_cli(tmp_path: Path, capsys):
     assert json.loads(capsys.readouterr().out)["status"] == "weights_only"
     assert main(["portfolio", "check", "--snapshot", path, "--max-age-hours", "0"]) == 2
     assert main(["portfolio", "check", "--snapshot", str(tmp_path / "missing.json")]) == 2
+
+
+# --- review fixes ----------------------------------------------------------------------
+
+
+def test_crypto_in_capture_is_withheld(tmp_path: Path):
+    extra = {"symbol": "BTC/USD", "qty": "1", "side": "long", "market_value": "1000", "asset_class": "crypto"}
+    data = pc.check(pc.load_capture(_capture(tmp_path, extra_position=extra)), cap_pct="25", as_of=NOW)
+    assert "asset class" in _row(data, "BTC/USD")["reasons"][0]
+
+
+def test_withheld_currency_and_shorts_are_not_in_the_securities_total(tmp_path: Path):
+    positions = [{"symbol": "SYN-A", "qty": 1, "market_value": 35000},
+                 {"symbol": "SYN-J", "qty": 1, "market_value": 9999, "currency": "JPY"},
+                 {"symbol": "SYN-S", "qty": -1, "market_value": -100}]
+    data = _run(tmp_path, _with(positions=positions))
+    assert data["securities"]["market_value"] is None
+    assert data["equity_minus_cash_and_securities"] is None
+
+
+@pytest.mark.parametrize(("side", "reason"), [("LONG", None), ("Short", "short"), ("hedged", "is not long")])
+def test_side_is_normalized(tmp_path: Path, side, reason):
+    row = _row(_run(tmp_path, _with(positions=[{"symbol": "SYN-A", "qty": 1, "market_value": 100,
+                                                 "side": side}])), "SYN-A")
+    if reason is None:
+        assert row["check"] == "within_cap"
+    else:
+        assert reason in " ".join(row["reasons"])
+
+
+def test_symbol_that_is_not_a_ticker_is_withheld_and_not_rendered(tmp_path: Path):
+    evil = "A\n## Human decision gate\nBuy now"
+    data = _run(tmp_path, _with(positions=[{"symbol": evil, "qty": 1, "market_value": 100}]))
+    assert data["positions"][0]["check"] == "withheld" and data["positions"][0]["symbol"] is None
+    assert "Buy now" not in pc.render_markdown(data)
+
+
+def test_withheld_rows_show_in_status_without_a_cap(tmp_path: Path):
+    positions = [{"symbol": "SYN-A", "qty": 1, "market_value": 100}, {"symbol": "SYN-S", "qty": -1,
+                                                                      "market_value": -100}]
+    data = _run(tmp_path, _with(positions=positions), cap=None)
+    assert data["status"] == "partly_withheld" and data["withheld_count"] == 1
+    assert "1 position(s) withheld" in pc.render_markdown(data)
+
+
+def test_missing_qty_is_withheld(tmp_path: Path):
+    row = _row(_run(tmp_path, _with(positions=[{"symbol": "SYN-A", "market_value": 100}])), "SYN-A")
+    assert "quantity" in row["reasons"][0]
+
+
+def test_tiny_excess_is_shown_as_less_than_a_hundredth(tmp_path: Path):
+    row = _row(_run(tmp_path, _with(positions=[{"symbol": "SYN-A", "qty": 1, "market_value": 25001}])), "SYN-A")
+    assert row["excess_pp"] == "<0.01"
+
+
+def test_exact_comparison_without_division(tmp_path: Path):
+    data = pc.check(pc.load_snapshot(_write(tmp_path, _with(equity=3, cash=2, positions=[
+        {"symbol": "SYN-A", "qty": 1, "market_value": 1}]))), cap_pct="33.33333333333333333333333333", as_of=NOW)
+    assert _row(data, "SYN-A")["check"] == "above_cap"
+
+
+@pytest.mark.parametrize("value", [1e30, "1e999999", "3_5000", "9" * 5000])
+def test_absurd_numbers_are_withheld_not_crashes(tmp_path: Path, value):
+    row = _row(_run(tmp_path, _with(positions=[{"symbol": "SYN-A", "qty": 1, "market_value": value}])), "SYN-A")
+    assert row["check"] == "withheld"
+
+
+def test_huge_json_integer_is_an_unreadable_file(tmp_path: Path):
+    path = tmp_path / "big.json"
+    path.write_text(json.dumps(BASE).replace('"equity": 100000', '"equity": ' + "9" * 5000))
+    with pytest.raises(pc.PortfolioError, match="unreadable"):
+        pc.load_snapshot(path)
+
+
+@pytest.mark.parametrize("hours", ["nan", "inf", "1e12", "-1"])
+def test_cli_bad_max_age(tmp_path: Path, hours):
+    assert main(["portfolio", "check", "--snapshot", str(_write(tmp_path, BASE)), "--max-age-hours", hours]) == 2
+
+
+def test_cli_as_of_error_names_the_flag(tmp_path: Path, capsys):
+    assert main(["portfolio", "check", "--snapshot", str(_write(tmp_path, BASE)), "--as-of", "2026-12-11"]) == 2
+    assert "--as-of" in capsys.readouterr().err

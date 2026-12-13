@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Practice 05 (#29): position concentration from a dated snapshot
 
 - **`hermes-trading portfolio check --snapshot FILE | --capture DIR [--cap-pct N]`** reports each position's market value divided by account equity and compares it with the cap before rounding; equal to the cap is within it (100,000 equity, 35,000 position: 35%, 10 pp above 25%). Without a cap it shows weights only.
-- Checks are withheld with a reason for nonpositive equity, non-USD accounts or position currency mismatches, duplicated symbols, shorts, missing values, stale data (`--max-age-hours`, default 24), future-dated data and position timestamps more than five minutes from the account's.
-- Cash is reported separately from securities; the report says weights do not measure ETF overlap or leverage-adjusted exposure. Account ids are masked. Long-only USD; reads files only.
+- Checks are withheld with a reason for nonpositive equity, non-USD accounts or position currency mismatches, duplicated or malformed symbols, shorts and unknown sides, missing values or quantities, non-equity asset classes, stale data (`--max-age-hours`, default 24), future-dated data and position timestamps more than five minutes from the account's.
+- Cash is reported separately from securities; the report says weights do not measure ETF overlap or leverage-adjusted exposure. Account ids are masked. A capture is refused unless positions were read completely and the account binding and re-read confirm attribution. The cap comparison is exact (no division). Long-only USD; reads files only.
 - `/portfolio-risk-check` uses the command. Tests: `runtime/tests/test_portfolio_check.py`.
 
 ### HERMES-09c: exits, mechanical protection, partial holdings and stop modes (library plus `stop-mode`)
