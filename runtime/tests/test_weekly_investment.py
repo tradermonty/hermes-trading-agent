@@ -529,3 +529,40 @@ def test_one_payment_is_not_credited_to_two_weeks(state: Path, tmp_path: Path):
                                     )["investment"]["contributions"]["rows"]
     assert [r["status"] for r in week1] == ["missed"]
     assert [r["status"] for r in week2] == ["completed"]
+
+
+def test_weekend_deposit_inside_weekend_values_is_not_a_gain(state: Path, tmp_path: Path):
+    pf = _pf(tmp_path, as_of="2026-12-12T12:00:00-05:00", start_value=99800,
+             transactions=[{"date": "2026-12-12", "type": "deposit", "amount": 200}])
+    view = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of="2026-12-12T18:00:00-05:00",
+                                   portfolio_file=pf)["investment"]
+    assert view["change_excluding_flows"]["status"] == "unavailable"
+    assert any("after the period end" in g for g in view["data_gaps"])
+
+
+def _rows(state: Path, pf: Path, first: str, last: str) -> list[str]:
+    view = wi.weekly_review_report(state, "investment", first, last, as_of="2026-12-26T10:00:00-05:00",
+                                   portfolio_file=pf)["investment"]
+    return [r["status"] for r in view["contributions"]["rows"]]
+
+
+def test_payment_goes_to_the_nearest_schedule(state: Path, tmp_path: Path):
+    # Monday schedules 12-07 and 12-14, one payment on Friday 12-11: 3 days early for 12-14, 4 late for 12-07.
+    pf = _pf(tmp_path, contributions=[{"scheduled_on": "2026-12-07", "amount": 500},
+                                      {"scheduled_on": "2026-12-14", "amount": 500}],
+             transactions=[{"date": "2026-12-11", "type": "contribution", "symbol": "SYN-ETF", "amount": 500}],
+             transactions_cover={"from": "2026-12-01", "to": "2026-12-25"})
+    assert _rows(state, pf, FIRST, LAST) == ["missed"]
+    assert _rows(state, pf, "2026-12-14", "2026-12-18") == ["completed"]
+
+
+def test_a_schedule_is_not_credited_beyond_its_amount(state: Path, tmp_path: Path):
+    # Friday 500 paid 300 Friday + 200 Monday; Monday 500 paid 500 Monday. Both complete.
+    pf = _pf(tmp_path, contributions=[{"scheduled_on": "2026-12-11", "amount": 500},
+                                      {"scheduled_on": "2026-12-14", "amount": 500}],
+             transactions=[{"date": "2026-12-11", "type": "contribution", "symbol": "SYN-ETF", "amount": 300},
+                           {"date": "2026-12-14", "type": "contribution", "symbol": "SYN-ETF", "amount": 200},
+                           {"date": "2026-12-14", "type": "contribution", "symbol": "SYN-ETF", "amount": 500}],
+             transactions_cover={"from": "2026-12-01", "to": "2026-12-25"})
+    assert _rows(state, pf, FIRST, LAST) == ["completed"]
+    assert _rows(state, pf, "2026-12-14", "2026-12-18") == ["completed"]

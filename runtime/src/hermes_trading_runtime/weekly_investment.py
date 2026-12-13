@@ -279,30 +279,29 @@ def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
     near_start, near_end = _shift(first, -(EARLY_DAYS + LATE_DAYS)), _shift(last, EARLY_DAYS + LATE_DAYS)
     candidates = sorted((c for c in schedule if near_start <= c["scheduled_on"] <= near_end),
                         key=lambda c: (c["scheduled_on"], c["symbol"] or "", c["amount"]))
-    in_period = candidates
+    in_period = candidates  # rows outside the period are dropped below
     used: set[int] = set()
     taken: dict[int, list[int]] = {k: [] for k in range(len(in_period))}
 
     def fits(c: dict, t: dict) -> bool:
         return c["symbol"] is None or t["symbol"] == c["symbol"]
 
-    for k, c in enumerate(in_period):  # pass 1: same day
-        for i, t in enumerate(pool):
-            if i not in used and t["date"] == c["scheduled_on"] and fits(c, t):
-                if sum((pool[j]["amount"] for j in taken[k]), Decimal(0)) >= c["amount"]:
-                    break
-                used.add(i)
-                taken[k].append(i)
-    for k, c in enumerate(in_period):  # pass 2: nearest inside the window
+    # One global assignment, nearest first: a transaction goes to the schedule
+    # closest to its date (the later one on a tie), larger payments first, and
+    # a schedule takes no more once it is paid in full.
+    pairs = []
+    for k, c in enumerate(in_period):
         low, high = _shift(c["scheduled_on"], -EARLY_DAYS), _shift(c["scheduled_on"], LATE_DAYS)
-        near = sorted((i for i, t in enumerate(pool) if i not in used and low <= t["date"] <= high and fits(c, t)),
-                      key=lambda i: (abs((date.fromisoformat(pool[i]["date"])
-                                          - date.fromisoformat(c["scheduled_on"])).days), pool[i]["date"]))
-        for i in near:
-            if sum((pool[j]["amount"] for j in taken[k]), Decimal(0)) >= c["amount"]:
-                break
-            used.add(i)
-            taken[k].append(i)
+        for i, t in enumerate(pool):
+            if low <= t["date"] <= high and fits(c, t):
+                gap = abs((date.fromisoformat(t["date"]) - date.fromisoformat(c["scheduled_on"])).days)
+                pairs.append((gap, -t["amount"], -date.fromisoformat(c["scheduled_on"]).toordinal(),
+                              t["date"], k, i))
+    for *_, k, i in sorted(pairs):
+        if i in used or sum((pool[j]["amount"] for j in taken[k]), Decimal(0)) >= in_period[k]["amount"]:
+            continue
+        used.add(i)
+        taken[k].append(i)
 
     rows = []
     for k, c in enumerate(in_period):
@@ -426,7 +425,12 @@ def _values_current(observed: str, last: str, today: str) -> tuple[bool, str | N
 
 
 def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9.]+", "-", text.lower()).strip("-") or "x"
+    """A readable id part; when that loses characters (BF/B, non-ASCII), a short
+    hash of the original keeps different symbols apart regardless of order."""
+    slug = re.sub(r"[^a-z0-9.]+", "-", text.lower()).strip("-")
+    if slug != text.lower():
+        slug = f"{slug or 'x'}-{hashlib.sha256(text.encode('utf-8')).hexdigest()[:6]}"
+    return slug
 
 
 def investment_view(portfolio: dict | None, meta: dict | None, first: str, last: str, when: datetime) -> dict:
@@ -437,6 +441,14 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
     today = when.astimezone(_NY).date().isoformat()
     observed = datetime.fromisoformat(portfolio["as_of"]).astimezone(_NY).date().isoformat()
     values_current, values_gap = _values_current(observed, last, today)
+    late_flows = [tx for tx in (portfolio["transactions"] or []) if last < tx["date"] <= observed
+                  and tx["type"] in ("deposit", "contribution", "withdrawal")]
+    if values_current and late_flows:
+        # Weekend values may follow the period, but flows stop at the period end:
+        # a weekend deposit inside the values would read as a gain.
+        values_current = False
+        values_gap = (f"values: observed {observed}, after cash flows dated after the period end "
+                      f"({', '.join(sorted({tx['date'] for tx in late_flows}))})")
     weights = _weights(portfolio)
     contributions = _contributions(portfolio, first, last, today)
     flows = _flows(portfolio, first, last, today)
@@ -511,7 +523,7 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
                                       "or to wait for the next scheduled review?",
                           "evidence_ids": [c["symbol"]] if c["symbol"] else []})
     for g in gaps:
-        questions.append({"id": stable_id("data", g.split(":")[0]), "question": f"Missing for a full review: {g}. "
+        questions.append({"id": stable_id("data", re.sub(r"[^a-z0-9]+", "-", g.split(":")[0].lower()).strip("-")), "question": f"Missing for a full review: {g}. "
                           "Can you add it to the portfolio file?", "evidence_ids": []})
     return {
         "status": status,
