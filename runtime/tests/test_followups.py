@@ -76,7 +76,7 @@ def test_three_weeks_replay(state: Path, tmp_path: Path):
     third_report = _report(state, tmp_path, 2)
     carried = json.loads(third_report.read_text())["carried_followups"]
     assert [c["followup_id"] for c in carried] == [items["pass-only-week"], items["adherence"]]
-    assert all(c["due_now"] for c in carried) and carried[0]["deferrals"] == 1
+    assert all(c["due_by_period_end"] for c in carried) and carried[0]["deferrals"] == 1
     third = followups.import_report(state, third_report, by=BY)
     # adherence is still open (listed once); broker-coverage was withdrawn, so it opens again as a new question.
     assert len(third["opened"]) == 1 and [a["question_id"] for a in third["already_open"]] == ["adherence"]
@@ -104,7 +104,8 @@ def test_trade_and_investment_questions_for_the_same_symbol_stay_apart(state: Pa
     out = followups.import_report(state, path, by=BY)
     assert len(out["opened"]) == 2
     rows = followups.listing(state, "2026-12-20")["due"]
-    assert {(r["review_type"], r["goal_id"]) for r in rows} == {("trade", "swing"), ("investment", "core")}
+    assert {(r["review_type"], tuple(r["goal_ids"])) for r in rows} == {("trade", ("swing",)),
+                                                                        ("investment", ("core",))}
     assert len(followups.listing(state, "2026-12-20", review_type="investment")["due"]) == 1
     assert len(followups.listing(state, "2026-12-20", goal_id="swing")["due"]) == 1
 
@@ -145,9 +146,81 @@ def test_cli(state: Path, tmp_path: Path, monkeypatch, capsys):
     assert "opened 3" in capsys.readouterr().out
     assert main(["review", "followup", "list", "--on", "2026-12-18", "--json"]) == 0
     fid = json.loads(capsys.readouterr().out)["due"][0]["followup_id"]
+    assert main(["review", "followup", "defer", fid, "--by", BY, "--due", "2026-12-25"]) == 2
+    assert "needs a person at a terminal" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda: fid)
     assert main(["review", "followup", "defer", fid, "--by", BY, "--due", "2026-12-25"]) == 0
     assert "open, due 2026-12-25" in capsys.readouterr().out
     assert main(["review", "followup", "complete", "--by", BY]) == 2
     md_args = ["review", "weekly", "--from", WEEKS[2][0], "--to", WEEKS[2][1], "--as-of", "2026-12-18T18:00:00-05:00"]
     assert main(md_args) == 0
     assert "## Carried follow-up questions" in capsys.readouterr().out
+
+
+def _write(tmp_path: Path, name: str, report: dict) -> Path:
+    path = tmp_path / name
+    path.write_text(json.dumps(report))
+    return path
+
+
+def _synthetic(goals: list[str], text: str = "Q?", qid: str = "passes") -> dict:
+    return {"format": "hermes-weekly-review/v1", "mode": "trade", "period": {"from": WEEKS[1][0], "to": WEEKS[1][1]},
+            "scope": {"goal_ids": goals}, "follow_up_questions": [{"id": qid, "question": text, "evidence_ids": []}]}
+
+
+def test_replaying_a_review_does_not_reopen_what_was_closed_in_it(state: Path, tmp_path: Path):
+    _save(state, "2026-12-08")
+    report = _report(state, tmp_path, 1)
+    first = followups.import_report(state, report, by=BY)
+    for fid in first["opened"]:
+        followups.act(state, fid, "complete", by=BY)
+    replay = followups.import_report(state, _report(state, tmp_path, 1, "again.json"), by=BY)
+    assert replay["opened"] == [] and len(replay["closed_in_this_review"]) == len(first["opened"])
+
+
+def test_changed_wording_is_kept_once_with_the_latest_text(state: Path, tmp_path: Path):
+    followups.import_report(state, _write(tmp_path, "a.json", _synthetic([], "3 passes?")), by=BY)
+    out = followups.import_report(state, _write(tmp_path, "b.json", _synthetic([], "9 passes?")), by=BY)
+    assert out["opened"] == [] and out["already_open"][0]["text_changed"] is True
+    rows = followups.listing(state, "2026-12-31")["due"]
+    assert [r["question"] for r in rows] == ["9 passes?"]
+
+
+def test_multi_goal_reports_carry_their_questions(state: Path, tmp_path: Path):
+    followups.import_report(state, _write(tmp_path, "g.json", _synthetic(["swing", "core"])), by=BY)
+    item = followups.listing(state, "2026-12-31", goal_id="swing")["due"][0]
+    assert item["goal_ids"] == ["core", "swing"]
+    carried = followups.carried_for_report(state, "2026-12-18", {"trade": ["core", "swing"]})
+    assert len(carried["items"]) == 1
+    assert followups.carried_for_report(state, "2026-12-18", {"trade": ["other"]})["items"] == []
+    assert followups.carried_for_report(state, "2026-12-18", {"investment": []})["items"] == []
+
+
+def test_damaged_log_does_not_break_the_weekly_report(state: Path, tmp_path: Path):
+    _save(state, "2026-12-08")
+    followups.import_report(state, _report(state, tmp_path, 1), by=BY)
+    log = followups.log_path(state)
+    log.write_text(log.read_text() + '{"event": "op')  # torn final write: ignored
+    assert len(json.loads(_report(state, tmp_path, 2).read_text())["carried_followups"]) == 3
+    followups.import_report(state, _write(tmp_path, "n.json", _synthetic([], qid="new")), by=BY)
+    assert log.read_text().endswith("\n") and len(followups.load(state)) == 4  # torn tail dropped
+    log.write_text("garbage\n" + log.read_text())
+    data = json.loads(_report(state, tmp_path, 2).read_text())
+    assert data["carried_followups"] == [] and "not read" in data["carried_followups_warning"]
+
+
+@pytest.mark.parametrize("report", [
+    {"format": "hermes-weekly-review/v1", "mode": "trade", "period": {"from": "2026-12-07", "to": "2026-13-45"}},
+    {"format": "hermes-weekly-review/v1", "mode": "trade", "period": "x"},
+    {"format": 5}, [],
+])
+def test_malformed_reports_are_review_errors(state: Path, tmp_path: Path, report):
+    with pytest.raises(ReviewError):
+        followups.import_report(state, _write(tmp_path, "m.json", report), by=BY)
+
+
+def test_cli_import_needs_a_report(state: Path, monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_TRADING_STATE_DIR", str(state))
+    assert main(["review", "followup", "import", "--by", BY]) == 2
+    assert "needs a saved" in capsys.readouterr().err

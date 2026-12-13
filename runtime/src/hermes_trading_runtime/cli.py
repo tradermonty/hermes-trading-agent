@@ -271,23 +271,40 @@ def _cmd_goal_link(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_review_followup(args: argparse.Namespace) -> int:
-    from datetime import date
+def _confirm_followup(followup_id: str, action: str, by: str) -> None:
+    """Same guard as `review rules set`: a person at a terminal types the id back."""
+    if not sys.stdin.isatty():
+        raise review.ReviewError(f"review followup {action} needs a person at a terminal: stdin is not a terminal. "
+                                 "Run it yourself in a shell.")
+    print(f"{by} will {action} {followup_id}. Type the follow-up id to confirm:", file=sys.stderr)
+    try:
+        typed = input().strip()
+    except (EOFError, KeyboardInterrupt):
+        raise review.ReviewError("no confirmation was typed; nothing changed") from None
+    if typed != followup_id:
+        raise review.ReviewError("confirmation did not match the follow-up id; nothing changed")
 
+
+def _cmd_review_followup(args: argparse.Namespace) -> int:
     from . import followups
 
     state_dir = _safe_state_dir()
     if args.action == "import":
+        if not args.target:
+            raise _UsageError("review followup import needs a saved `review weekly --json` report")
         data = followups.import_report(state_dir, Path(args.target), by=args.by, due=args.due)
         text = (f"{data['review_id']}: opened {len(data['opened'])}, already open {len(data['already_open'])} "
                 f"(due {data['due']})")
     elif args.action == "list":
-        data = followups.listing(state_dir, args.on or date.today().isoformat(), review_type=args.type,
+        data = followups.listing(state_dir, args.on or followups.today_new_york(), review_type=args.type,
                                  goal_id=args.goal, include_closed=args.all)
         text = followups.render(data).rstrip("\n")
     else:
         if not args.target:
             raise _UsageError(f"review followup {args.action} needs a follow-up id")
+        # Validate first so a bad request fails before the prompt.
+        followups.check_action(state_dir, args.target, args.action, by=args.by, due=args.due)
+        _confirm_followup(args.target, args.action, args.by)
         data = followups.act(state_dir, args.target, args.action, by=args.by, note=args.note, due=args.due)
         text = f"{data['followup_id']}: {data['state']}, due {data['due']} (history kept)"
     _print(data, args.json, text)
@@ -509,7 +526,7 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--by", help="the person deciding (import, complete, defer, withdraw)")
     q.add_argument("--due", help="due date YYYY-MM-DD (import: default period end + 7 days; defer: required, later)")
     q.add_argument("--note")
-    q.add_argument("--on", help="list: date to compare due dates with (default: today)")
+    q.add_argument("--on", help="list: date to compare due dates with (default: today in New York)")
     q.add_argument("--type", choices=("trade", "investment"), help="list: only this review type")
     q.add_argument("--goal", help="list: only this goal id")
     q.add_argument("--all", action="store_true", help="list: include completed and withdrawn questions")

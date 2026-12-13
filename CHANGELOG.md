@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Practice 08 (#33): carry open follow-up questions into the next weekly review
 
 - `hermes-trading review followup import|list|complete|defer|withdraw` keeps personal review questions in an append-only `<state>/reviews/followups.jsonl` with review id, goal id, review type, question, due date and state. Importing a saved weekly report opens each question once while it is open; trading and investing questions stay apart for the same symbol.
-- Closing needs an explicit `complete`, `withdraw` or `defer` with a later due date; history is kept. Weekly reports list the carried open questions. The rule-candidate ledger and `review rules set` are untouched. Tests: `runtime/tests/test_followups.py` (three-week replay).
+- Closing needs an explicit `complete`, `withdraw` or `defer` with a later due date, confirmed at a terminal like `review rules set`; history is kept, and replaying a review does not reopen what was closed in it. Weekly reports list the carried open questions. The rule-candidate ledger and `review rules set` are untouched. Tests: `runtime/tests/test_followups.py` (three-week replay).
 
 ### Practice 06 (#30): separate long-term and swing goals
 

@@ -504,11 +504,13 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
 def weekly_review_report(state_dir: Path, mode: str, start: str, end: str, **kw) -> dict:
     """The weekly report plus the open follow-up questions it carries (issue #33; read only)."""
     data = _weekly_review_report(state_dir, mode, start, end, **kw)
-    types = {"trade": ("trade",), "investment": ("investment",), "both": ("trade", "investment")}[mode]
     scope = data["scope"]
-    goal_ids = scope.get("goal_ids") if mode != "both" else (
-        sorted(set(scope["trade"].get("goal_ids") or []) | set(scope["investment"].get("goal_ids") or [])))
-    data["carried_followups"] = followups.carried_for_report(state_dir, data["period"]["to"], types, goal_ids)
+    goals_by_type = ({"trade": scope["trade"].get("goal_ids") or [],
+                      "investment": scope["investment"].get("goal_ids") or []} if mode == "both"
+                     else {mode: scope.get("goal_ids") or []})
+    carried = followups.carried_for_report(state_dir, data["period"]["to"], goals_by_type)
+    data["carried_followups"] = carried["items"]
+    data["carried_followups_warning"] = carried["warning"]
     return data
 
 
@@ -661,10 +663,16 @@ def render_markdown(data: dict) -> str:
     if carried is None:
         return body
     lines = ["## Carried follow-up questions (`review followup`)"]
-    lines += [f"- {c['followup_id']} [{c['review_type']}{' / ' + c['goal_id'] if c['goal_id'] else ''}] "
-              f"{c['question']} (due {c['due']}{', due now' if c['due_now'] else ''}; from {c['review_id']})"
+    if data.get("carried_followups_warning"):
+        lines.append(f"- Not shown: {data['carried_followups_warning']}")
+    lines += [f"- {c['followup_id']} [{c['review_type']}{' / ' + ','.join(c['goal_ids']) if c['goal_ids'] else ''}] "
+              f"{c['question']} (due {c['due']}{', due by the end of this period' if c['due_by_period_end'] else ''}; "
+              f"from {c['review_id']})"
               for c in carried] or ["- None open"]
-    return body.replace("## Human decision gate", "\n".join(lines) + "\n\n## Human decision gate", 1)
+    section = "\n".join(lines) + "\n\n"
+    if "## Human decision gate" not in body:
+        return body + "\n" + section
+    return body.replace("## Human decision gate", section + "## Human decision gate", 1)
 
 
 def _render_markdown(data: dict) -> str:
