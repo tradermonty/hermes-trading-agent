@@ -254,75 +254,105 @@ def _cover_end(first: str, last: str, today: str) -> str:
     return min(last, today)
 
 
-MAX_EXACT_TRANSACTIONS = 900  # recursion depth bound; beyond it a nearest-first greedy pass is used
+MAX_MATCH_STATES = 50_000  # beyond this many search states, a nearest-first greedy pass is used
 
 
-def _assign_contributions(schedules: list[dict], pool: list[dict], fits) -> dict[int, int]:  # noqa: ANN001
-    """{transaction index: schedule index}, chosen as a whole.
+def _assign_contributions(schedules: list[dict], pool: list[dict], fits, today: str  # noqa: ANN001
+                          ) -> tuple[dict[int, int], bool]:
+    """({transaction index: schedule index}, exact), chosen as a whole.
 
-    Cost, compared in order: schedules not paid in full, total shortfall, days
-    between payment and schedule, amount overpaid. Exact: a dynamic program
-    over transactions in date order whose state is what the schedules still
-    open on that date are owed (a schedule's window closes LATE_DAYS after it).
+    Cost, compared in order: due schedules (dated on or before the as-of day)
+    not paid in full, their shortfall, then the same for schedules not yet
+    due (a payment made early still counts, but never at the expense of one
+    that is due), then days between payment and schedule, then the amount
+    overpaid. Exact: a forward dynamic program over transactions in date
+    order; its state is what the schedules open on that date still owe (a
+    schedule's window closes LATE_DAYS after it). If the state count passes
+    MAX_MATCH_STATES (many unfiltered schedules on the same days), a
+    nearest-first pass is used and `exact` is False.
     """
     lo = [date.fromisoformat(_shift(c["scheduled_on"], -EARLY_DAYS)) for c in schedules]
     hi = [date.fromisoformat(_shift(c["scheduled_on"], LATE_DAYS)) for c in schedules]
+    due = [c["scheduled_on"] <= today for c in schedules]
     when = [date.fromisoformat(t["date"]) for t in pool]
     options = []
     for i, t in enumerate(pool):
         row = [(k, abs((when[i] - date.fromisoformat(c["scheduled_on"])).days)) for k, c in enumerate(schedules)
                if lo[k] <= when[i] <= hi[k] and fits(c, t)]
-        # On equal distance the later schedule comes first: the payment is early for it.
-        options.append(sorted(row, key=lambda o: (o[1], -lo[o[0]].toordinal())))
+        # Tried in this order, so it settles ties: nearest, then a schedule for
+        # this symbol before an unfiltered one, then the later schedule.
+        options.append(sorted(row, key=lambda o: (o[1], schedules[o[0]]["symbol"] is None,
+                                                  -lo[o[0]].toordinal())))
     live = [i for i, o in enumerate(options) if o]
-    owed0 = tuple(c["amount"] for c in schedules)
+    if not live:
+        return {}, True
     zero = Decimal(0)
 
     def closing(owed: tuple, ks) -> tuple:  # noqa: ANN001
-        vals = [owed[k] for k in ks]
-        return (sum(1 for x in vals if x > 0), sum((x for x in vals if x > 0), zero), 0,
-                sum((-x for x in vals if x < 0), zero))
+        cost = [0, zero, 0, zero, 0, zero]
+        for k in ks:
+            x, base = owed[k], 0 if due[k] else 2
+            if x > 0:
+                cost[base] += 1
+                cost[base + 1] += x
+            elif x < 0:
+                cost[5] -= x
+        return tuple(cost)
 
     def add(a: tuple, b: tuple) -> tuple:
         return tuple(x + y for x, y in zip(a, b))
 
-    if not live:
-        return {}
-    if len(live) > MAX_EXACT_TRANSACTIONS:
-        owed, out = list(owed0), {}
-        for i in live:
-            for k, _gap in options[i]:
-                if owed[k] > 0:
-                    out[i], owed[k] = k, owed[k] - pool[i]["amount"]
-                    break
-        return out
-
     days = [when[i] for i in live]
+    count = len(live)
     # Schedules whose window closes in [days[n], days[n+1]) are settled after transaction n.
     closes_after = [[k for k in range(len(schedules)) if days[n] <= hi[k]
-                     and (n + 1 == len(live) or hi[k] < days[n + 1])] for n in range(len(live))]
-    open_at = [[k for k in range(len(schedules)) if lo[k] <= days[n] <= hi[k]] for n in range(len(live))]
-    memo: dict[tuple, tuple] = {}
-
-    def best(n: int, owed: tuple) -> tuple:
-        key = (n, tuple(owed[k] for k in open_at[n]))
-        if key in memo:
-            return memo[key]
+                     and (n + 1 == count or hi[k] < days[n + 1])] for n in range(count)]
+    open_at = [[k for k in range(len(schedules)) if lo[k] <= days[n] <= hi[k]] for n in range(count)]
+    initial = [c["amount"] for c in schedules]
+    start = (0, zero, 0, zero, 0, zero)
+    # A state holds only what the schedules open on the current date still owe;
+    # any other schedule not yet settled is untouched and owes its full amount.
+    layer: dict[tuple, tuple] = {(): (start, {}, None, None)}
+    layers = []
+    states = 0
+    for n in range(count):
         i = live[n]
-        choices = [None] + [k for k, _gap in options[i] if owed[k] > 0]
-        result = None
-        for k in choices:
-            nxt = owed if k is None else owed[:k] + (owed[k] - pool[i]["amount"],) + owed[k + 1:]
-            gap = 0 if k is None else next(g for kk, g in options[i] if kk == k)
-            cost = add((0, zero, gap, zero), closing(nxt, closes_after[n]))
-            rest = best(n + 1, nxt) if n + 1 < len(live) else ((0, zero, 0, zero), ())
-            total = add(cost, rest[0])
-            if result is None or total < result[0]:
-                result = (total, ((i, k),) + rest[1])
-        memo[key] = result
-        return result
+        nxt_layer: dict[tuple, tuple] = {}
+        for key, (cost, owed, _prev, _k) in layer.items():
+            for k, gap in [(None, 0)] + [(k, g) for k, g in options[i] if owed.get(k, initial[k]) > 0]:
+                nxt = owed if k is None else {**owed, k: owed.get(k, initial[k]) - pool[i]["amount"]}
+                settled = closing({j: nxt.get(j, initial[j]) for j in closes_after[n]}, closes_after[n])
+                total = add(add(cost, (0, zero, 0, zero, gap, zero)), settled)
+                if n + 1 < count:
+                    carry = {j: nxt.get(j, initial[j]) for j in open_at[n + 1]}
+                    nkey = tuple(carry.values())
+                else:
+                    carry, nkey = {}, ()
+                if nkey not in nxt_layer or total < nxt_layer[nkey][0]:
+                    nxt_layer[nkey] = (total, carry, key, k)
+        states += len(nxt_layer)
+        if states > MAX_MATCH_STATES:
+            return _greedy_contributions(schedules, pool, live, options), False
+        layers.append(nxt_layer)
+        layer = nxt_layer
+    out: dict[int, int] = {}
+    key = min(layer, key=lambda kk: layer[kk][0])
+    for n in range(count - 1, -1, -1):
+        _cost, _owed, prev, k = layers[n][key]
+        if k is not None:
+            out[live[n]] = k
+        key = prev
+    return out, True
 
-    return {i: k for i, k in best(0, owed0)[1] if k is not None}
+
+def _greedy_contributions(schedules: list[dict], pool: list[dict], live: list[int], options: list) -> dict[int, int]:
+    owed, out = [c["amount"] for c in schedules], {}
+    for i in live:
+        for k, _gap in options[i]:
+            if owed[k] > 0:
+                out[i], owed[k] = k, owed[k] - pool[i]["amount"]
+                break
+    return out
 
 
 def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
@@ -356,7 +386,7 @@ def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
     # whole (exact search; greedy rules leave fully paid weeks marked missed):
     # most schedules paid in full, then the smallest shortfall, then the
     # nearest dates, then the least overpaid.
-    assignment = _assign_contributions(in_period, pool, fits)
+    assignment, exact = _assign_contributions(in_period, pool, fits, today)
     for i, k in sorted(assignment.items()):
         used.add(i)
         taken[k].append(i)
@@ -384,9 +414,19 @@ def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
         else:
             row["status"] = "partial" if taken[k] else "missed"
         rows.append(row)
-    return {"status": "scheduled" if rows else "none_due_in_period", "rows": rows,
-            "unscheduled_contributions": [{**pool[i], "amount": _n(pool[i]["amount"])}
-                                          for i in in_period_tx if i not in used]}
+    # A payment made this period for a schedule in another period is listed
+    # here, so every payment dated in the period is visible somewhere.
+    elsewhere = [{**pool[i], "amount": _n(pool[i]["amount"]), "applied_to": in_period[assignment[i]]["scheduled_on"]}
+                 for i in in_period_tx if i in assignment
+                 and not first <= in_period[assignment[i]]["scheduled_on"] <= last]
+    out = {"status": "scheduled" if rows else "none_due_in_period", "rows": rows,
+           "unscheduled_contributions": [{**pool[i], "amount": _n(pool[i]["amount"])}
+                                         for i in in_period_tx if i not in used],
+           "applied_to_other_periods": elsewhere, "matching": "exact" if exact else "approximate"}
+    if not exact:
+        out["note"] = ("too many overlapping schedules to match exactly; nearest-first matching was used, "
+                       "so a schedule may show as partial or missed although it was paid")
+    return out
 
 
 def _flows(pf: dict, first: str, last: str, today: str) -> dict:
@@ -727,6 +767,10 @@ def render_investment_markdown(view: dict) -> list[str]:
         lines.append(f"- Contributions: {contrib['status']}")
     if contrib.get("unscheduled_contributions"):
         lines.append(f"- Contributions with no schedule: {len(contrib['unscheduled_contributions'])}")
+    for c in contrib.get("applied_to_other_periods") or []:
+        lines.append(f"- {c['amount']} on {c['date']} counted for the contribution scheduled {c['applied_to']}")
+    if contrib.get("matching") == "approximate":
+        lines.append(f"- Note: {contrib['note']}")
     flows = view["cash_flows"]
     if flows["status"] == "unknown":
         lines.append(f"- Cash flows: unknown ({flows['note']})")
