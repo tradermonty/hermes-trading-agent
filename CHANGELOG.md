@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Practice 01+02 (#26): saved Alpaca calendars anchor the scheduled briefs
+
+- **`market.calendar.provider: alpaca`** now reads the calendar saved by `hermes-trading alpaca capture`, without credentials or network: the newest capture with a complete calendar, or the one named by `market.calendar.capture`. Coverage is the requested range, so a missing date inside it is a confirmed closure; open and close times, including early closes, come from the capture. Incomplete reads, hash mismatches, unparsable, out-of-range, duplicate or conflicting rows give `degraded` with the reason. Doctor shows the capture, its time and coverage, and warns when coverage no longer spans today's lookups. Fixture and unconfigured modes are unchanged.
+- **`hermes-trading market job <preset>`** derives a scheduled job's fire time from its preset schedule, resolves the target session and last completed close in New York at that time, and reports scheduled time, run time and lateness. It returns `withheld` when the scheduler zone differs or the run is more than 24 hours late (pass `--scheduled`), and never uses a close later than the run.
+- The pre-market and after-close prompts run it first, report the four times and sessions, and check `status` even on exit 0. Weekly and monthly schedules and prompts are unchanged.
+- Tests: `runtime/tests/test_alpaca_calendar.py`, `runtime/tests/test_market_job.py`, `tests/test_prompt_session_anchor.py`.
+
 ### HERMES-09c: exits, mechanical protection, partial holdings and stop modes (library plus `stop-mode`)
 
 - **Stop modes separate new risk from held shares.** `NORMAL`, `ENTRIES_HALTED` (no new entry at prepare or send; exits and protective stops continue) and `FROZEN` (this component sends nothing). No mode cancels an order or closes a position: `set_stop_mode` and `check_protection` take no broker, and there is no cancel-all or liquidate-all. Changes are kept in an append-only `stop_modes` table. New command `hermes-trading-execution stop-mode [--set MODE --by OPERATOR --reason TEXT]`; `status` shows the stop mode and the ledger's held shares.

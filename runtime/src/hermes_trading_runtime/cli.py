@@ -238,22 +238,39 @@ def _cmd_review_share_export(args: argparse.Namespace) -> int:
     return 0
 
 
-def _parse_at(raw: str | None) -> datetime:
+def _parse_at(raw: str | None, flag: str = "--at") -> datetime:
     if raw is None:
         return datetime.now(timezone.utc)
     try:
         value = datetime.fromisoformat(raw)
     except ValueError as exc:
-        raise _UsageError(f"--at {raw!r} is not an ISO 8601 time") from exc
+        raise _UsageError(f"{flag} {raw!r} is not an ISO 8601 time") from exc
     if value.tzinfo is None:
-        raise _UsageError(f"--at {raw!r} has no UTC offset; write e.g. 2026-03-09T06:00:00-07:00")
+        raise _UsageError(f"{flag} {raw!r} has no UTC offset; write e.g. 2026-03-09T06:00:00-07:00")
     if not 1900 <= value.year <= 9000:
-        raise _UsageError(f"--at {raw!r} is outside the supported years 1900-9000")
+        raise _UsageError(f"{flag} {raw!r} is outside the supported years 1900-9000")
     return value
 
 
 class _UsageError(ValueError):
     pass
+
+
+def _cmd_market_job(args: argparse.Namespace) -> int:
+    from . import schedule_job
+
+    run_at = _parse_at(args.run_at, "--run-at") if args.run_at else None
+    scheduled = _parse_at(args.scheduled, "--scheduled") if args.scheduled else None
+    try:
+        data = schedule_job.job_anchor(dict(os.environ), args.preset, root=args.profile_root, run_at=run_at,
+                                       scheduled=scheduled)
+    except schedule_job.JobError as exc:
+        raise _UsageError(str(exc)) from exc
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+    else:
+        print(schedule_job.render(data), end="")
+    return 0
 
 
 def _cmd_market_session(args: argparse.Namespace) -> int:
@@ -333,6 +350,17 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--target", choices=("before-open", "after-close"), help="also show which session a job of this kind works on")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_market_session)
+    q = market_sub.add_parser(
+        "job",
+        help="the session a scheduled pre-market or after-close job works on (read `status`; exit 0 also when "
+             "degraded or withheld)",
+    )
+    q.add_argument("preset", help="preset slug, e.g. pre-market-routine or after-close-review")
+    q.add_argument("--run-at", help="when the job actually runs, ISO 8601 with offset (default: now)")
+    q.add_argument("--scheduled", help="the job's scheduled time, when known; overrides the derived one")
+    q.add_argument("--profile-root", type=Path, help="installed profile or repo root (reads data/schedule-presets.yaml)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_market_job)
 
     p = sub.add_parser("review", help="manual decision review; no API keys, broker or market data")
     review_sub = p.add_subparsers(dest="review_command", required=True)

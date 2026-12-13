@@ -413,11 +413,11 @@ Unknown keys, a market zone other than New York, an unknown display zone, an unk
 
 ### Calendar provider contract
 
-A provider answers `sessions(start, end)` with the range it vouches for and the trading sessions inside it (`date`, `open`, `close`, timezone-aware). A date inside the range without a session is a closed day; a date outside it is unknown. Open and close must fall on the session's New York date, open before close, one session per date. The shape follows Alpaca `GET /v2/calendar`, so the Alpaca adapter (HERMES-04a) can implement the same contract; the runtime does not fetch a calendar itself yet.
+A provider answers `sessions(start, end)` with the range it vouches for and the trading sessions inside it (`date`, `open`, `close`, timezone-aware). A date inside the range without a session is a closed day; a date outside it is unknown. Open and close must fall on the session's New York date, open before close, one session per date. The shape follows Alpaca `GET /v2/calendar`. Providers never fetch: the Alpaca provider reads saved captures.
 
 - `none` (default): no calendar. Market-dependent results are `degraded`.
 - `fixture`: a YAML file in the same shape (see `runtime/tests/fixtures/us_equity_calendar_2026.yaml`). For tests and offline checks; doctor reports it as `WARN`, not a live calendar.
-- `alpaca`: not wired yet. HERMES-04a captures `GET /v2/calendar`, but a provider that reads those captures is a follow-up; until then doctor reports it as `WARN` (not available) and results are `degraded`.
+- `alpaca`: the calendar saved by `hermes-trading alpaca capture` (the `calendar` operation), read without credentials or network. `market.calendar.capture` selects a capture id under `$HERMES_TRADING_STATE_DIR/raw/alpaca/captures/` or an absolute directory; by default the newest capture whose calendar was read completely is used. Coverage is the `start`..`end` requested from Alpaca, so a date in that range with no row is a confirmed closure; open and close come from the capture, including early closes. An incomplete calendar read, a page that does not match the manifest hash, unparsable or out-of-range rows, and duplicate or conflicting rows for one date are rejected, and results are `degraded` with the reason. Doctor shows the capture id, capture time, environment and coverage, and warns when today's lookups (seven days each side) fall outside it. A capture is taken from today minus 7 to plus 30 days (UTC), so capture again at least every three weeks.
 
 A provider that fails, breaks the contract, or does not cover the dates asked about gives `degraded`, never a guess from the weekday.
 
@@ -436,6 +436,17 @@ It shows the New York market date, the phase (`pre_open`, `open`, `after_close`,
 - `after-close` (the after-close preset): today's session once it has closed. On a closed day or before the close there is no session to review, and the latest completed close is the basis.
 
 `--at` needs a UTC offset. For a scheduled job, pass the time it was scheduled for, not the time it ran: Hermes runs a missed job once, late, and a Friday after-close review that runs on Saturday would otherwise find no session to review. The exit code is 0 also when the result is degraded: read `status`. Exit 2 means invalid settings or an invalid `--at`.
+
+### `hermes-trading market job`
+
+```bash
+hermes-trading market job pre-market-routine --json
+hermes-trading market job after-close-review --run-at 2026-12-12T09:00:00-08:00 --scheduled 2026-12-11T13:15:00-08:00
+```
+
+The pre-market and after-close cron prompts run this first. Hermes gives a job neither its scheduled time nor a target session, and it runs a missed job once, late, so the command derives the scheduled time from the preset's cron expression in `schedule_timezone`: the latest fire time at or before the run. It then resolves the session at that time in New York with the configured calendar and reports `scheduled_at`, `run_at`, `lateness_minutes`, `target_session`, the posture basis and `last_completed_close`. A Friday after-close job that runs on Saturday morning still covers Friday.
+
+The derived time is trusted only when Hermes evaluates the schedule in `schedule_timezone` (the same check as doctor's `schedule_timezone`) and the run is no more than 24 hours after the fire time; otherwise `status` is `withheld`, the brief withholds date-dependent conclusions, and `--scheduled` gives the time explicitly. Without a calendar, or when it cannot verify the session, `status` is `degraded`. A close later than the run time is never used. The exit code is 0 for `ok`, `degraded` and `withheld`: read `status`. Exit 2 means an unknown preset, a preset without a market session (weekly and monthly), no `data/schedule-presets.yaml` (pass `--profile-root`, set `HERMES_TRADING_PROFILE_ROOT`, or run where `HERMES_HOME` is the profile), or an invalid time.
 
 `display.timezone` (how this command shows times) and the report label (`display_timezone` / `HERMES_TRADING_TIMEZONE`) are separate settings with the same default; doctor does not compare them.
 

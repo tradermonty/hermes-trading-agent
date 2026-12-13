@@ -14,6 +14,8 @@ not taken as proof that the market is open.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
@@ -335,3 +337,127 @@ def job_target(kind: str, view: MarketSession) -> JobTarget:
             "(resolved at the time given; for a late run give the scheduled time)",
         )
     return JobTarget(kind, "ok", None, basis, f"session on {view.market_date} has not closed yet")
+
+
+# --- Alpaca calendar captures (issue #26) ----------------------------------------------
+
+CAPTURE_SUBDIR = ("raw", "alpaca", "captures")
+
+
+class AlpacaCaptureCalendarProvider:
+    """Calendar read from a saved Alpaca capture (`hermes-trading alpaca capture`).
+
+    Uses no credentials and no network. The capture's ``calendar`` operation
+    must be complete, its one page must match the hash in the manifest, and
+    the coverage is the ``start``..``end`` that was requested from
+    ``GET /v2/calendar``; a date in that range with no row is a confirmed
+    closure. ``source`` is a capture directory, or the captures root, where
+    the newest capture with a complete calendar is used.
+    """
+
+    def __init__(self, source: Path, *, pick_latest: bool) -> None:
+        self.source = Path(source)
+        self.pick_latest = pick_latest
+        self._window: CalendarWindow | None = None
+        self.capture_id: str | None = None
+        self.captured_at: str | None = None
+        self.environment: str | None = None
+
+    @property
+    def name(self) -> str:
+        if self._window is None:
+            try:
+                self._load()
+            except Exception:  # noqa: BLE001 - a name must never raise; _load reports the error
+                pass
+        if self.capture_id is None:
+            return "alpaca-capture:unknown"
+        return f"alpaca-capture:{self.capture_id} (captured {self.captured_at}, {self.environment})"
+
+    def _capture_dir(self) -> Path:
+        if not self.pick_latest:
+            return self.source
+        try:
+            names = sorted((d.name for d in self.source.iterdir() if d.is_dir()), reverse=True)
+        except OSError as exc:
+            raise CalendarUnavailable(f"{self.source}: no Alpaca captures ({exc.__class__.__name__})") from exc
+        for name in names:  # capture ids start with the UTC start time: name order is time order
+            try:
+                manifest = json.loads((self.source / name / "manifest.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            op = ((manifest.get("operations") or {}).get("calendar") or {}) if isinstance(manifest, dict) else {}
+            if isinstance(op, Mapping) and op.get("status") == "complete" and op.get("complete") is True:
+                return self.source / name
+        raise CalendarUnavailable(f"{self.source}: no capture with a complete calendar; run "
+                                  "`hermes-trading alpaca capture` with the calendar operation")
+
+    def _load(self) -> CalendarWindow:
+        if self._window is not None:
+            return self._window
+        cap = self._capture_dir()
+        try:
+            manifest = json.loads((cap / "manifest.json").read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise CalendarUnavailable(f"{cap}: no manifest.json; not a finished capture") from exc
+        except (OSError, ValueError) as exc:
+            raise CalendarContractError(f"{cap}/manifest.json is unreadable ({exc.__class__.__name__})") from exc
+        if not isinstance(manifest, Mapping):
+            raise CalendarContractError(f"{cap}/manifest.json is not an object")
+        op = (manifest.get("operations") or {}).get("calendar") or {}
+        if op.get("status") != "complete" or op.get("complete") is not True:
+            raise CalendarUnavailable(f"capture {cap.name}: calendar was not read completely "
+                                      f"(status {op.get('status', 'not requested')})")
+        params = op.get("params") or {}
+        start = _as_date(params.get("start"), "calendar.params.start")
+        end = _as_date(params.get("end"), "calendar.params.end")
+        if start > end:
+            raise CalendarContractError(f"capture {cap.name}: calendar range {start}..{end} is reversed")
+        pages = [f for f in manifest.get("files") or [] if isinstance(f, Mapping) and f.get("operation") == "calendar"]
+        if len(pages) != 1:
+            raise CalendarContractError(f"capture {cap.name}: expected one calendar page, found {len(pages)}")
+        page = pages[0]
+        try:
+            body = (cap / str(page.get("path"))).read_bytes()
+        except OSError as exc:
+            raise CalendarContractError(f"capture {cap.name}: calendar page cannot be read") from exc
+        if hashlib.sha256(body).hexdigest() != page.get("sha256"):
+            raise CalendarContractError(f"capture {cap.name}: calendar page does not match the manifest hash")
+        try:
+            rows = json.loads(body.decode("utf-8"))
+        except (ValueError, RecursionError) as exc:
+            raise CalendarContractError(f"capture {cap.name}: calendar page is not JSON") from exc
+        if not isinstance(rows, list):
+            raise CalendarContractError(f"capture {cap.name}: calendar page is not a list")
+        sessions: dict[date, Session] = {}
+        for i, row in enumerate(rows):
+            if not isinstance(row, Mapping):
+                raise CalendarContractError(f"capture {cap.name}: calendar[{i}] is not an object")
+            day = _as_date(row.get("date"), f"calendar[{i}].date")
+            o = datetime.combine(day, _as_time(row.get("open"), f"calendar[{i}].open"), MARKET_TZ)
+            c = datetime.combine(day, _as_time(row.get("close"), f"calendar[{i}].close"), MARKET_TZ)
+            if not start <= day <= end:
+                raise CalendarContractError(f"capture {cap.name}: session {day} is outside the requested "
+                                            f"{start}..{end}")
+            if day in sessions:
+                kind = "duplicate" if (sessions[day].open, sessions[day].close) == (o, c) else "conflicting"
+                raise CalendarContractError(f"capture {cap.name}: {kind} rows for {day}")
+            sessions[day] = Session(day, o, c)
+        window = validate_window(CalendarWindow(start, end, tuple(sessions.values())), start, end)
+        self.capture_id = str(manifest.get("capture_id") or cap.name)
+        self.captured_at = str(page.get("received_at") or manifest.get("finished_at"))
+        self.environment = str(manifest.get("environment"))
+        self._window = window
+        return window
+
+    def coverage(self) -> tuple[date, date]:
+        w = self._load()
+        return w.start, w.end
+
+    def sessions(self, start: date, end: date) -> CalendarWindow:
+        full = self._load()
+        if start < full.start or end > full.end:
+            raise CalendarUnavailable(
+                f"capture {self.capture_id}: {start}..{end} is outside its coverage {full.start}..{full.end}"
+            )
+        return CalendarWindow(start, end, tuple(s for s in full.sessions if start <= s.date <= end))
