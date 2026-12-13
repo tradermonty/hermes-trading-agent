@@ -1362,6 +1362,20 @@ Each record's `at_decision` block (ticker, setup, decision date, decision, `evid
 
 A test runs the pinned CTS coach on the generated coach file. A finding from the coach or the replay comes back as a rule candidate (`review rules propose`, starts as `proposed`); only a person moves it on (HERMES-06a rules). Nothing here activates a rule in the CTS approved-rule ledger.
 
+### Lab experiment handoff check
+
+```bash
+hermes-trading review lab-check --file lab-handoff.json [--json]
+```
+
+A TraderMonty Lab experiment is a simulation, separate from real trading decisions; `review handoffs` above exports real decision records for a different flow. `review lab-check` checks one Lab handoff against `schemas/lab-experiment-handoff.v1.schema.json` (`format: tradermonty-lab-handoff/v1`) and previews it locally. The handoff has three groups:
+
+- `experiment`: `title`, optional `description`, `inputs` (`sample` or `real`), `period` (`start` before `end`, real calendar dates), `costs` (`commission_bps_per_side`, `slippage_bps_per_side`) and `benchmark` (`symbol`, `return_basis`: `total_return` or `price_return`).
+- `results`: `units` must say `return: annualized_percent` and `drawdown: positive_magnitude_percent`; `strategy` and `benchmark` each give `annualized_return_pct` and `max_drawdown_pct` (a positive magnitude: 28.9 means a 28.9% fall); optional `trade_count`.
+- `question`: the user's question for Coach.
+
+Plus `language` (`en` or `ja`). Unknown keys, account or broker fields (any key naming an account, broker, key, token, order or position), invalid or reversed periods, negative drawdowns (a reversed sign convention) and other unit labels are refused with every problem listed (exit 1). The preview gives the differences as strategy minus benchmark in percentage points: annualized 1.7% vs 7.5% is −5.8 points, and drawdowns 28.9% vs 29.6% are −0.7 points, a shallower fall. Free text is shown quoted, as data. The command reads only that file: it does not use the state dir, change decision counts or broker records, upload or post anything. It does not find or remove personal information; read the original text yourself before sharing it. English and Japanese fixtures are in `runtime/tests/fixtures/lab/`.
+
 ### Share candidates
 
 `review share-export` writes one new file (0600, never overwritten) of decision cases for you to read and share yourself. Hermes posts nothing. The format is internal (`hermes-internal-decision-case/v1`): the common decision case schema (CTS #713) is not available, and the file says it does not follow it.

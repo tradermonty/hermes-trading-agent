@@ -1,0 +1,37 @@
+{
+  "format": "tradermonty-lab-handoff/v1",
+  "experiment": {
+    "inputs": "sample",
+    "period": {
+      "start": "2015-01-02",
+      "end": "2024-12-31"
+    },
+    "costs": {
+      "commission_bps_per_side": 1,
+      "slippage_bps_per_side": 5
+    },
+    "benchmark": {
+      "symbol": "SPY",
+      "return_basis": "total_return"
+    },
+    "title": "Synthetic 20-day breakout on sample data",
+    "description": "Buy a 20-day high close, exit on a 10-day low close. Sample data only."
+  },
+  "results": {
+    "units": {
+      "return": "annualized_percent",
+      "drawdown": "positive_magnitude_percent"
+    },
+    "strategy": {
+      "annualized_return_pct": 1.7,
+      "max_drawdown_pct": 28.9
+    },
+    "benchmark": {
+      "annualized_return_pct": 7.5,
+      "max_drawdown_pct": 29.6
+    },
+    "trade_count": 412
+  },
+  "language": "en",
+  "question": "The drawdown is similar to the benchmark but the return is much lower. What should I test next?"
+}

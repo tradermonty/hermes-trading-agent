@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tradermonty/hermes-trading-agent/schemas/lab-experiment-handoff.v1.schema.json",
+  "title": "TraderMonty Lab experiment handoff (simulation) v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "tradermonty-lab-handoff/v1"
+    },
+    "language": {
+      "enum": [
+        "en",
+        "ja"
+      ]
+    },
+    "experiment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "inputs": {
+          "enum": [
+            "sample",
+            "real"
+          ],
+          "description": "sample: bundled or synthetic data; real: market history the user supplied"
+        },
+        "period": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "start": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "end": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ]
+        },
+        "costs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "commission_bps_per_side": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "slippage_bps_per_side": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000
+            }
+          },
+          "required": [
+            "commission_bps_per_side",
+            "slippage_bps_per_side"
+          ]
+        },
+        "benchmark": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9.\\-]{0,9}$"
+            },
+            "return_basis": {
+              "enum": [
+                "total_return",
+                "price_return"
+              ]
+            }
+          },
+          "required": [
+            "symbol",
+            "return_basis"
+          ]
+        }
+      },
+      "required": [
+        "title",
+        "inputs",
+        "period",
+        "costs",
+        "benchmark"
+      ]
+    },
+    "results": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "units": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "return": {
+              "const": "annualized_percent"
+            },
+            "drawdown": {
+              "const": "positive_magnitude_percent"
+            }
+          },
+          "required": [
+            "return",
+            "drawdown"
+          ]
+        },
+        "strategy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "annualized_return_pct": {
+              "type": "number",
+              "minimum": -100,
+              "maximum": 10000
+            },
+            "max_drawdown_pct": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "annualized_return_pct",
+            "max_drawdown_pct"
+          ]
+        },
+        "benchmark": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "annualized_return_pct": {
+              "type": "number",
+              "minimum": -100,
+              "maximum": 10000
+            },
+            "max_drawdown_pct": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "annualized_return_pct",
+            "max_drawdown_pct"
+          ]
+        },
+        "trade_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "units",
+        "strategy",
+        "benchmark"
+      ]
+    },
+    "question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    }
+  },
+  "required": [
+    "format",
+    "language",
+    "experiment",
+    "results",
+    "question"
+  ]
+}

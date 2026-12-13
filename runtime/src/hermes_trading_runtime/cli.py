@@ -207,6 +207,27 @@ def _cmd_review_broker_summary(args: argparse.Namespace) -> int:
     return 1 if summary["invalid_records"] else 0
 
 
+def _cmd_review_lab_check(args: argparse.Namespace) -> int:
+    from . import lab_handoff
+
+    try:
+        data = lab_handoff.load(Path(args.file))
+    except lab_handoff.LabHandoffError as exc:
+        if args.json:
+            print(json.dumps({"valid": False, "problems": exc.problems}, indent=2, ensure_ascii=False))
+        else:
+            print(f"{args.file}: not a valid {lab_handoff.FORMAT} handoff", file=sys.stderr)
+            for problem in exc.problems:
+                print(f"- {problem}", file=sys.stderr)
+        return 1
+    view = lab_handoff.preview(data, Path(args.file).name)
+    if args.json:
+        print(json.dumps({"valid": True, **view}, indent=2, ensure_ascii=False))
+    else:
+        print(lab_handoff.render(view), end="")
+    return 0
+
+
 def _cmd_review_handoffs(args: argparse.Namespace) -> int:
     from . import review_broker
 
@@ -381,6 +402,11 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--to", dest="date_to", help="last decision_date (YYYY-MM-DD)")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_review_broker_summary)
+    q = review_sub.add_parser("lab-check", help="check and preview a TraderMonty Lab experiment handoff (simulation; "
+                                                "reads one file, uploads nothing)")
+    q.add_argument("--file", required=True, help="Lab handoff JSON (tradermonty-lab-handoff/v1)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_lab_check)
     q = review_sub.add_parser("handoffs", help="write CTS coach / replay / rule-experiment input files; runs nothing")
     q.add_argument("--out", help="parent folder (default: <state>/reviews/exports/handoffs)")
     q.add_argument("--from", dest="date_from")
