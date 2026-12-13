@@ -439,6 +439,19 @@ It shows the New York market date, the phase (`pre_open`, `open`, `after_close`,
 
 `display.timezone` (how this command shows times) and the report label (`display_timezone` / `HERMES_TRADING_TIMEZONE`) are separate settings with the same default; doctor does not compare them.
 
+### `hermes-trading portfolio check`
+
+```bash
+hermes-trading portfolio check --snapshot my-snapshot.json --cap-pct 25
+hermes-trading portfolio check --capture "$HERMES_TRADING_STATE_DIR/raw/alpaca/captures/<id>" --cap-pct 25 --json
+```
+
+It reads one saved single-account snapshot and reports each position's market value divided by account equity, compared with `--cap-pct` before rounding; a weight equal to the cap is within it. With equity of 100,000 and a 35,000 position it reports 35% and 10 points above a 25% cap. Without `--cap-pct` it shows weights only. Long-only USD accounts only; nothing is fetched or written.
+
+`--snapshot` is a JSON file with `as_of` (with a UTC offset), `source`, `account` (`id`, `currency`, `equity`, `cash`, optional `as_of`) and `positions` (each `symbol`, `qty`, `market_value`, optional `currency`, `side` and `as_of`); unknown keys are refused, and the account id is shown masked. `--capture` reads a finished Alpaca capture: `account-001.json` and the one positions file, checked against the manifest hashes. As for the CTS bridge, positions must have been read completely, the alias must be bound to the observed account, and the account must have been re-read unchanged after the positions; otherwise the capture is refused. Positions that are not US equities or ETFs (crypto, options) are withheld.
+
+A check that cannot be trusted is withheld with its reason. Nonpositive or missing equity, an account currency other than USD, a missing account as-of time, data older than `--max-age-hours` (default 24) or dated after the check time withhold every position. A symbol that is missing, duplicated or not a plain ticker, a short or negative position, a side other than long or short, a missing value or quantity, a currency that differs from the account, or a position observed more than five minutes from the account withhold that position. Cash is reported separately and is never a position; the securities total leaves out shorts and other currencies and is then shown as incomplete. The weights do not measure ETF overlap or leverage-adjusted exposure. The exit code is 0 whatever the result; read `status` (`withheld` for the whole account, `above_cap`, `partly_withheld` when some positions are withheld, `weights_only` or `within_cap`) and `withheld_count`. An excess too small to show is `<0.01`. Exit 2 means the file or capture cannot be read or an option is invalid. `/portfolio-risk-check` reads this command.
+
 ### Doctor
 
 - `time_zones`: display and market zones, or `ERROR` for invalid settings.

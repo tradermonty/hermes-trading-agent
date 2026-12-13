@@ -164,7 +164,7 @@ Every key is **optional** at install time (`distribution.yaml` marks them `requi
 | `/market-regime-daily` | Manual / on-demand | 15-minute regime check: breadth, uptrend participation, exposure ceiling. |
 | `/swing-opportunity-daily` | Manual when risk gate allows | Disciplined swing candidates: thesis, invalidation, position-sizing assumptions. |
 | `/earnings-movers-triage` | Event-driven | Classifies gap-up / gap-down earnings names and PEAD candidates. |
-| `/portfolio-risk-check` | Manual | Exposure, concentration, portfolio heat, open-thesis validity. |
+| `/portfolio-risk-check` | Manual | Exposure, concentration, portfolio heat, open-thesis validity. Position weights against your cap come from `hermes-trading portfolio check` on a saved snapshot. |
 | `/trade-journal` | Manual | Structures trade notes into journal entries with thesis / invalidation / risk record. |
 | `/trade-ticket` | Manual | Captures a candidate as a JSON-Schema-validated trade ticket with an explicit human approval gate (`DRAFT` / `REVIEW_READY` / `APPROVED` / `REJECTED` / `EXPIRED`). Ticket output only — **never executes orders**. Persistence is operator-confirmed (`HERMES_TRADE_TICKET_DIR`, suggested save basename `<ticket_id>.ticket.yaml`); optional `journal_bridge` block hands off APPROVED tickets to `trader-memory-core`. See `schemas/trade-ticket.schema.json` and `docs/04-skill-integration-strategy.md` "Trade ticket primitive" / "Ticket persistence and journal bridge". |
 | `/weekly-trade-review` | Manual | Weekly decisions (including passes), fills and closed-trade outcomes kept apart; win rate and mean R only from closed trades with a recorded R. Reads `hermes-trading review weekly --mode trade`. |
