@@ -437,6 +437,17 @@ It shows the New York market date, the phase (`pre_open`, `open`, `after_close`,
 
 `--at` needs a UTC offset. For a scheduled job, pass the time it was scheduled for, not the time it ran: Hermes runs a missed job once, late, and a Friday after-close review that runs on Saturday would otherwise find no session to review. The exit code is 0 also when the result is degraded: read `status`. Exit 2 means invalid settings or an invalid `--at`.
 
+### `hermes-trading status today`
+
+```bash
+hermes-trading status today --profile-root ~/.hermes/profiles/trading-research-assistant --alias trading-research-assistant
+hermes-trading status today --at 2026-12-11T14:00:00-08:00 --json
+```
+
+Answers whether today's scheduled briefs are usable. For each preset with a market session (the pre-market and after-close jobs) it computes today's fire time from the preset schedule in `schedule_timezone` and compares it with what Hermes recorded for the managed job (found by the marker line `cron-setup/create_cron_jobs.py` writes): `<profile>/cron/jobs.json` (`last_run_at`, `last_status`, `fire_claim`, `enabled`, `created_at`) and the run output files `<profile>/cron/output/<job id>/<YYYY-MM-DD_HH-MM-SS>.md`, whose names are the run ids shown.
+
+States: `success` and `failure` (the latest run since today's fire time; Hermes keeps only the latest status, so a later failure is never hidden by an earlier success), `running` (claimed, no result yet), `not_yet_due` (before the fire time, or up to 45 minutes after it), `missed` (no run recorded after that), `not_applicable` (no fire time today, a paused job, or a job registered after today's fire time) and `unobservable` (no readable `jobs.json`, no managed job, or a run without a recorded status). A missed run is never inferred when tracking is unavailable. Each row shows the run ids today, the last run and last known success, the session the job works on (from the market calendar; on a holiday the evening job has no session to review) and the next diagnostic command. `overall` is the worst state and `usable` is true when every job succeeded, is not yet due or does not apply. The command reads files only: it runs, retries and delivers nothing, writes nothing, and shows no prompt text, error text, credentials or account numbers. Exit 0 whatever the result.
+
 ### `hermes-trading market job`
 
 ```bash
