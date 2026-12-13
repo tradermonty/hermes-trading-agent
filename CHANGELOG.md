@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Practice 07A (#31): Weekly Trade Review
+
+- **`hermes-trading review weekly --mode trade --from --to`** reviews New York dates (both ends included) and keeps decisions (by decision date, superseded records left out), executions (each fill once, by fill date; unmatched and contested fills apart) and outcomes (by close date) separate. Markdown and `--json` come from the same data. `--as-of` is the report time: later captures do not count as coverage, and records or captures saved after it are listed. The same saved inputs give the same output, and the command writes nothing, not even an empty store.
+- **R statistics** use only trades closed in the period with a recorded R: win rate = R > 0 count / eligible count (zero R in the denominator) and mean R, shown as exact fractions with the sample size and source, or `unavailable`. Open trades, trades closed after the period and unknown or conflicting close dates are listed separately, and broker flags appear under data issues.
+- **Plan adherence only from explicit evidence** (`--evidence` YAML: `plan`, `closed_on`, `planned_entry`); never inferred from profit or loss. Planned vs actual entry (VWAP of the opening fills, sells for a short) is compared only when both exist and every fill of the linked orders is linked and uncontested; the planned entry can also come from a linked trade ticket.
+- The report distinguishes broker not connected, stale broker data, no journal records and confirmed zero fills, and ends with follow-up questions that cite record or fill ids (a pass-only week still gets one).
+- Output contract `hermes-weekly-review/v1` (period, as-of, provenance, freshness, scope with goal ids and unclassified count, follow-up questions), to be shared with the investment view (#32).
+- New manual bundle `/weekly-trade-review` (`skill-bundles/weekly-trade-review.yaml`, mapping entry in `data/skill-mapping.yaml`); no cron preset.
+- Tests: `runtime/tests/test_weekly_review.py` (synthetic records and captures). No broker, network or model call.
+
 ### HERMES-09c: exits, mechanical protection, partial holdings and stop modes (library plus `stop-mode`)
 
 - **Stop modes separate new risk from held shares.** `NORMAL`, `ENTRIES_HALTED` (no new entry at prepare or send; exits and protective stops continue) and `FROZEN` (this component sends nothing). No mode cancels an order or closes a position: `set_stop_mode` and `check_protection` take no broker, and there is no cancel-all or liquidate-all. Changes are kept in an append-only `stop_modes` table. New command `hermes-trading-execution stop-mode [--set MODE --by OPERATOR --reason TEXT]`; `status` shows the stop mode and the ledger's held shares.
