@@ -451,6 +451,9 @@ class AlpacaCaptureCalendarProvider:
         self.capture_id = str(manifest.get("capture_id") or cap.name)
         self.captured_at = str(page.get("received_at") or manifest.get("finished_at"))
         self.environment = str(manifest.get("environment"))
+        # Kept with the window: sessions() may report an older capture for one
+        # request and must report this one again for the next.
+        self._identity = (self.capture_id, self.captured_at, self.environment)
         self._window = window
         return window
 
@@ -460,6 +463,7 @@ class AlpacaCaptureCalendarProvider:
 
     def sessions(self, start: date, end: date) -> CalendarWindow:
         full = self._load()
+        self.capture_id, self.captured_at, self.environment = self._identity
         if (start < full.start or end > full.end) and self.pick_latest:
             # The newest capture may start too late for a run about an earlier date (a late job):
             # use the newest older capture that covers the whole request, never a mix of captures.
@@ -470,7 +474,7 @@ class AlpacaCaptureCalendarProvider:
                 except (CalendarUnavailable, CalendarContractError):
                     continue
                 if window.start <= start and end <= window.end:
-                    self.capture_id, self.captured_at = older.capture_id, older.captured_at
+                    self.capture_id, self.captured_at, self.environment = older._identity
                     full = window
                     break
         if start < full.start or end > full.end:
