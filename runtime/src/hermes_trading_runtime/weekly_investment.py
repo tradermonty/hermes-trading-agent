@@ -26,6 +26,7 @@ written.
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -264,15 +265,21 @@ def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
     schedule = pf["contributions"]
     tx = pf["transactions"]
     pool_start = _shift(first, -EARLY_DAYS)
-    pool = sorted((t for t in (tx or []) if t["type"] == "contribution" and pool_start <= t["date"] <= min(
-        _shift(last, LATE_DAYS), today)), key=lambda t: (t["date"], t["symbol"] or "", t["amount"]))
+    pool = sorted((t for t in (tx or []) if t["type"] == "contribution" and _shift(pool_start, -LATE_DAYS)
+                   <= t["date"] <= min(_shift(last, LATE_DAYS + EARLY_DAYS), today)),
+                  key=lambda t: (t["date"], t["symbol"] or "", t["amount"]))
     in_period_tx = [i for i, t in enumerate(pool) if first <= t["date"] <= last]
     if not schedule:
         return {"status": "unscheduled", "rows": [],
                 "unscheduled_contributions": [{**pool[i], "amount": _n(pool[i]["amount"])} for i in in_period_tx],
                 "note": "no contribution schedule in the file"}
-    in_period = sorted((c for c in schedule if first <= c["scheduled_on"] <= last),
-                       key=lambda c: (c["scheduled_on"], c["symbol"] or "", c["amount"]))
+    # Schedules near the period take part in matching so a transaction is never
+    # credited to this week and the next (a Monday payment for both a Friday and
+    # a Monday schedule); only the period's rows are reported.
+    near_start, near_end = _shift(first, -(EARLY_DAYS + LATE_DAYS)), _shift(last, EARLY_DAYS + LATE_DAYS)
+    candidates = sorted((c for c in schedule if near_start <= c["scheduled_on"] <= near_end),
+                        key=lambda c: (c["scheduled_on"], c["symbol"] or "", c["amount"]))
+    in_period = candidates
     used: set[int] = set()
     taken: dict[int, list[int]] = {k: [] for k in range(len(in_period))}
 
@@ -299,6 +306,8 @@ def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
 
     rows = []
     for k, c in enumerate(in_period):
+        if not first <= c["scheduled_on"] <= last:
+            continue
         row: dict[str, Any] = {"scheduled_on": c["scheduled_on"], "amount": _n(c["amount"]), "symbol": c["symbol"]}
         paid = sum((pool[i]["amount"] for i in taken[k]), Decimal(0))
         grace_end = _shift(c["scheduled_on"], LATE_DAYS)
@@ -398,8 +407,14 @@ def _theses(pf: dict, first: str, last: str, today: str) -> tuple[list[dict], li
 
 
 def _values_current(observed: str, last: str, today: str) -> tuple[bool, str | None]:
-    """Values must be observed at the period end: not before min(last, today), not after a later trading day."""
+    """Values must be observed at the period end: not before min(last, today), not after a later trading day.
+
+    Nor after the as-of day: flows are counted only up to the as-of day, so
+    later values would carry later deposits into the change as a gain.
+    """
     needed = min(last, today)
+    if observed > today:
+        return False, f"values: observed {observed}, after the as-of day {today}"
     if observed < needed:
         return False, f"values: observed {observed}, before {needed}"
     day = date.fromisoformat(last)
@@ -408,6 +423,10 @@ def _values_current(observed: str, last: str, today: str) -> tuple[bool, str | N
         if day.weekday() < 5:  # a weekday after the period: later flows and prices may be in the values
             return False, f"values: observed {observed}, after the period end {last}"
     return True, None
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9.]+", "-", text.lower()).strip("-") or "x"
 
 
 def investment_view(portfolio: dict | None, meta: dict | None, first: str, last: str, when: datetime) -> dict:
@@ -435,7 +454,8 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
         if row["status"] in ("missed", "partial"):
             detail = (f"{row['amount']} scheduled {row['scheduled_on']} not found" if row["status"] == "missed" else
                       f"{row['amount']} scheduled {row['scheduled_on']}, {row['matched_amount']} made")
-            checks.append({"kind": "contribution", "symbol": row["symbol"], "detail": detail})
+            checks.append({"kind": "contribution", "symbol": row["symbol"], "detail": detail,
+                           "on": row["scheduled_on"]})
     gaps = []
     for t in theses:
         if t["status"] in ("changed", "invalidated"):
@@ -473,13 +493,25 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
         status = "no_material_change"
 
     questions = []
-    for n, c in enumerate(checks, start=1):
-        questions.append({"id": f"{c['kind']}-{n}",
+    seen_ids: set[str] = set()
+
+    def stable_id(*parts: str) -> str:
+        """Built from what the question is about, never its position, so a carried
+        question (review followup) is matched only by the same question next week."""
+        base = "-".join(_slug(p) for p in parts if p)
+        qid, n = base, 2
+        while qid in seen_ids:
+            qid, n = f"{base}-{n}", n + 1
+        seen_ids.add(qid)
+        return qid
+
+    for c in checks:
+        questions.append({"id": stable_id(c["kind"], c["symbol"] or "portfolio", c.get("on")),
                           "question": f"{c['symbol'] or 'Portfolio'}: {c['detail']}. Does your plan say to act, "
                                       "or to wait for the next scheduled review?",
                           "evidence_ids": [c["symbol"]] if c["symbol"] else []})
-    for n, g in enumerate(gaps, start=1):
-        questions.append({"id": f"data-{n}", "question": f"Missing for a full review: {g}. "
+    for g in gaps:
+        questions.append({"id": stable_id("data", g.split(":")[0]), "question": f"Missing for a full review: {g}. "
                           "Can you add it to the portfolio file?", "evidence_ids": []})
     return {
         "status": status,

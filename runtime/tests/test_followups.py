@@ -224,3 +224,37 @@ def test_cli_import_needs_a_report(state: Path, monkeypatch, capsys):
     monkeypatch.setenv("HERMES_TRADING_STATE_DIR", str(state))
     assert main(["review", "followup", "import", "--by", BY]) == 2
     assert "needs a saved" in capsys.readouterr().err
+
+
+def _investment_report(state: Path, tmp_path: Path, week: int, over: str) -> Path:
+    """A week where only `over` is outside its allocation tolerance (45% held vs a 30% target)."""
+    first, last = WEEKS[week]
+    weights = {"SYN-ETF": 45, "SYN-DIV": 45}
+    weights[over] = 30
+    pf = {"as_of": f"{last}T16:00:00-05:00", "source": "synthetic", "cash": 10000, "start_value": 100000,
+          "tolerance_pct": 3,
+          "holdings": [{"symbol": s, "market_value": 45000, "target_weight_pct": w, "rationale": "r",
+                        "invalidation": "i"} for s, w in weights.items()],
+          "contributions": [], "transactions": [], "transactions_cover": {"from": first, "to": last},
+          "dividends": [], "dividends_cover": {"from": first, "to": last}, "thesis_reviews": []}
+    pf_path = tmp_path / f"pf{week}.yaml"
+    pf_path.write_text(json.dumps(pf))
+    data = wi.weekly_review_report(state, "investment", first, last, as_of=f"{last}T18:00:00-05:00",
+                                   portfolio_file=pf_path)
+    path = tmp_path / f"inv{week}.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+def test_a_different_symbol_next_week_is_a_new_question(state: Path, tmp_path: Path):
+    # Week 1 flags SYN-DIV, week 2 flags SYN-ETF: the second must not replace the first.
+    first = followups.import_report(state, _investment_report(state, tmp_path, 0, "SYN-DIV"), by=BY)
+    second = followups.import_report(state, _investment_report(state, tmp_path, 1, "SYN-ETF"), by=BY)
+    assert len(first["opened"]) == 1 and len(second["opened"]) == 1 and not second["already_open"]
+    items = {i["question_id"]: i for i in followups.load(state).values()}
+    assert set(items) == {"allocation-syn-div", "allocation-syn-etf"}
+    assert items["allocation-syn-div"]["question"].startswith("SYN-DIV:")
+    assert items["allocation-syn-etf"]["question"].startswith("SYN-ETF:")
+    # The same symbol flagged again the next week is the same open question.
+    third = followups.import_report(state, _investment_report(state, tmp_path, 2, "SYN-ETF"), by=BY)
+    assert not third["opened"] and len(third["already_open"]) == 1
