@@ -263,15 +263,21 @@ def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
     schedule = pf["contributions"]
     tx = pf["transactions"]
     pool_start = _shift(first, -EARLY_DAYS)
-    pool = sorted((t for t in (tx or []) if t["type"] == "contribution" and pool_start <= t["date"] <= min(
-        _shift(last, LATE_DAYS), today)), key=lambda t: (t["date"], t["symbol"] or "", t["amount"]))
+    pool = sorted((t for t in (tx or []) if t["type"] == "contribution" and _shift(pool_start, -LATE_DAYS)
+                   <= t["date"] <= min(_shift(last, LATE_DAYS + EARLY_DAYS), today)),
+                  key=lambda t: (t["date"], t["symbol"] or "", t["amount"]))
     in_period_tx = [i for i, t in enumerate(pool) if first <= t["date"] <= last]
     if not schedule:
         return {"status": "unscheduled", "rows": [],
                 "unscheduled_contributions": [{**pool[i], "amount": _n(pool[i]["amount"])} for i in in_period_tx],
                 "note": "no contribution schedule in the file"}
-    in_period = sorted((c for c in schedule if first <= c["scheduled_on"] <= last),
-                       key=lambda c: (c["scheduled_on"], c["symbol"] or "", c["amount"]))
+    # Schedules near the period take part in matching so a transaction is never
+    # credited to this week and the next (a Monday payment for both a Friday and
+    # a Monday schedule); only the period's rows are reported.
+    near_start, near_end = _shift(first, -(EARLY_DAYS + LATE_DAYS)), _shift(last, EARLY_DAYS + LATE_DAYS)
+    candidates = sorted((c for c in schedule if near_start <= c["scheduled_on"] <= near_end),
+                        key=lambda c: (c["scheduled_on"], c["symbol"] or "", c["amount"]))
+    in_period = candidates
     used: set[int] = set()
     taken: dict[int, list[int]] = {k: [] for k in range(len(in_period))}
 
@@ -298,6 +304,8 @@ def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
 
     rows = []
     for k, c in enumerate(in_period):
+        if not first <= c["scheduled_on"] <= last:
+            continue
         row: dict[str, Any] = {"scheduled_on": c["scheduled_on"], "amount": _n(c["amount"]), "symbol": c["symbol"]}
         paid = sum((pool[i]["amount"] for i in taken[k]), Decimal(0))
         grace_end = _shift(c["scheduled_on"], LATE_DAYS)
@@ -397,8 +405,14 @@ def _theses(pf: dict, first: str, last: str, today: str) -> tuple[list[dict], li
 
 
 def _values_current(observed: str, last: str, today: str) -> tuple[bool, str | None]:
-    """Values must be observed at the period end: not before min(last, today), not after a later trading day."""
+    """Values must be observed at the period end: not before min(last, today), not after a later trading day.
+
+    Nor after the as-of day: flows are counted only up to the as-of day, so
+    later values would carry later deposits into the change as a gain.
+    """
     needed = min(last, today)
+    if observed > today:
+        return False, f"values: observed {observed}, after the as-of day {today}"
     if observed < needed:
         return False, f"values: observed {observed}, before {needed}"
     day = date.fromisoformat(last)
