@@ -253,52 +253,110 @@ def _cover_end(first: str, last: str, today: str) -> str:
     return min(last, today)
 
 
+MAX_EXACT_TRANSACTIONS = 900  # recursion depth bound; beyond it a nearest-first greedy pass is used
+
+
+def _assign_contributions(schedules: list[dict], pool: list[dict], fits) -> dict[int, int]:  # noqa: ANN001
+    """{transaction index: schedule index}, chosen as a whole.
+
+    Cost, compared in order: schedules not paid in full, total shortfall, days
+    between payment and schedule, amount overpaid. Exact: a dynamic program
+    over transactions in date order whose state is what the schedules still
+    open on that date are owed (a schedule's window closes LATE_DAYS after it).
+    """
+    lo = [date.fromisoformat(_shift(c["scheduled_on"], -EARLY_DAYS)) for c in schedules]
+    hi = [date.fromisoformat(_shift(c["scheduled_on"], LATE_DAYS)) for c in schedules]
+    when = [date.fromisoformat(t["date"]) for t in pool]
+    options = []
+    for i, t in enumerate(pool):
+        row = [(k, abs((when[i] - date.fromisoformat(c["scheduled_on"])).days)) for k, c in enumerate(schedules)
+               if lo[k] <= when[i] <= hi[k] and fits(c, t)]
+        # On equal distance the later schedule comes first: the payment is early for it.
+        options.append(sorted(row, key=lambda o: (o[1], -lo[o[0]].toordinal())))
+    live = [i for i, o in enumerate(options) if o]
+    owed0 = tuple(c["amount"] for c in schedules)
+    zero = Decimal(0)
+
+    def closing(owed: tuple, ks) -> tuple:  # noqa: ANN001
+        vals = [owed[k] for k in ks]
+        return (sum(1 for x in vals if x > 0), sum((x for x in vals if x > 0), zero), 0,
+                sum((-x for x in vals if x < 0), zero))
+
+    def add(a: tuple, b: tuple) -> tuple:
+        return tuple(x + y for x, y in zip(a, b))
+
+    if not live:
+        return {}
+    if len(live) > MAX_EXACT_TRANSACTIONS:
+        owed, out = list(owed0), {}
+        for i in live:
+            for k, _gap in options[i]:
+                if owed[k] > 0:
+                    out[i], owed[k] = k, owed[k] - pool[i]["amount"]
+                    break
+        return out
+
+    days = [when[i] for i in live]
+    # Schedules whose window closes in [days[n], days[n+1]) are settled after transaction n.
+    closes_after = [[k for k in range(len(schedules)) if days[n] <= hi[k]
+                     and (n + 1 == len(live) or hi[k] < days[n + 1])] for n in range(len(live))]
+    open_at = [[k for k in range(len(schedules)) if lo[k] <= days[n] <= hi[k]] for n in range(len(live))]
+    memo: dict[tuple, tuple] = {}
+
+    def best(n: int, owed: tuple) -> tuple:
+        key = (n, tuple(owed[k] for k in open_at[n]))
+        if key in memo:
+            return memo[key]
+        i = live[n]
+        choices = [None] + [k for k, _gap in options[i] if owed[k] > 0]
+        result = None
+        for k in choices:
+            nxt = owed if k is None else owed[:k] + (owed[k] - pool[i]["amount"],) + owed[k + 1:]
+            gap = 0 if k is None else next(g for kk, g in options[i] if kk == k)
+            cost = add((0, zero, gap, zero), closing(nxt, closes_after[n]))
+            rest = best(n + 1, nxt) if n + 1 < len(live) else ((0, zero, 0, zero), ())
+            total = add(cost, rest[0])
+            if result is None or total < result[0]:
+                result = (total, ((i, k),) + rest[1])
+        memo[key] = result
+        return result
+
+    return {i: k for i, k in best(0, owed0)[1] if k is not None}
+
+
 def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
     """Match scheduled contributions to contribution transactions.
 
-    Transactions dated after the as-of day are ignored. Exact-date matches are
-    made first for every schedule, then the nearest transaction inside the
-    window; several transactions may fill one schedule (a split payment), and
-    each transaction is used at most once.
+    Transactions dated after the as-of day are ignored. A transaction counts
+    for a schedule from EARLY_DAYS before to LATE_DAYS after it; several may
+    fill one schedule (a split payment) and each pays at most one schedule.
+    The matching covers every schedule and transaction in the file, not just
+    this period, so each week reports the same assignment and a payment is
+    never credited to two weeks.
     """
     schedule = pf["contributions"]
     tx = pf["transactions"]
-    pool_start = _shift(first, -EARLY_DAYS)
-    pool = sorted((t for t in (tx or []) if t["type"] == "contribution" and _shift(pool_start, -LATE_DAYS)
-                   <= t["date"] <= min(_shift(last, LATE_DAYS + EARLY_DAYS), today)),
+    pool = sorted((t for t in (tx or []) if t["type"] == "contribution" and t["date"] <= today),
                   key=lambda t: (t["date"], t["symbol"] or "", t["amount"]))
     in_period_tx = [i for i, t in enumerate(pool) if first <= t["date"] <= last]
     if not schedule:
         return {"status": "unscheduled", "rows": [],
                 "unscheduled_contributions": [{**pool[i], "amount": _n(pool[i]["amount"])} for i in in_period_tx],
                 "note": "no contribution schedule in the file"}
-    # Schedules near the period take part in matching so a transaction is never
-    # credited to this week and the next (a Monday payment for both a Friday and
-    # a Monday schedule); only the period's rows are reported.
-    near_start, near_end = _shift(first, -(EARLY_DAYS + LATE_DAYS)), _shift(last, EARLY_DAYS + LATE_DAYS)
-    candidates = sorted((c for c in schedule if near_start <= c["scheduled_on"] <= near_end),
-                        key=lambda c: (c["scheduled_on"], c["symbol"] or "", c["amount"]))
-    in_period = candidates  # rows outside the period are dropped below
+    # All schedules take part; only the period's rows are reported below.
+    in_period = sorted(schedule, key=lambda c: (c["scheduled_on"], c["symbol"] or "", c["amount"]))
     used: set[int] = set()
     taken: dict[int, list[int]] = {k: [] for k in range(len(in_period))}
 
     def fits(c: dict, t: dict) -> bool:
         return c["symbol"] is None or t["symbol"] == c["symbol"]
 
-    # One global assignment, nearest first: a transaction goes to the schedule
-    # closest to its date (the later one on a tie), larger payments first, and
-    # a schedule takes no more once it is paid in full.
-    pairs = []
-    for k, c in enumerate(in_period):
-        low, high = _shift(c["scheduled_on"], -EARLY_DAYS), _shift(c["scheduled_on"], LATE_DAYS)
-        for i, t in enumerate(pool):
-            if low <= t["date"] <= high and fits(c, t):
-                gap = abs((date.fromisoformat(t["date"]) - date.fromisoformat(c["scheduled_on"])).days)
-                pairs.append((gap, -t["amount"], -date.fromisoformat(c["scheduled_on"]).toordinal(),
-                              t["date"], k, i))
-    for *_, k, i in sorted(pairs):
-        if i in used or sum((pool[j]["amount"] for j in taken[k]), Decimal(0)) >= in_period[k]["amount"]:
-            continue
+    # Each transaction pays at most one schedule. The assignment is chosen as a
+    # whole (exact search; greedy rules leave fully paid weeks marked missed):
+    # most schedules paid in full, then the smallest shortfall, then the
+    # nearest dates, then the least overpaid.
+    assignment = _assign_contributions(in_period, pool, fits)
+    for i, k in sorted(assignment.items()):
         used.add(i)
         taken[k].append(i)
 
