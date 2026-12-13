@@ -425,7 +425,12 @@ def _values_current(observed: str, last: str, today: str) -> tuple[bool, str | N
 
 
 def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9.]+", "-", text.lower()).strip("-") or "x"
+    """A readable id part; when that loses characters (BF/B, non-ASCII), a short
+    hash of the original keeps different symbols apart regardless of order."""
+    slug = re.sub(r"[^a-z0-9.]+", "-", text.lower()).strip("-")
+    if slug != text.lower():
+        slug = f"{slug or 'x'}-{hashlib.sha256(text.encode('utf-8')).hexdigest()[:6]}"
+    return slug
 
 
 def investment_view(portfolio: dict | None, meta: dict | None, first: str, last: str, when: datetime) -> dict:
@@ -518,7 +523,7 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
                                       "or to wait for the next scheduled review?",
                           "evidence_ids": [c["symbol"]] if c["symbol"] else []})
     for g in gaps:
-        questions.append({"id": stable_id("data", g.split(":")[0]), "question": f"Missing for a full review: {g}. "
+        questions.append({"id": stable_id("data", re.sub(r"[^a-z0-9]+", "-", g.split(":")[0].lower()).strip("-")), "question": f"Missing for a full review: {g}. "
                           "Can you add it to the portfolio file?", "evidence_ids": []})
     return {
         "status": status,

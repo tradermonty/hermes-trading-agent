@@ -258,3 +258,14 @@ def test_a_different_symbol_next_week_is_a_new_question(state: Path, tmp_path: P
     # The same symbol flagged again the next week is the same open question.
     third = followups.import_report(state, _investment_report(state, tmp_path, 2, "SYN-ETF"), by=BY)
     assert not third["opened"] and len(third["already_open"]) == 1
+
+
+@pytest.mark.parametrize("symbols", [("BF-B", "BF/B"), ("トヨタ", "ソニー")])
+def test_question_ids_keep_lossy_symbols_apart_in_any_order(symbols):
+    ids = []
+    for order in (symbols, symbols[::-1]):
+        got = {s: wi._slug(s) for s in order}
+        ids.append(got)
+    assert ids[0] == ids[1]
+    assert len(set(ids[0].values())) == 2
+    assert wi._slug("SYN-ETF") == "syn-etf"
