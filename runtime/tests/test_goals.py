@@ -200,3 +200,43 @@ def test_cli_goal_list_link_and_weekly(state: Path, tmp_path: Path, monkeypatch,
     data = json.loads(capsys.readouterr().out)
     assert data["scope"]["records_by_goal"]["by_goal"] == {"swing": 2}
     assert main(["goal", "unlink", ids["plain"], "--by", "Alex Operator"]) == 0
+
+
+def test_links_are_ignored_without_a_goals_file_and_undefined_goals_are_flagged(state: Path):
+    ids = _scenario(state)
+    (state / "goals" / "goals.yaml").unlink()
+    data = _review(state)
+    assert data["scope"]["records_by_goal"] == {"total": 3, "by_goal": {}, "unclassified": 3}
+    _goals_file(state, {"goals": [g for g in GOALS["goals"] if g["goal_id"] != "swing"]})
+    data = _review(state)
+    assert data["scope"]["records_by_goal"]["by_goal"] == {"core": 1}
+    assert data["scope"]["records_by_goal"]["unclassified"] == 2
+    assert data["scope"]["links_to_undefined_goals"] == ["swing"]
+    assert ids["swing"] in json.dumps(data["decisions"])
+
+
+def test_torn_final_line_is_skipped_and_the_next_link_survives(state: Path):
+    ids = _scenario(state)
+    log = state / "goals" / "links.jsonl"
+    log.write_text(log.read_text() + '{"event":"link","rec')
+    assert goals.record_goals(state, goal_defs=goals.load_goals(state))[ids["core"]] == "core"
+    goals.link(state, ids["plain"], "swing", by="Alex Operator")
+    assert goals.record_goals(state, goal_defs=goals.load_goals(state))[ids["plain"]] == "swing"
+    log.write_text("not json\n" + log.read_text())
+    with pytest.raises(ReviewError, match="not JSON"):
+        _review(state)
+
+
+def test_link_on_a_superseded_id_names_the_current_record(state: Path):
+    ids = _scenario(state)
+    fixed = _save(state, setup="pullback (corrected)", supersedes=ids["swing"])
+    assert goals.link(state, ids["swing"], "core", by="Alex Operator")["applies_to"] == fixed
+
+
+def test_investment_mode_checks_goal_id_without_goal_flag(state: Path, tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_TRADING_STATE_DIR", str(state))
+    _scenario(state)
+    pf = _portfolio(tmp_path, goal_id="ghost")
+    assert main(["review", "weekly", "--mode", "investment", "--from", FIRST, "--to", LAST, "--as-of", AS_OF,
+                 "--portfolio", str(pf)]) == 2
+    assert "ghost" in capsys.readouterr().err

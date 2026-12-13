@@ -99,12 +99,16 @@ def _events(state_dir: Path) -> list[dict]:
     if not path.is_file():
         return []
     events = []
-    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    for n, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         try:
             event = json.loads(line)
         except ValueError as exc:
+            if n == len(lines) and not text.endswith("\n"):
+                continue  # a torn final write (no newline): never completed, so not an event
             raise ReviewError(f"{path}:{n}: not JSON; the link log is append-only, fix the line by hand") from exc
         if not isinstance(event, dict) or event.get("event") not in ("link", "unlink") \
                 or not isinstance(event.get("record_id"), str):
@@ -113,18 +117,47 @@ def _events(state_dir: Path) -> list[dict]:
     return events
 
 
-def record_goals(state_dir: Path, records: Iterable[dict] | None = None) -> dict[str, str | None]:
-    """Current record id -> goal id (None = unclassified), following supersedes chains."""
+_LOAD: dict = {}
+
+
+def record_goals(state_dir: Path, records: Iterable[dict] | None = None,
+                 goal_defs: dict[str, dict] | None = _LOAD) -> dict[str, str | None]:
+    """Current record id -> goal id (None = unclassified), following supersedes chains.
+
+    Without a goals file the link log is not read and every record is
+    unclassified. A link to a goal no longer defined counts as unclassified
+    (see ``undefined_links``).
+    """
     from .review_broker import _head_map
 
     records = list(records) if records is not None else review._all_records(state_dir)[0]
+    if goal_defs is _LOAD:
+        goal_defs = load_goals(state_dir)
     heads = _head_map(records)
     out: dict[str, str | None] = {head: None for head in heads.values()}
+    if goal_defs is None:
+        return out
+    for head, gid in _raw_links(state_dir, heads).items():
+        out[head] = gid if gid in goal_defs else None
+    return out
+
+
+def _raw_links(state_dir: Path, heads: dict[str, str]) -> dict[str, str | None]:
+    raw: dict[str, str | None] = {}
     for event in _events(state_dir):
         head = heads.get(event["record_id"])
         if head is not None:
-            out[head] = event.get("goal_id") if event["event"] == "link" else None
-    return out
+            raw[head] = event.get("goal_id") if event["event"] == "link" else None
+    return raw
+
+
+def undefined_links(state_dir: Path, records: list[dict], goal_defs: dict[str, dict] | None) -> list[str]:
+    """Goal ids that current records are linked to but goals.yaml no longer defines."""
+    from .review_broker import _head_map
+
+    if goal_defs is None:
+        return []
+    return sorted({g for g in _raw_links(state_dir, _head_map(records)).values() if g and g not in goal_defs})
 
 
 def resolve(state_dir: Path, goal_ids: list[str] | None) -> tuple[dict[str, dict] | None, list[str]]:
@@ -143,6 +176,12 @@ def resolve(state_dir: Path, goal_ids: list[str] | None) -> tuple[dict[str, dict
 def _append(state_dir: Path, event: dict) -> None:
     path = links_path(state_dir)
     review._mkdir_private(path.parent)
+    if path.is_file():
+        raw = path.read_bytes()
+        if raw and not raw.endswith(b"\n"):
+            # A torn final write never completed an event: drop that fragment so this event stays readable.
+            with open(path, "r+b") as fh:
+                fh.truncate(raw.rfind(b"\n") + 1)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(event, sort_keys=True) + "\n")
@@ -153,6 +192,9 @@ def link(state_dir: Path, record_id: str, goal_id: str | None, *, by: str, note:
     if review._non_human(by):
         raise ReviewError("--by must name the person deciding this (not an agent or model)")
     review.load_record(state_dir, record_id)  # refuses unknown ids
+    from .review_broker import _head_map
+
+    head = _head_map(review._all_records(state_dir)[0]).get(record_id, record_id)
     if goal_id is not None:
         goals = load_goals(state_dir)
         if goals is None or goal_id not in goals:
@@ -164,7 +206,8 @@ def link(state_dir: Path, record_id: str, goal_id: str | None, *, by: str, note:
     if note:
         event["note"] = note
     _append(state_dir, event)
-    return event
+    # A link on a superseded id applies to the current record of its chain.
+    return {**event, "applies_to": head}
 
 
 def breakdown(goal_of: dict[str, str | None], record_ids: Iterable[str]) -> dict:

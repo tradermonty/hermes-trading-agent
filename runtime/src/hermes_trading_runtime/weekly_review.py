@@ -282,7 +282,7 @@ def weekly_trade_review(state_dir: Path, start: str, end: str, *, as_of: datetim
     entries = full["records"]
     goal_defs, goal_ids = goals.resolve(state_dir, goal_ids)
     all_records = review._all_records(state_dir)[0]
-    goal_of = goals.record_goals(state_dir, all_records)
+    goal_of = goals.record_goals(state_dir, all_records, goal_defs)
     selected: set[str] | None = None
     scope: dict = {"kind": "all_records", "record_ids": None}
     if record_ids:
@@ -451,7 +451,8 @@ def weekly_trade_review(state_dir: Path, start: str, end: str, *, as_of: datetim
         "output_type": "journal",
         "period": {"from": first, "to": last, "timezone": NEW_YORK, "inclusive": True},
         "as_of": when.isoformat(),
-        "scope": _scope(scope, goal_defs, goal_ids, goal_of, reviewed_or_open, selected is not None),
+        "scope": {**_scope(scope, goal_defs, goal_ids, goal_of, reviewed_or_open, selected is not None),
+                  "links_to_undefined_goals": goals.undefined_links(state_dir, all_records, goal_defs)},
         "provenance": {
             "decision_records": {"source": "<state>/reviews/records", "current": len(full["records"]),
                                  "invalid": len(full["invalid_records"])},
@@ -524,8 +525,9 @@ def _scope(scope: dict, goal_defs: dict | None, goal_ids: list[str], goal_of: di
         note = ("Only records linked to the selected goals (`hermes-trading goal link`). Unclassified records and "
                 "fills without a decision record are left out of this review, never assigned by ticker.")
     else:
-        note = ("All records; each current record counts once, under its linked goal or as unclassified. Records "
-                "are never assigned to a goal by ticker.")
+        note = ("All records. records_by_goal counts the records reviewed or open in this period, each once, "
+                "under its linked goal or as unclassified; decisions.by_goal counts the decisions dated in the "
+                "period. Records are never assigned to a goal by ticker.")
     retired = [g for g in goal_ids if goal_defs and goal_defs[g]["status"] == "retired"]
     return {**scope, "goal_ids": goal_ids, "goals": goals.goal_summary(goal_defs, goal_ids or (goal_defs or {})),
             "records_by_goal": counts, "unclassified_records": counts["unclassified"],
@@ -584,7 +586,7 @@ def _questions(by_decision: dict, adherence_rows: list[dict], unmatched: list[di
 
 def _goal_lines(scope: dict) -> list[str]:
     counts = scope.get("records_by_goal")
-    if not counts or not scope.get("goals"):
+    if not counts or not counts["by_goal"] and not scope.get("goals"):
         return []
     names = {g["goal_id"]: g["name"] + (" (retired)" if g["status"] == "retired" else "") for g in scope["goals"]}
     parts = [f"{names.get(g, g)} {n}" for g, n in counts["by_goal"].items()]

@@ -217,7 +217,13 @@ def _cmd_review_weekly(args: argparse.Namespace) -> int:
     if args.mode == "investment" and (args.evidence or args.record):
         raise _UsageError("--evidence and --record are for --mode trade or both")
     # The investment view reads only the portfolio file (and the goals file for --goal).
-    state_dir = Path(os.devnull) if args.mode == "investment" and not args.goal else _safe_state_dir()
+    if args.mode == "investment" and not args.goal:
+        try:  # the goals file, when there is one, checks a goal_id named in the portfolio file
+            state_dir = _safe_state_dir()
+        except PathConfigError:
+            state_dir = Path(os.devnull)
+    else:
+        state_dir = _safe_state_dir()
     data = weekly_investment.weekly_review_report(
         state_dir, args.mode, args.date_from, args.date_to, as_of=args.as_of,
         portfolio_file=Path(args.portfolio) if args.portfolio else None,
@@ -257,7 +263,10 @@ def _cmd_goal_link(args: argparse.Namespace) -> int:
 
     event = goals.link(_safe_state_dir(), args.record_id, None if args.unlink else args.goal_id, by=args.by,
                        note=args.note)
-    _print(event, args.json, f"{event['event']}: {event['record_id']} -> {event['goal_id'] or 'unclassified'} "
+    _print(event, args.json, f"{event['event']}: {event['record_id']}"
+                             + (f" (current record {event['applies_to']})" if event["applies_to"] != event["record_id"]
+                                else "")
+                             + f" -> {event['goal_id'] or 'unclassified'} "
                              f"(by {event['by']}; the record itself is unchanged)")
     return 0
 
