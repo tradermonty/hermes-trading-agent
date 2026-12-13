@@ -659,3 +659,22 @@ def test_long_history_from_a_deep_stack(state: Path, tmp_path: Path):
 
     out = nest(700)
     assert out["matching"] == "exact" and [r["status"] for r in out["rows"]] == ["completed"]
+
+
+def test_long_daily_history_stays_exact(state: Path, tmp_path: Path):
+    start = date(2025, 1, 1)
+    contributions = [{"scheduled_on": (start + timedelta(days=k)).isoformat(), "amount": 100} for k in range(400)]
+    transactions = [{"date": c["scheduled_on"], "type": "contribution", "symbol": "SYN-ETF", "amount": 100}
+                    for c in contributions]
+    pf = _pf(tmp_path, contributions=contributions, transactions=transactions,
+             transactions_cover={"from": "2024-12-01", "to": "2026-12-31"})
+    out = _contrib(state, pf, "2025-06-02", "2025-06-06", AS_OF)
+    assert out["matching"] == "exact" and {r["status"] for r in out["rows"]} == {"completed"}
+
+
+def test_payment_for_another_week_names_the_schedule_symbol(state: Path, tmp_path: Path):
+    pf = _pf(tmp_path, contributions=[{"scheduled_on": "2026-12-04", "amount": 500, "symbol": "SYN-ETF"}],
+             transactions=[{"date": "2026-12-07", "type": "contribution", "symbol": "SYN-ETF", "amount": 500}])
+    data = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of=AS_OF, portfolio_file=pf)
+    assert data["investment"]["contributions"]["applied_to_other_periods"][0]["applied_to_symbol"] == "SYN-ETF"
+    assert "counted for the contribution scheduled 2026-12-04 (SYN-ETF)" in wi.render_markdown(data)
