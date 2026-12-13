@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from . import goals, review, weekly_review
+from . import followups, goals, review, weekly_review
 from .review import NEW_YORK, ReviewError
 
 TOP_FIELDS = ("as_of", "goal_id", "source", "currency", "cash", "start_value", "tolerance_pct", "holdings",
@@ -501,7 +501,18 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
     }
 
 
-def weekly_review_report(state_dir: Path, mode: str, start: str, end: str, *, as_of: datetime | str | None = None,
+def weekly_review_report(state_dir: Path, mode: str, start: str, end: str, **kw) -> dict:
+    """The weekly report plus the open follow-up questions it carries (issue #33; read only)."""
+    data = _weekly_review_report(state_dir, mode, start, end, **kw)
+    types = {"trade": ("trade",), "investment": ("investment",), "both": ("trade", "investment")}[mode]
+    scope = data["scope"]
+    goal_ids = scope.get("goal_ids") if mode != "both" else (
+        sorted(set(scope["trade"].get("goal_ids") or []) | set(scope["investment"].get("goal_ids") or [])))
+    data["carried_followups"] = followups.carried_for_report(state_dir, data["period"]["to"], types, goal_ids)
+    return data
+
+
+def _weekly_review_report(state_dir: Path, mode: str, start: str, end: str, *, as_of: datetime | str | None = None,
                          portfolio_file: Path | None = None, evidence_file: Path | None = None,
                          record_ids: list[str] | None = None, goal_ids: list[str] | None = None) -> dict:
     """The `review weekly` report for --mode trade, investment or both.
@@ -645,6 +656,18 @@ def render_investment_markdown(view: dict) -> list[str]:
 
 
 def render_markdown(data: dict) -> str:
+    body = _render_markdown(data)
+    carried = data.get("carried_followups")
+    if carried is None:
+        return body
+    lines = ["## Carried follow-up questions (`review followup`)"]
+    lines += [f"- {c['followup_id']} [{c['review_type']}{' / ' + c['goal_id'] if c['goal_id'] else ''}] "
+              f"{c['question']} (due {c['due']}{', due now' if c['due_now'] else ''}; from {c['review_id']})"
+              for c in carried] or ["- None open"]
+    return body.replace("## Human decision gate", "\n".join(lines) + "\n\n## Human decision gate", 1)
+
+
+def _render_markdown(data: dict) -> str:
     if data["mode"] == "trade":
         return weekly_review.render_markdown(data)
     p = data["period"]

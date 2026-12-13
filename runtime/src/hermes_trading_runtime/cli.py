@@ -271,6 +271,29 @@ def _cmd_goal_link(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_review_followup(args: argparse.Namespace) -> int:
+    from datetime import date
+
+    from . import followups
+
+    state_dir = _safe_state_dir()
+    if args.action == "import":
+        data = followups.import_report(state_dir, Path(args.target), by=args.by, due=args.due)
+        text = (f"{data['review_id']}: opened {len(data['opened'])}, already open {len(data['already_open'])} "
+                f"(due {data['due']})")
+    elif args.action == "list":
+        data = followups.listing(state_dir, args.on or date.today().isoformat(), review_type=args.type,
+                                 goal_id=args.goal, include_closed=args.all)
+        text = followups.render(data).rstrip("\n")
+    else:
+        if not args.target:
+            raise _UsageError(f"review followup {args.action} needs a follow-up id")
+        data = followups.act(state_dir, args.target, args.action, by=args.by, note=args.note, due=args.due)
+        text = f"{data['followup_id']}: {data['state']}, due {data['due']} (history kept)"
+    _print(data, args.json, text)
+    return 0
+
+
 def _cmd_review_handoffs(args: argparse.Namespace) -> int:
     from . import review_broker
 
@@ -478,6 +501,20 @@ def build_parser() -> argparse.ArgumentParser:
                                                    "the portfolio file must name it in goal_id")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_review_weekly)
+    q = review_sub.add_parser("followup", help="personal follow-up questions carried between weekly reviews "
+                                               "(not rule candidates)")
+    q.add_argument("action", choices=("import", "list", "complete", "defer", "withdraw"))
+    q.add_argument("target", nargs="?", help="import: a saved `review weekly --json` report; "
+                                             "complete/defer/withdraw: a follow-up id")
+    q.add_argument("--by", help="the person deciding (import, complete, defer, withdraw)")
+    q.add_argument("--due", help="due date YYYY-MM-DD (import: default period end + 7 days; defer: required, later)")
+    q.add_argument("--note")
+    q.add_argument("--on", help="list: date to compare due dates with (default: today)")
+    q.add_argument("--type", choices=("trade", "investment"), help="list: only this review type")
+    q.add_argument("--goal", help="list: only this goal id")
+    q.add_argument("--all", action="store_true", help="list: include completed and withdrawn questions")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_followup)
     q = review_sub.add_parser("handoffs", help="write CTS coach / replay / rule-experiment input files; runs nothing")
     q.add_argument("--out", help="parent folder (default: <state>/reviews/exports/handoffs)")
     q.add_argument("--from", dest="date_from")

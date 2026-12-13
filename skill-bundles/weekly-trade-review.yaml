@@ -45,6 +45,14 @@ instruction: |
   5. Plan adherence and entry price versus plan.
   6. Questions for next week.
 
+  Carried follow-up questions: the report lists open questions from
+  `hermes-trading review followup` under "Carried follow-up questions".
+  Show them first. To keep this week's questions, the user can save the
+  report with `--json` and run `review followup import <file> --by <name>`;
+  closing one needs the user's explicit `complete`, `defer --due <date>` or
+  `withdraw`. These are personal review questions, not rule changes: never
+  use `review rules` for them.
+
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)
   - source provenance for each data point (which skill or data source produced it)
