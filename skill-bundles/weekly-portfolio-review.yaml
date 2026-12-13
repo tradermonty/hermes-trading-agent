@@ -31,8 +31,12 @@ instruction: |
   deposits or contributions as gains, announced dividends as received, or a
   missing dividend history as zero, and do not judge long-term holdings by
   trading frequency or win rate. Keep a symbol held long-term separate from
-  the same symbol traded short-term. This is the same weekly job; do not
-  register another schedule for it.
+  the same symbol traded short-term. When the user has defined goals
+  (`hermes-trading goal list`), pass `--goal <id>` to review one goal; the
+  portfolio file must then name that goal in `goal_id`. Report the goal and
+  the unclassified count the command gives; never assign a record to a goal by
+  ticker, and never treat the whole account's allocation as one goal's. This
+  is the same weekly job; do not register another schedule for it.
 
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)

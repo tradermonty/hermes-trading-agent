@@ -36,7 +36,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from . import review, review_broker
+from . import goals, review, review_broker
 from .review import NEW_YORK, ReviewError
 from .store import Store, store_path
 
@@ -262,7 +262,8 @@ def _after(stamp: str | None, when: datetime) -> bool:
 
 
 def weekly_trade_review(state_dir: Path, start: str, end: str, *, as_of: datetime | str | None = None,
-                        evidence_file: Path | None = None, record_ids: list[str] | None = None) -> dict:
+                        evidence_file: Path | None = None, record_ids: list[str] | None = None,
+                        goal_ids: list[str] | None = None) -> dict:
     """Build the weekly trade review. Reads the records and the store; writes nothing.
 
     ``as_of`` is the report's reference time: captures finished after it do not
@@ -279,17 +280,25 @@ def weekly_trade_review(state_dir: Path, start: str, end: str, *, as_of: datetim
     # broker_summary opens the store, which creates one when there is none.
     full = review_broker.broker_summary(state_dir) if has_store else _records_only(state_dir)
     entries = full["records"]
+    goal_defs, goal_ids = goals.resolve(state_dir, goal_ids)
+    all_records = review._all_records(state_dir)[0]
+    goal_of = goals.record_goals(state_dir, all_records)
+    selected: set[str] | None = None
+    scope: dict = {"kind": "all_records", "record_ids": None}
     if record_ids:
-        wanted = set(record_ids)
-        missing = sorted(wanted - {e["record_id"] for e in entries})
+        selected = set(record_ids)
+        missing = sorted(selected - {e["record_id"] for e in entries})
         if missing:
             raise ReviewError(f"--record not found among current records: {', '.join(missing)}")
-        entries = [e for e in entries if e["record_id"] in wanted]
-        scope = {"kind": "explicit_records", "record_ids": sorted(wanted)}
-    else:
-        scope = {"kind": "all_records", "record_ids": None}
+        scope = {"kind": "explicit_records", "record_ids": sorted(selected)}
+    if goal_ids:
+        in_goals = {e["record_id"] for e in entries if goal_of.get(e["record_id"]) in goal_ids}
+        selected = in_goals if selected is None else selected & in_goals
+        scope = {"kind": "goal" if scope["kind"] == "all_records" else "goal_and_explicit_records",
+                 "record_ids": scope["record_ids"]}
+    if selected is not None:
+        entries = [e for e in entries if e["record_id"] in selected]
     in_scope = {e["record_id"] for e in entries}
-    all_records = review._all_records(state_dir)[0]
     records = {r["record_id"]: r for r in all_records}
     heads = review_broker._head_map(all_records)
     evidence_unknown = sorted(rid for rid in evidence if rid not in records)
@@ -302,7 +311,7 @@ def weekly_trade_review(state_dir: Path, start: str, end: str, *, as_of: datetim
     by_eval = {v: sorted(e["record_id"] for e in decided if e["evaluability"] == v) for v in review.EVALUABILITY}
     superseded_in_period = sorted(rid for rid in full["superseded"]
                                   if rid in records and _in(records[rid]["decision_date"], first, last)
-                                  and (not record_ids or heads.get(rid) in in_scope))
+                                  and (selected is None or heads.get(rid) in in_scope))
 
     # Executions by New York transaction date, each fill once.
     linked_fills: dict[str, dict] = {}
@@ -322,7 +331,7 @@ def weekly_trade_review(state_dir: Path, start: str, end: str, *, as_of: datetim
                     contested.append(key)
             late_captures = sum(1 for r in store.conn.execute("SELECT finished_at, started_at FROM captures")
                                 if _after(r["finished_at"] or r["started_at"], when))
-    unmatched = [] if record_ids else [
+    unmatched = [] if selected is not None else [
         f for f in full["unlinked_fills"] if _in(review_broker._ny_date(f["transaction_time"]), first, last)]
     by_day: dict[str, int] = {}
     for f in linked_fills.values():
@@ -424,7 +433,7 @@ def weekly_trade_review(state_dir: Path, start: str, end: str, *, as_of: datetim
         execution_state = "fills_found"
     elif coverage["status"] == "not_connected":
         execution_state = "broker_not_connected"
-    elif record_ids:
+    elif selected is not None:
         execution_state = "no_fills_for_selected_records"
     elif coverage["status"] == "covers_period":
         execution_state = "confirmed_zero_fills"
@@ -442,10 +451,7 @@ def weekly_trade_review(state_dir: Path, start: str, end: str, *, as_of: datetim
         "output_type": "journal",
         "period": {"from": first, "to": last, "timezone": NEW_YORK, "inclusive": True},
         "as_of": when.isoformat(),
-        "scope": {**scope, "goal_ids": [], "unclassified_records": len(reviewed_or_open),
-                  "note": ("No goal mapping is applied, so every record in this review is unclassified. Use "
-                           "--record to review an explicit set when your records mix goals; records are never "
-                           "assigned to a goal by ticker.")},
+        "scope": _scope(scope, goal_defs, goal_ids, goal_of, reviewed_or_open, selected is not None),
         "provenance": {
             "decision_records": {"source": "<state>/reviews/records", "current": len(full["records"]),
                                  "invalid": len(full["invalid_records"])},
@@ -465,6 +471,7 @@ def weekly_trade_review(state_dir: Path, start: str, end: str, *, as_of: datetim
             "counts": {d: len(v) for d, v in by_decision.items()},
             "record_ids": by_decision,
             "tickers": {e["record_id"]: records[e["record_id"]]["ticker"] for e in decided},
+            "by_goal": goals.breakdown(goal_of, (e["record_id"] for e in decided)),
             "evaluability": {v: len(ids) for v, ids in by_eval.items()},
             "superseded_excluded": superseded_in_period,
         },
@@ -504,6 +511,25 @@ def weekly_trade_review(state_dir: Path, start: str, end: str, *, as_of: datetim
                                 "orders and changes no rule. Propose a rule with `hermes-trading review rules "
                                 "propose`."),
     }
+
+
+def _scope(scope: dict, goal_defs: dict | None, goal_ids: list[str], goal_of: dict, reviewed: set,
+           filtered: bool) -> dict:
+    """Goal and input scope for the review; per-goal counts plus unclassified add up to the total."""
+    counts = goals.breakdown(goal_of, reviewed)
+    if goal_defs is None:
+        note = ("No goals file, so every record is unclassified. Use --record to review an explicit set when your "
+                "records mix goals; records are never assigned to a goal by ticker.")
+    elif goal_ids:
+        note = ("Only records linked to the selected goals (`hermes-trading goal link`). Unclassified records and "
+                "fills without a decision record are left out of this review, never assigned by ticker.")
+    else:
+        note = ("All records; each current record counts once, under its linked goal or as unclassified. Records "
+                "are never assigned to a goal by ticker.")
+    retired = [g for g in goal_ids if goal_defs and goal_defs[g]["status"] == "retired"]
+    return {**scope, "goal_ids": goal_ids, "goals": goals.goal_summary(goal_defs, goal_ids or (goal_defs or {})),
+            "records_by_goal": counts, "unclassified_records": counts["unclassified"],
+            "retired_goals_selected": retired, "filtered": filtered, "note": note}
 
 
 def _questions(by_decision: dict, adherence_rows: list[dict], unmatched: list[dict], close_unknown: list[dict],
@@ -556,6 +582,16 @@ def _questions(by_decision: dict, adherence_rows: list[dict], unmatched: list[di
 # --- Markdown --------------------------------------------------------------------
 
 
+def _goal_lines(scope: dict) -> list[str]:
+    counts = scope.get("records_by_goal")
+    if not counts or not scope.get("goals"):
+        return []
+    names = {g["goal_id"]: g["name"] + (" (retired)" if g["status"] == "retired" else "") for g in scope["goals"]}
+    parts = [f"{names.get(g, g)} {n}" for g, n in counts["by_goal"].items()]
+    return [f"- Records by goal: {', '.join(parts) or 'none'}; unclassified {counts['unclassified']}; "
+            f"total {counts['total']}"]
+
+
 def render_markdown(data: dict) -> str:
     p, d, x, o = data["period"], data["decisions"], data["executions"], data["outcomes"]
     stats = o["r_stats"]
@@ -571,8 +607,9 @@ def render_markdown(data: dict) -> str:
         f"- Broker: {prov['broker']['status']}; latest complete capture "
         f"{prov['broker']['latest_complete_capture_at'] or '-'} ({prov['broker']['note']})",
         f"- Evidence file: {prov['evidence']['file'] + ' sha256 ' + prov['evidence']['sha256'][:12] if prov['evidence'] else 'none'}",
-        f"- Scope: {data['scope']['kind']}; goal ids {data['scope']['goal_ids'] or '-'}; "
+        f"- Scope: {data['scope']['kind']}; goal ids {', '.join(data['scope']['goal_ids']) or '-'}; "
         f"unclassified records {data['scope']['unclassified_records']}",
+        *_goal_lines(data["scope"]),
         f"- Activity: journal {data['activity']['journal']}; executions {data['activity']['executions']}",
         "",
         "## Decisions (by decision date)",
