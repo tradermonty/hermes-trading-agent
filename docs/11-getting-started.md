@@ -51,6 +51,29 @@ It prints a fictional journal summary from a bundled fixture. The output says
 `SYNTHETIC EXAMPLE` and names no market data. Use it to confirm the install
 runs from any directory.
 
+### First-week walkthrough (`example week`)
+
+```bash
+~/trading-research/venv/bin/hermes-trading example week                 # temporary directory, removed afterwards
+~/trading-research/venv/bin/hermes-trading example week --workdir ~/hermes-week-demo   # keep the files
+```
+
+It runs the public CLI over one synthetic week (Mon 2026-12-07 to Fri
+2026-12-11) and prints each command with its exit code and key result:
+
+1. Monday 06:00 PT, morning preparation: `market session` on a bundled synthetic calendar says the brief is pre-open and the last completed session was Friday.
+2. `state init`, then journaling with `review record`: a swing entry in SYN-A, a pass in SYN-C with its skip reason, and a long-term add in SYN-A. (`review quick` asks the same fields interactively.)
+3. Goals: `goal link` puts the two SYN-A records under different goals (swing and long-term core); `goal list` shows the counts.
+4. Friday after the close, `portfolio check` flags SYN-A above a 30% cap and shows the weight behind the flag.
+5. The weekly review in all three modes: `--mode trade --goal swing`, `--mode investment --goal core` (a quiet long-term portfolio: no material change) and `--mode both`.
+6. `review followup import` carries the week's questions, and `review followup list --on 2026-12-18` shows them due next Friday.
+
+It needs no API key, network, model or brokerage account. While it runs, the state dir, runtime config and HOME point inside the working directory, so your normal state directory is never read or written; the environment is restored afterwards. Running it again with the same `--workdir` adds no records, links or questions. `make example-week` runs it from a checkout, and CI compares the result with `runtime/tests/fixtures/example_week_expected.json`.
+
+#### 日本語での手順
+
+`hermes-trading example week` は、合成した1週間 (2026-12-07 月〜12-11 金) を公開 CLI で順に実行し、各コマンドと終了コード、主な結果を表示します。月曜朝のセッション確認、見送りを含む判断の記録、同じ銘柄を長期とスイングの目的に分ける操作、金曜の集中度チェックによる警告とその根拠、動きのない長期ポートフォリオ、trade・investment・both の3つのモードの週次レビュー、翌週に持ち越す質問までを扱います。API キー、ネットワーク、モデル、証券口座は使いません。実行中は状態ディレクトリ、設定、HOME を作業ディレクトリの中に向けるため、普段の状態ディレクトリには触れません。終わると環境は元に戻ります。`--workdir` を付けるとファイルを残せます。同じ作業ディレクトリで再実行しても、記録や質問は増えません。
+
 ## 2. doctor: what is available and what is not
 
 ```bash

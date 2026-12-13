@@ -1,4 +1,4 @@
-.PHONY: validate validate-upstream check-upstream-lock validate-all test sync-external sync-external-write sync-external-write-force sync-vendor sync-vendor-write upstream-status runtime-test runtime-wheel-check
+.PHONY: validate validate-upstream check-upstream-lock validate-all test sync-external sync-external-write sync-external-write-force sync-vendor sync-vendor-write upstream-status runtime-test runtime-wheel-check example-week
 
 PYTHON ?= python3
 SYNC_SCRIPT := scripts/sync_claude_trading_skills.py
@@ -36,6 +36,12 @@ runtime-test:
 # doctor + the synthetic example outside the checkout. Touches only a temp dir.
 runtime-wheel-check:
 	bash scripts/check_runtime_wheel.sh $(PYTHON)
+
+# Offline first-week walkthrough (issue #35): the public CLI over a synthetic
+# week in a temporary directory. No keys, network or broker; the expected
+# result is compared in runtime/tests/test_example_week.py.
+example-week:
+	cd runtime && $(PYTHON) -m hermes_trading_runtime.cli example week
 
 # Diagnostic dry-run. Safe by default — does not touch skill-bundles/*.yaml.
 sync-external:

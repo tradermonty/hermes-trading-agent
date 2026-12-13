@@ -61,6 +61,17 @@ def _safe_state_dir() -> Path:
 
 
 def _cmd_example(args: argparse.Namespace) -> int:
+    if args.scenario == "week":
+        from . import example_week
+
+        if args.save:
+            raise _UsageError("--save is for the journal example; use --workdir DIR to keep the week's files")
+        week = example_week.run_in_temp(Path(args.workdir) if args.workdir else None)
+        print(json.dumps(week, indent=2, ensure_ascii=False) if args.json else example_week.render(week), end=""
+              if not args.json else "\n")
+        return 0 if week["ok"] else 1
+    if args.workdir:
+        raise _UsageError("--workdir is for `example week`")
     result = example.run_example()
     if args.save:
         state_dir = _safe_state_dir()
@@ -469,7 +480,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_cmd_doctor)
 
-    p = sub.add_parser("example", help="synthetic journal example; no API keys")
+    p = sub.add_parser("example", help="synthetic journal example, or `example week`: an offline first week; "
+                                       "no API keys")
+    p.add_argument("scenario", nargs="?", choices=("week",), help="week: run the public CLI over a synthetic week "
+                                                                  "in a temporary directory")
+    p.add_argument("--workdir", help="week: keep the files in this directory (reruns add nothing)")
     p.add_argument("--save", action="store_true", help="write the result under <state dir>/examples/")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_cmd_example)
