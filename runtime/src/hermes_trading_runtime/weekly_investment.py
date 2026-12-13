@@ -254,7 +254,10 @@ def _cover_end(first: str, last: str, today: str) -> str:
     return min(last, today)
 
 
-MAX_MATCH_STATES = 50_000  # beyond this many search states, a nearest-first greedy pass is used
+# Most search states kept for one transaction date. It bounds the time per
+# transaction, not the history length: a long ordinary history keeps a few
+# states per date and stays exact. Past it, a nearest-first pass is used.
+MAX_MATCH_STATES = 5_000
 
 
 def _assign_contributions(schedules: list[dict], pool: list[dict], fits, today: str  # noqa: ANN001
@@ -268,7 +271,7 @@ def _assign_contributions(schedules: list[dict], pool: list[dict], fits, today: 
     overpaid. Exact: a forward dynamic program over transactions in date
     order; its state is what the schedules open on that date still owe (a
     schedule's window closes LATE_DAYS after it). If the state count passes
-    MAX_MATCH_STATES (many unfiltered schedules on the same days), a
+    MAX_MATCH_STATES at one date (many unfiltered schedules on the same days), a
     nearest-first pass is used and `exact` is False.
     """
     lo = [date.fromisoformat(_shift(c["scheduled_on"], -EARLY_DAYS)) for c in schedules]
@@ -314,7 +317,6 @@ def _assign_contributions(schedules: list[dict], pool: list[dict], fits, today: 
     # any other schedule not yet settled is untouched and owes its full amount.
     layer: dict[tuple, tuple] = {(): (start, {}, None, None)}
     layers = []
-    states = 0
     for n in range(count):
         i = live[n]
         nxt_layer: dict[tuple, tuple] = {}
@@ -330,9 +332,8 @@ def _assign_contributions(schedules: list[dict], pool: list[dict], fits, today: 
                     carry, nkey = {}, ()
                 if nkey not in nxt_layer or total < nxt_layer[nkey][0]:
                     nxt_layer[nkey] = (total, carry, key, k)
-        states += len(nxt_layer)
-        if states > MAX_MATCH_STATES:
-            return _greedy_contributions(schedules, pool, live, options), False
+                    if len(nxt_layer) > MAX_MATCH_STATES:
+                        return _greedy_contributions(schedules, pool, live, options), False
         layers.append(nxt_layer)
         layer = nxt_layer
     out: dict[int, int] = {}
@@ -373,6 +374,7 @@ def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
     if not schedule:
         return {"status": "unscheduled", "rows": [],
                 "unscheduled_contributions": [{**pool[i], "amount": _n(pool[i]["amount"])} for i in in_period_tx],
+                "applied_to_other_periods": [], "matching": "exact",
                 "note": "no contribution schedule in the file"}
     # All schedules take part; only the period's rows are reported below.
     in_period = sorted(schedule, key=lambda c: (c["scheduled_on"], c["symbol"] or "", c["amount"]))
@@ -416,7 +418,8 @@ def _contributions(pf: dict, first: str, last: str, today: str) -> dict:
         rows.append(row)
     # A payment made this period for a schedule in another period is listed
     # here, so every payment dated in the period is visible somewhere.
-    elsewhere = [{**pool[i], "amount": _n(pool[i]["amount"]), "applied_to": in_period[assignment[i]]["scheduled_on"]}
+    elsewhere = [{**pool[i], "amount": _n(pool[i]["amount"]), "applied_to": in_period[assignment[i]]["scheduled_on"],
+                  "applied_to_symbol": in_period[assignment[i]]["symbol"]}
                  for i in in_period_tx if i in assignment
                  and not first <= in_period[assignment[i]]["scheduled_on"] <= last]
     out = {"status": "scheduled" if rows else "none_due_in_period", "rows": rows,
@@ -768,8 +771,9 @@ def render_investment_markdown(view: dict) -> list[str]:
     if contrib.get("unscheduled_contributions"):
         lines.append(f"- Contributions with no schedule: {len(contrib['unscheduled_contributions'])}")
     for c in contrib.get("applied_to_other_periods") or []:
-        lines.append(f"- {c['amount']} on {c['date']} counted for the contribution scheduled {c['applied_to']}")
-    if contrib.get("matching") == "approximate":
+        lines.append(f"- {c['amount']} on {c['date']} counted for the contribution scheduled {c['applied_to']}"
+                     + (f" ({c['applied_to_symbol']})" if c.get("applied_to_symbol") else ""))
+    if contrib.get("matching") == "approximate" and (contrib["rows"] or contrib.get("applied_to_other_periods")):
         lines.append(f"- Note: {contrib['note']}")
     flows = view["cash_flows"]
     if flows["status"] == "unknown":
