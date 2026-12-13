@@ -242,7 +242,9 @@ def _judge(row: dict, job: Mapping, fires: list[datetime], now: datetime, zone: 
         row.update(state="not_applicable", reason="no scheduled run today" + failed_before)
         return
     runs = _runs(output_root / row["job_id"], zone) if row["job_id"] else []
-    row["run_ids_today"] = [rid for rid, started in runs if started >= fires[0] - timedelta(minutes=1)]
+    # Runs that started after the check time are not part of the day as seen then.
+    row["run_ids_today"] = [rid for rid, started in runs
+                            if fires[0] - timedelta(minutes=1) <= started <= now + timedelta(minutes=1)]
     started = [f for f in fires if f <= now]
     due = started[-1] if started else fires[0]
     if len(fires) > 1:
