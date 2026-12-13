@@ -195,3 +195,19 @@ def test_doctor_warns_without_a_capture_and_errors_on_a_bad_one(env, tmp_path: P
     _config(env, tmp_path, {"provider": "alpaca", "capture": str(cap)})
     checks = {c.name: c for c in run_doctor(env).checks}
     assert checks["market_calendar"].status is Status.ERROR
+
+
+def test_older_capture_covers_a_late_run(tmp_path: Path):
+    # Saturday's capture starts too late for Friday's lookups (7 days back); Friday's older one covers them.
+    make_capture(tmp_path, "20261204T150000Z-old", "2026-11-27", "2027-01-03")
+    make_capture(tmp_path, "20261212T150000Z-new", "2026-12-05", "2027-01-11")
+    provider = AlpacaCaptureCalendarProvider(tmp_path, pick_latest=True)
+    view = market_session(_at("2026-12-11T13:15:00-08:00"), provider)
+    assert view.status == "ok" and view.phase == "after_close"
+    assert "20261204T150000Z-old" in view.provider
+
+
+def test_new_captures_reach_two_weeks_back():
+    from hermes_trading_runtime.adapters.alpaca.capture import CaptureOptions
+
+    assert CaptureOptions().calendar_days_back >= 14

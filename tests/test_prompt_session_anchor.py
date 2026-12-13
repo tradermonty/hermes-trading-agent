@@ -22,7 +22,8 @@ PHRASES = ["Session anchor", "`scheduled_at`", "`run_at`", "`target_session`", "
 @pytest.mark.parametrize("slug", ["pre-market-routine", "after-close-review"])
 def test_session_briefs_run_market_job(slug):
     text = (REPO / PRESETS[slug]["prompt_file"]).read_text(encoding="utf-8")
-    assert f"`hermes-trading market job {slug} --json`" in text
+    assert f"hermes-trading}}\" market job {slug} --json`" in text
+    assert "HERMES_TRADING_BIN" in text and "trading-research/venv/bin/hermes-trading" in text
     for phrase in PHRASES:
         assert phrase in text, phrase
 

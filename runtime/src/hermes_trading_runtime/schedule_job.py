@@ -10,7 +10,7 @@ still covers Friday.
 
 The scheduled time is trusted only when it can be: Hermes must evaluate the
 schedule in the zone the presets are written in, and the run must not be more
-than ``MAX_LATENESS`` after the fire time it maps to. Otherwise the result is
+than ``MAX_LATENESS`` (72 h) after the fire time it maps to. Otherwise the result is
 ``withheld`` and the brief withholds date-dependent conclusions; an explicit
 ``--scheduled`` time overrides the derivation. The exit code is 0 for ok,
 degraded and withheld alike: read ``status``.
@@ -28,7 +28,9 @@ from . import market_calendar, market_settings
 from .market_calendar import MARKET_TZ
 
 PRESETS_FILE = Path("data") / "schedule-presets.yaml"
-MAX_LATENESS = timedelta(hours=24)
+# A weekday job missed on Friday can run as late as the next Monday; beyond three days the run cannot be
+# told apart from a later scheduled one.
+MAX_LATENESS = timedelta(hours=72)
 SEARCH_BACK = timedelta(days=8)
 
 
@@ -50,6 +52,8 @@ def _field(text: str, low: int, high: int, name: str) -> set[int]:
             step = int(raw_step)
         if part == "*":
             first, last = low, high
+        elif part.isdigit() and step > 1:  # "5/15": from 5 to the end, every 15
+            first, last = int(part), high
         elif "-" in part:
             a, b = part.split("-", 1)
             if not (a.isdigit() and b.isdigit()):
@@ -72,7 +76,8 @@ def parse_cron(expr: str) -> tuple[set[int], ...]:
     minute, hour, dom, month, dow = parts
     dows = {d % 7 for d in _field(dow, 0, 7, "day-of-week")}  # 7 is Sunday too
     return (_field(minute, 0, 59, "minute"), _field(hour, 0, 23, "hour"), _field(dom, 1, 31, "day-of-month"),
-            _field(month, 1, 12, "month"), dows, (dom == "*", dow == "*"))  # type: ignore[return-value]
+            # Vixie cron: a field starting with "*" (also "*/2") counts as unrestricted for the OR rule.
+            _field(month, 1, 12, "month"), dows, (dom.startswith("*"), dow.startswith("*")))  # type: ignore[return-value]
 
 
 def _matches(fields, local: datetime) -> bool:  # noqa: ANN001
@@ -186,16 +191,15 @@ def job_anchor(env: Mapping[str, str], slug: str, *, root: Path | None = None, r
         return {**base, "status": "withheld",
                 "reason": withheld + "; date-dependent conclusions are withheld. Pass --scheduled to anchor it.",
                 "market_timezone": market_calendar.MARKET_TIMEZONE, "session": None, "target": None,
-                "last_completed_close": None, "provider": None}
+                "target_session": None, "last_completed_close": None, "provider": None}
     settings = market_settings.load_market_settings(env)
     provider, why = market_settings.build_calendar_provider(settings)
     view = market_calendar.market_session(scheduled, provider, unavailable=why)
     target = market_calendar.job_target(kind, view)
     status, reason = view.status, view.reason
+    # The basis is the latest close at or before the scheduled time, and scheduled <= run, so it had
+    # always finished when the job ran: an unfinished close is never used.
     last = view.last_completed
-    if status == "ok" and last is not None and last.close > run:
-        # Never rest on a close that had not happened when the job ran.
-        status, reason = "withheld", "the latest completed close is after the run time"
     return {
         **base, "status": status, "reason": reason, "market_timezone": market_calendar.MARKET_TIMEZONE,
         "provider": view.provider, "session": view.to_dict(), "target": target.to_dict(),

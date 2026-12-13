@@ -71,14 +71,31 @@ def test_on_time_pre_market_after_holiday(calendar_env, root):
     assert "early close at 13:00 ET" in data["target"]["note"]
 
 
+@pytest.mark.parametrize("run", ["2026-12-12T14:00:00-08:00", "2026-12-13T20:00:00-08:00",
+                                 "2026-12-14T06:00:00-08:00"])
+def test_weekend_and_monday_morning_runs_still_cover_friday(calendar_env, root, run):
+    data = job_anchor(calendar_env, "after-close-review", root=root, run_at=_at(run))
+    assert data["status"] == "ok" and data["target_session"] == "2026-12-11"
+
+
 def test_too_late_is_withheld_unless_scheduled_is_given(calendar_env, root):
-    late = job_anchor(calendar_env, "after-close-review", root=root, run_at=_at("2026-12-14T06:00:00-08:00"))
-    # Monday 06:00 maps back to Friday 13:15: 64.75 h, more than a day.
-    assert late["status"] == "withheld" and late["target"] is None and "Pass --scheduled" in late["reason"]
-    explicit = job_anchor(calendar_env, "after-close-review", root=root, run_at=_at("2026-12-14T06:00:00-08:00"),
-                          scheduled=_at("2026-12-11T13:15:00-08:00"))
-    assert explicit["status"] == "ok" and explicit["target"]["processing_session"] == "2026-12-11"
+    presets = yaml.safe_load((root / "data" / "schedule-presets.yaml").read_text())
+    presets["presets"]["monthly-close"] = {**presets["presets"]["after-close-review"], "schedule": "15 13 1 * *"}
+    (root / "data" / "schedule-presets.yaml").write_text(yaml.safe_dump(presets))
+    late = job_anchor(calendar_env, "monthly-close", root=root, run_at=_at("2026-12-07T06:00:00-08:00"))
+    assert late["status"] == "withheld" and late["target_session"] is None and "Pass --scheduled" in late["reason"]
+    explicit = job_anchor(calendar_env, "monthly-close", root=root, run_at=_at("2026-12-07T06:00:00-08:00"),
+                          scheduled=_at("2026-12-01T13:15:00-08:00"))
+    assert explicit["status"] == "ok" and explicit["target"]["processing_session"] == "2026-12-01"
     assert explicit["scheduled_at_source"] == "explicit"
+
+
+@pytest.mark.parametrize(("expr", "at", "expected"), [
+    ("*/2 0 1 * 1", "2026-12-07T00:30:00+00:00", "2026-12-07T00:30:00+00:00"),   # "*/2" dom: AND with Monday
+    ("5/15 * * * *", "2026-12-07T00:36:00+00:00", "2026-12-07T00:35:00+00:00"),   # 5, 20, 35, 50
+])
+def test_cron_edge_cases(expr, at, expected):
+    assert latest_fire(expr, "UTC", _at(at)).isoformat() == expected
 
 
 def test_wrong_scheduler_zone_withholds(calendar_env, root):

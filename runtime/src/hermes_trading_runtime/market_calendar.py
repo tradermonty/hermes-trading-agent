@@ -253,6 +253,7 @@ def market_session(now: datetime, provider: CalendarProvider | None, *, unavaila
         start, end = today - LOOKAROUND, today + LOOKAROUND
         name = str(getattr(provider, "name", name))
         window = validate_window(provider.sessions(start, end), start, end)
+        name = str(getattr(provider, "name", name))  # a provider may answer from another source (older capture)
     except CalendarContractError as exc:
         return degraded(f"calendar contract violation: {exc}", name)
     except Exception as exc:  # noqa: BLE001 - any provider failure degrades, never guesses
@@ -374,28 +375,31 @@ class AlpacaCaptureCalendarProvider:
             return "alpaca-capture:unknown"
         return f"alpaca-capture:{self.capture_id} (captured {self.captured_at}, {self.environment})"
 
-    def _capture_dir(self) -> Path:
-        if not self.pick_latest:
-            return self.source
+    def _complete_captures(self) -> list[Path]:
+        """Captures with a complete calendar, newest first (ids start with the UTC start time)."""
         try:
             names = sorted((d.name for d in self.source.iterdir() if d.is_dir()), reverse=True)
         except OSError as exc:
             raise CalendarUnavailable(f"{self.source}: no Alpaca captures ({exc.__class__.__name__})") from exc
-        for name in names:  # capture ids start with the UTC start time: name order is time order
+        found = []
+        for name in names:
             try:
                 manifest = json.loads((self.source / name / "manifest.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
             op = ((manifest.get("operations") or {}).get("calendar") or {}) if isinstance(manifest, dict) else {}
             if isinstance(op, Mapping) and op.get("status") == "complete" and op.get("complete") is True:
-                return self.source / name
-        raise CalendarUnavailable(f"{self.source}: no capture with a complete calendar; run "
-                                  "`hermes-trading alpaca capture` with the calendar operation")
+                found.append(self.source / name)
+        if not found:
+            raise CalendarUnavailable(f"{self.source}: no capture with a complete calendar; run "
+                                      "`hermes-trading alpaca capture` with the calendar operation")
+        return found
 
-    def _load(self) -> CalendarWindow:
+    def _load(self, cap: Path | None = None) -> CalendarWindow:
         if self._window is not None:
             return self._window
-        cap = self._capture_dir()
+        if cap is None:
+            cap = self._complete_captures()[0] if self.pick_latest else self.source
         try:
             manifest = json.loads((cap / "manifest.json").read_text(encoding="utf-8"))
         except FileNotFoundError as exc:
@@ -456,6 +460,19 @@ class AlpacaCaptureCalendarProvider:
 
     def sessions(self, start: date, end: date) -> CalendarWindow:
         full = self._load()
+        if (start < full.start or end > full.end) and self.pick_latest:
+            # The newest capture may start too late for a run about an earlier date (a late job):
+            # use the newest older capture that covers the whole request, never a mix of captures.
+            for cap in self._complete_captures()[1:]:
+                older = AlpacaCaptureCalendarProvider(cap, pick_latest=False)
+                try:
+                    window = older._load(cap)
+                except (CalendarUnavailable, CalendarContractError):
+                    continue
+                if window.start <= start and end <= window.end:
+                    self.capture_id, self.captured_at = older.capture_id, older.captured_at
+                    full = window
+                    break
         if start < full.start or end > full.end:
             raise CalendarUnavailable(
                 f"capture {self.capture_id}: {start}..{end} is outside its coverage {full.start}..{full.end}"
