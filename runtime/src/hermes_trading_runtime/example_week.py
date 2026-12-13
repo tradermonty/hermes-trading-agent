@@ -14,9 +14,11 @@ question carried to next week. Every step is a real CLI command; the steps
 and their key results are returned so CI can compare them with the expected
 outcome (``EXPECTED``).
 
-Running it again in the same working directory adds nothing: records and
-goal links are written only if the week's manifest does not list them yet,
-and follow-up import is idempotent.
+Running it again in the same working directory adds no records, links or
+questions: each record and link is noted in the week's manifest as soon as it
+is written, and follow-up import is idempotent. A working directory must be
+empty or one this command made (it holds the manifest), and it may not be or
+contain the normal state directory, so user files are never overwritten.
 """
 from __future__ import annotations
 
@@ -133,6 +135,35 @@ def _write_inputs(work: Path) -> dict[str, Path]:
     return files
 
 
+class ExampleError(ValueError):
+    """The working directory cannot be used (usage error)."""
+
+
+def _check_workdir(work: Path) -> dict:
+    """Refuse a directory that is not empty and not ours, or that holds the normal state dir."""
+    from .paths import resolve_paths
+
+    try:
+        normal = resolve_paths(dict(os.environ)).state_dir.resolve()
+    except Exception:  # noqa: BLE001 - an unset or invalid setting cannot overlap
+        normal = None
+    if normal is not None and (work == normal or normal.is_relative_to(work) or work.is_relative_to(normal)):
+        raise ExampleError(f"--workdir {work} overlaps the normal state directory {normal}; choose another folder")
+    manifest_path = work / MANIFEST
+    if work.exists() and any(work.iterdir()) and not manifest_path.is_file():
+        raise ExampleError(f"--workdir {work} is not empty and was not made by `example week`; "
+                           "use an empty or new folder")
+    if not manifest_path.is_file():
+        return {"records": {}, "links": []}
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(manifest.get("records"), dict) or not isinstance(manifest.get("links"), list):
+            raise ValueError("unexpected shape")
+    except (OSError, ValueError, AttributeError) as exc:
+        raise ExampleError(f"{manifest_path} is damaged ({exc}); use a new folder") from exc
+    return manifest
+
+
 def _run(argv: list[str]) -> tuple[int, str, str]:
     from .cli import main
 
@@ -147,10 +178,15 @@ def _run(argv: list[str]) -> tuple[int, str, str]:
 
 def run_week(work: Path) -> dict:
     """Run the week in `work` (created if missing). Returns the steps and their key results."""
-    work = Path(work).resolve()
+    work = Path(work).expanduser().resolve()
+    manifest = _check_workdir(work)
     work.mkdir(parents=True, exist_ok=True)
     manifest_path = work / MANIFEST
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {"records": {}, "links": []}
+
+    def save_manifest() -> None:
+        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True))
+
+    save_manifest()
     steps: list[dict] = []
     with _isolated(work):
         files = _write_inputs(work)
@@ -160,10 +196,11 @@ def run_week(work: Path) -> dict:
             data = None
             if "--json" in argv and code in (0, 1) and out.strip().startswith(("{", "[")):
                 data = json.loads(out)
+            ok = code == 0 and (data is not None or "--json" not in argv)
             entry = {"title": title, "command": "hermes-trading " + " ".join(shlex.quote(_short(a, work, manifest))
                                                                              for a in argv),
-                     "exit": code, "result": key(data, out) if key and code in (0, 1) else None}
-            if code not in (0, 1):
+                     "exit": code, "result": key(data, out) if key and ok else None}
+            if code != 0:
                 entry["error"] = err.strip().splitlines()[-1:] or ["(no message)"]
             steps.append(entry)
             return {"code": code, "out": out, "data": data}
@@ -176,8 +213,9 @@ def run_week(work: Path) -> dict:
         goals_dir = work / "state" / "goals"
         goals_dir.mkdir(mode=0o700, exist_ok=True)
         (goals_dir / "goals.yaml").write_text(yaml.safe_dump(GOALS, sort_keys=False))
+        records_dir = work / "state" / "reviews" / "records"
         for name in RECORDS:
-            if name in manifest["records"]:
+            if name in manifest["records"] and (records_dir / f"{manifest['records'][name]}.json").is_file():
                 steps.append({"title": f"Journal {name} (already saved in an earlier run)", "command": "-",
                               "exit": 0, "result": "skipped: already saved"})
                 continue
@@ -186,13 +224,15 @@ def run_week(work: Path) -> dict:
                        lambda d, _: {"decision": RECORDS[name]["decision"]})
             if res["code"] == 0 and res["data"]:
                 manifest["records"][name] = res["data"]["record_id"]
+                save_manifest()  # at once, so an interrupted run never journals the same record twice
         for name, goal in GOAL_OF.items():
             rid = manifest["records"].get(name)
             if rid and rid not in manifest["links"]:
-                step(f"Classify {name} under goal {goal}", ["goal", "link", rid, goal, "--by", BY, "--json"],
-                     lambda d, _: {"goal": d["goal_id"]})
-                manifest["links"].append(rid)
-        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True))
+                res = step(f"Classify {name} under goal {goal}", ["goal", "link", rid, goal, "--by", BY, "--json"],
+                           lambda d, _: {"goal": d["goal_id"]})
+                if res["code"] == 0:
+                    manifest["links"].append(rid)
+                    save_manifest()
         step("Goals: same ticker, two purposes", ["goal", "list", "--json"],
              lambda d, _: d["current_records"])
         step("Fri after close: concentration check (cap 30% of equity)",
@@ -221,7 +261,7 @@ def run_week(work: Path) -> dict:
         step("Next Friday: questions due", ["review", "followup", "list", "--on", "2026-12-18", "--json"],
              lambda d, _: [q["question_id"] for q in d["due"]])
     return {"label": SYNTHETIC_LABEL, "workdir": str(work), "week": {"from": WEEK[0], "to": WEEK[1]},
-            "steps": steps, "ok": all(s["exit"] in (0, 1) for s in steps),
+            "steps": steps, "ok": all(s["exit"] == 0 for s in steps),
             "boundaries": ["No API key, network, model or brokerage account is used.",
                            "Only the working directory is written; the normal state directory is not touched.",
                            "The records and holdings are fictional; nothing here is a trade recommendation."]}
@@ -240,6 +280,7 @@ def summary(result: dict) -> list[dict]:
 
 
 def run_in_temp(keep: Path | None = None) -> dict:
+    """Run in `keep`, or in a temporary directory removed afterwards."""
     if keep is not None:
         return run_week(keep)
     with tempfile.TemporaryDirectory(prefix="hermes-example-week-") as tmp:

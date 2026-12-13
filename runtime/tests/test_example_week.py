@@ -84,3 +84,47 @@ def test_cli(tmp_path, capsys):
     assert main(["example", "week", "--workdir", str(tmp_path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
     assert main(["example", "week", "--save"]) == 2
+
+
+def test_workdir_with_other_files_or_the_state_dir_is_refused(tmp_path, monkeypatch, capsys):
+    other = tmp_path / "mine"
+    other.mkdir()
+    (other / "runtime.yaml").write_text("USER CONFIG\n")
+    assert main(["example", "week", "--workdir", str(other)]) == 2
+    assert (other / "runtime.yaml").read_text() == "USER CONFIG\n" and "not empty" in capsys.readouterr().err
+    state = tmp_path / "trading-research" / "state"
+    monkeypatch.setenv("HERMES_TRADING_STATE_DIR", str(state))
+    for target in (tmp_path / "trading-research", state, state / "demo"):
+        with pytest.raises(example_week.ExampleError, match="overlaps the normal state directory"):
+            example_week.run_week(target)
+    assert not state.exists()
+
+
+def test_damaged_manifest_is_a_usage_error(tmp_path, capsys):
+    (tmp_path / example_week.MANIFEST).write_text("{bad")
+    assert main(["example", "week", "--workdir", str(tmp_path)]) == 2
+    assert "damaged" in capsys.readouterr().err
+
+
+def test_records_listed_but_missing_are_journaled_again(tmp_path):
+    first = example_week.run_week(tmp_path)
+    manifest = json.loads((tmp_path / example_week.MANIFEST).read_text())
+    missing = manifest["records"]["swing-pass"]
+    (tmp_path / "state" / "reviews" / "records" / f"{missing}.json").unlink()
+    again = example_week.run_week(tmp_path)
+    assert first["ok"] and again["ok"]
+    assert len(list((tmp_path / "state" / "reviews" / "records").iterdir())) == 3
+    assert json.loads((tmp_path / example_week.MANIFEST).read_text())["records"]["swing-pass"] != missing
+
+
+def test_any_non_zero_step_is_not_ok(tmp_path, monkeypatch):
+    real = example_week._run
+
+    def failing(argv):
+        return (1, "", "boom") if argv[:2] == ["portfolio", "check"] else real(argv)
+
+    monkeypatch.setattr(example_week, "_run", failing)
+    result = example_week.run_week(tmp_path)
+    assert result["ok"] is False
+    step = next(s for s in result["steps"] if s["title"].startswith("Fri after close"))
+    assert step["result"] is None and step["error"] == ["boom"]

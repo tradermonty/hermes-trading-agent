@@ -41,7 +41,7 @@ runtime-wheel-check:
 # week in a temporary directory. No keys, network or broker; the expected
 # result is compared in runtime/tests/test_example_week.py.
 example-week:
-	cd runtime && $(PYTHON) -m hermes_trading_runtime.cli example week
+	cd runtime && PYTHONPATH=src $(PYTHON) -m hermes_trading_runtime.cli example week
 
 # Diagnostic dry-run. Safe by default — does not touch skill-bundles/*.yaml.
 sync-external:

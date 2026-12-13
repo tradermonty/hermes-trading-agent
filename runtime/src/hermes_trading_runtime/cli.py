@@ -66,7 +66,10 @@ def _cmd_example(args: argparse.Namespace) -> int:
 
         if args.save:
             raise _UsageError("--save is for the journal example; use --workdir DIR to keep the week's files")
-        week = example_week.run_in_temp(Path(args.workdir) if args.workdir else None)
+        try:
+            week = example_week.run_in_temp(Path(args.workdir) if args.workdir else None)
+        except example_week.ExampleError as exc:
+            raise _UsageError(str(exc)) from exc
         print(json.dumps(week, indent=2, ensure_ascii=False) if args.json else example_week.render(week), end=""
               if not args.json else "\n")
         return 0 if week["ok"] else 1

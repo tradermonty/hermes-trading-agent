@@ -68,7 +68,7 @@ It runs the public CLI over one synthetic week (Mon 2026-12-07 to Fri
 5. The weekly review in all three modes: `--mode trade --goal swing`, `--mode investment --goal core` (a quiet long-term portfolio: no material change) and `--mode both`.
 6. `review followup import` carries the week's questions, and `review followup list --on 2026-12-18` shows them due next Friday.
 
-It needs no API key, network, model or brokerage account. While it runs, the state dir, runtime config and HOME point inside the working directory, so your normal state directory is never read or written; the environment is restored afterwards. Running it again with the same `--workdir` adds no records, links or questions. `make example-week` runs it from a checkout, and CI compares the result with `runtime/tests/fixtures/example_week_expected.json`.
+It needs no API key, network, model or brokerage account. While it runs, the state dir, runtime config and HOME point inside the working directory, so your normal state directory is never read or written; the environment is restored afterwards. `--workdir` must be an empty or new folder, or one an earlier `example week` made; it may not be or contain your state directory. Running it again there adds no records, links or questions. `make example-week` runs it from a checkout, and CI compares the result with `runtime/tests/fixtures/example_week_expected.json`.
 
 #### 日本語での手順
 
