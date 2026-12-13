@@ -11,6 +11,12 @@ and shows no prompt text, error text, credentials or account numbers. Hermes
 keeps only the latest status of a job, so the latest run decides the state
 and an earlier success never hides a later failure; when that record cannot
 be read, the state is ``unobservable``, never ``missed``.
+
+Hermes writes ``last_run_at`` only when a run ends. Before it starts a run it
+moves ``next_run_at`` past the fire time (``advance_next_run``; an external
+scheduler stamps ``fire_claim`` instead), so a moved ``next_run_at`` or a
+claim with no newer result means the run started and has not finished. A
+fire time that was never started is ``missed`` only after a grace period.
 """
 from __future__ import annotations
 
@@ -30,6 +36,10 @@ FORMAT = "hermes-status-today/v1"
 STATES = ("success", "failure", "running", "not_yet_due", "missed", "not_applicable", "unobservable")
 # A run that has not been recorded this long after its fire time is missed (scheduler tick plus agent run time).
 GRACE = timedelta(minutes=45)
+# A started run with no result after this long may have died (Hermes does not retry it): unobservable.
+STALE_RUN = timedelta(hours=3)
+# Hermes' ticker writes this epoch file every loop (cron/jobs.py record_ticker_heartbeat).
+HEARTBEAT_STALE = timedelta(minutes=5)
 MARKER = "hermes-trading-agent managed job: "
 _RUN_FILE = re.compile(r"(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})\.md")
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -49,14 +59,34 @@ def fires_on(expr: str, zone: str, day: date) -> list[datetime]:
     return out
 
 
-def _time(value: object, zone: ZoneInfo) -> datetime | None:
-    if not isinstance(value, str):
+class _BadField(ValueError):
+    pass
+
+
+def _time(value: object, zone: ZoneInfo, field: str = "") -> datetime | None:
+    """None when absent; _BadField when present but not a timestamp (never read as "no run")."""
+    if value is None:
         return None
+    if not isinstance(value, str):
+        raise _BadField(field)
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
-        return None
+        raise _BadField(field) from None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)
+
+
+def _local(when: datetime, zone: ZoneInfo) -> str:
+    return when.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def _heartbeat_age(cron_dir: Path, now: datetime) -> timedelta | None:
+    try:
+        beat = float((cron_dir / "ticker_heartbeat").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    age = now.timestamp() - beat
+    return timedelta(seconds=age) if age >= 0 else None
 
 
 def _preset_of(job: Mapping) -> str | None:
@@ -104,16 +134,20 @@ def status_today(env: Mapping[str, str], *, root: Path | None = None, at: dateti
     now = at or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise JobError("--at needs a UTC offset")
-    data = yaml.safe_load((root / PRESETS_FILE).read_text(encoding="utf-8")) or {}
-    zone_name = str(data.get("schedule_timezone"))
-    zone = ZoneInfo(zone_name)
+    try:
+        data = yaml.safe_load((root / PRESETS_FILE).read_text(encoding="utf-8")) or {}
+        zone_name = data["schedule_timezone"]
+        zone = ZoneInfo(zone_name)
+    except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError) as exc:
+        raise JobError(f"cannot read schedule_timezone from {root / PRESETS_FILE}: {exc}") from exc
     local_day = now.astimezone(zone).date()
     jobs_path = jobs_file or root / "cron" / "jobs.json"
     jobs, jobs_problem = _load_jobs(jobs_path)
     zone_check = market_settings.schedule_zone_check(root, env)
     notes = []
     if zone_check.ok is False:
-        notes.append(f"scheduler zone differs from {zone_name}: {zone_check.detail}; expected times may be wrong")
+        notes.append(f"scheduler zone differs from {zone_name}: {zone_check.detail}; expected times, run ids and "
+                     "output paths may be wrong")
 
     try:
         settings = market_settings.load_market_settings(env)
@@ -126,11 +160,13 @@ def status_today(env: Mapping[str, str], *, root: Path | None = None, at: dateti
         kind = preset.get("market_session")
         if kind not in market_calendar.JOB_KINDS:
             continue
+        if not isinstance(preset.get("schedule"), str):
+            raise JobError(f"preset {slug} has no schedule")
         row: dict = {"preset": slug, "name": preset.get("name"), "job_kind": kind, "schedule": preset["schedule"],
                      "job_id": None, "expected_at": None, "run_ids_today": [], "last_run_at": None,
-                     "last_status": None, "last_success_at": None, "delivery_problem": False}
+                     "last_status": None, "last_success_at": None, "delivery_problem": False, "paused": False}
         fires = fires_on(preset["schedule"], zone_name, local_day)
-        row["expected_at"] = [f.isoformat() for f in fires]
+        row["expected_at"] = [f.astimezone(zone).isoformat() for f in fires]
         if fires:
             view = market_calendar.market_session(fires[0], provider, unavailable=why)
             target = market_calendar.job_target(kind, view)
@@ -145,7 +181,8 @@ def status_today(env: Mapping[str, str], *, root: Path | None = None, at: dateti
         elif len(matches) > 1:
             row.update(state="unobservable", reason=f"{len(matches)} managed jobs claim {slug}")
         else:
-            _judge(row, matches[0], fires, now, zone, jobs_path.parent / "output")
+            _judge(row, matches[0], fires, now, zone, jobs_path.parent / "output",
+                   _heartbeat_age(jobs_path.parent, now) if at is None else None)
         row["next_command"] = _next_command(row, alias, root)
         rows.append(row)
     worst = next((s for s in ("failure", "missed", "unobservable", "running", "not_yet_due") if
@@ -155,7 +192,8 @@ def status_today(env: Mapping[str, str], *, root: Path | None = None, at: dateti
     return {
         "format": FORMAT, "checked_at": now.astimezone(timezone.utc).isoformat(), "schedule_timezone": zone_name,
         "local_date": local_day.isoformat(), "overall": worst,
-        "usable": all(r["state"] in ("success", "not_applicable", "not_yet_due") for r in rows) and bool(rows),
+        "usable": bool(rows) and all(r["state"] in ("success", "not_applicable", "not_yet_due") and not r["paused"]
+                                     for r in rows),
         "jobs_file": {"path": str(jobs_path), "readable": jobs is not None,
                       "modified_at": _mtime(jobs_path)},
         "jobs": rows, "notes": notes,
@@ -170,46 +208,73 @@ def _mtime(path: Path) -> str | None:
         return None
 
 
-def _judge(row: dict, job: Mapping, fires: list[datetime], now: datetime, zone: ZoneInfo, output_root: Path) -> None:
+def _judge(row: dict, job: Mapping, fires: list[datetime], now: datetime, zone: ZoneInfo, output_root: Path,
+           heartbeat: timedelta | None) -> None:
     job_id = job.get("id")
     row["job_id"] = job_id if isinstance(job_id, str) and _JOB_ID.fullmatch(job_id) else None
-    last_run = _time(job.get("last_run_at"), zone)
+    claim = job.get("fire_claim")
+    try:
+        last_run = _time(job.get("last_run_at"), zone, "last_run_at")
+        created = _time(job.get("created_at"), zone, "created_at")
+        next_run = _time(job.get("next_run_at"), zone, "next_run_at")
+        if claim is not None and not isinstance(claim, dict):
+            raise _BadField("fire_claim")
+        claimed = _time(claim.get("at"), zone, "fire_claim.at") if claim else None
+    except _BadField as exc:
+        row.update(state="unobservable", reason=f"the job record has an unreadable {exc}")
+        return
     status = job.get("last_status") if job.get("last_status") in ("ok", "error") else None
     row["last_run_at"] = last_run.isoformat() if last_run else None
     row["last_status"] = status
     row["last_success_at"] = row["last_run_at"] if status == "ok" else None
     row["delivery_problem"] = bool(job.get("last_delivery_error"))
-    runs = _runs(output_root / row["job_id"], zone) if row["job_id"] else []
-    enabled = job.get("enabled", True) is not False and job.get("state") != "paused"
-    if not enabled:
-        row.update(state="not_applicable", reason="job is paused or disabled")
+    failed_before = "; the previous run failed" if status == "error" else ""
+    if last_run and last_run > now + timedelta(minutes=1):
+        row.update(state="unobservable", reason=f"the last run ({_local(last_run, zone)}) is later than the check time")
+        return
+    if job.get("enabled", True) is False or job.get("state") == "paused":
+        row.update(state="not_applicable", paused=True, reason="job is paused or disabled; no brief today" + failed_before)
+        return
+    if job.get("state") == "error":
+        row.update(state="failure", reason="Hermes could not schedule this job (state=error); see `cron list --all`")
         return
     if not fires:
-        row.update(state="not_applicable", reason="no scheduled run today")
+        row.update(state="not_applicable", reason="no scheduled run today" + failed_before)
         return
-    due = fires[0]
-    row["run_ids_today"] = [rid for rid, started in runs if started >= due - timedelta(minutes=1)]
-    created = _time(job.get("created_at"), zone)
-    claim = job.get("fire_claim") if isinstance(job.get("fire_claim"), dict) else None
-    claimed = _time(claim.get("at"), zone) if claim else None
-    if claimed and claimed >= due - timedelta(minutes=1) and (last_run is None or last_run < claimed):
-        row.update(state="running", reason=f"claimed at {claimed.isoformat()}; no result yet")
-    elif last_run and last_run >= due - timedelta(minutes=1):
-        row.update(state="success" if status == "ok" else "failure",
-                   reason="latest run today" + ("" if status else "; status not recorded"))
+    runs = _runs(output_root / row["job_id"], zone) if row["job_id"] else []
+    row["run_ids_today"] = [rid for rid, started in runs if started >= fires[0] - timedelta(minutes=1)]
+    started = [f for f in fires if f <= now]
+    due = started[-1] if started else fires[0]
+    if len(fires) > 1:
+        row["note"] = "several fire times today; only the latest one due is judged (Hermes keeps the latest result)"
+    if last_run and last_run >= due - timedelta(minutes=1):
         if status is None:
-            row["state"] = "unobservable"
-    elif now < due:
-        row.update(state="not_yet_due", reason=f"due at {due.isoformat()}")
-    elif created and created > due:
+            row.update(state="unobservable", reason="a run today has no recorded status")
+        else:
+            row.update(state="success" if status == "ok" else "failure", reason="latest run today")
+        return
+    if now < due:
+        row.update(state="not_yet_due", reason=f"due at {_local(due, zone)}" + failed_before)
+        return
+    if created and created > due:
         row.update(state="not_applicable", reason="job was registered after today's fire time")
+        return
+    dispatched = ((next_run is not None and next_run > due)
+                  or (claimed is not None and claimed >= due - timedelta(minutes=1)))
+    if dispatched and now - due <= STALE_RUN:
+        row.update(state="running", reason=f"started after {_local(due, zone)}; no result yet" + failed_before)
+    elif dispatched:
+        row.update(state="unobservable",
+                   reason=f"started after {_local(due, zone)} but no result in {int(STALE_RUN.total_seconds() // 3600)} h; "
+                          "the run may have died (Hermes does not retry it)" + failed_before)
     elif now < due + GRACE:
-        row.update(state="not_yet_due", reason=f"fired at {due.isoformat()}; no result yet, within "
-                                               f"{int(GRACE.total_seconds() // 60)} min")
+        row.update(state="not_yet_due", reason=f"due at {_local(due, zone)}; not started yet, within "
+                                               f"{int(GRACE.total_seconds() // 60)} min" + failed_before)
     else:
-        row.update(state="missed", reason=f"no run recorded since {due.isoformat()}")
-    if row["last_status"] == "error" and row["state"] != "failure":
-        row["reason"] += "; the previous run failed"
+        hint = ""
+        if heartbeat is not None and heartbeat > HEARTBEAT_STALE:
+            hint = f"; the Hermes ticker last ran {int(heartbeat.total_seconds() // 60)} min ago (is the gateway running?)"
+        row.update(state="missed", reason=f"not started since {_local(due, zone)}" + hint + failed_before)
 
 
 def _next_command(row: dict, alias: str, root: Path) -> str | None:
@@ -237,6 +302,8 @@ def render(data: dict) -> str:
             s = r["session"]
             lines.append(f"- Session: {s['processing_session'] or 'none'} ({s['status']})"
                          + (f"; {s['note']}" if s["note"] else ""))
+        if r.get("note"):
+            lines.append(f"- Note: {r['note']}")
         if r["run_ids_today"]:
             lines.append(f"- Runs today: {', '.join(r['run_ids_today'])} (job {r['job_id']})")
         lines.append(f"- Last run: {r['last_run_at'] or 'none recorded'}"

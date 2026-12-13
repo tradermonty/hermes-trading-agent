@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Practice 03 (#27): read-only daily health of scheduled briefs
 
 - **`hermes-trading status today`** compares today's expected pre-market and after-close runs (fire times from the presets) with the managed Hermes cron jobs' records (`cron/jobs.json` and run output files) and reports `success`, `failure`, `running`, `not_yet_due`, `missed`, `not_applicable` or `unobservable` per job, with run ids, last run, last known success, the target session and the next diagnostic command, in text or JSON.
-- The latest run decides, so an earlier success never hides a later failure; without readable tracking the state is `unobservable`, never `missed`. Read only: nothing is run, retried, delivered or written, and no error text, credentials or account numbers are shown. Tests: `runtime/tests/test_status_today.py`.
+- The latest run decides, so an earlier success never hides a later failure; a started run (Hermes moved `next_run_at`, or an external claim) is `running` for up to 3 hours; without readable tracking, or with an unreadable record field, the state is `unobservable`, never `missed`. A paused job makes the day not usable. Read only: nothing is run, retried, delivered or written, and no error text, credentials or account numbers are shown. Tests: `runtime/tests/test_status_today.py`.
 
 ### Practice 01+02 (#26): saved Alpaca calendars anchor the scheduled briefs
 
