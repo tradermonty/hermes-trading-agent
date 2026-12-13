@@ -212,6 +212,8 @@ def _cmd_review_lab_check(args: argparse.Namespace) -> int:
 
     try:
         data = lab_handoff.load(Path(args.file))
+    except lab_handoff.UnreadableHandoff as exc:
+        raise _UsageError(str(exc)) from exc
     except lab_handoff.LabHandoffError as exc:
         if args.json:
             print(json.dumps({"valid": False, "problems": exc.problems}, indent=2, ensure_ascii=False))

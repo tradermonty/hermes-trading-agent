@@ -8,7 +8,8 @@
     },
     "costs": {
       "commission_bps_per_side": 1,
-      "slippage_bps_per_side": 5
+      "slippage_bps_per_side": 5,
+      "applied_to_benchmark": false
     },
     "benchmark": {
       "symbol": "SPY",
@@ -20,7 +21,9 @@
   "results": {
     "units": {
       "return": "annualized_percent",
-      "drawdown": "positive_magnitude_percent"
+      "return_method": "cagr",
+      "drawdown": "positive_magnitude_percent",
+      "drawdown_basis": "close"
     },
     "strategy": {
       "annualized_return_pct": 1.7,

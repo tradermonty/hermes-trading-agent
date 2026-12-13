@@ -47,8 +47,16 @@ _DELETE = object()
     ({"experiment__costs__slippage_bps_per_side": _DELETE}, "slippage_bps_per_side"),
     ({"extra": 1}, "unknown key(s)"),
     ({"results__strategy__sharpe": 0.4}, "unknown key(s)"),
-    ({"account_id": "PA123"}, "account or broker fields"),
-    ({"experiment__broker": "alpaca"}, "account or broker fields"),
+    ({"account_id": "PA123"}, "account or broker field"),
+    ({"experiment__broker": "alpaca"}, "account or broker field"),
+    ({"experiment__apiKey": "x"}, "account or broker field"),
+    ({"experiment__period__end": "2099-12-31"}, "in the future"),
+    ({"experiment__period__end": "2015-01-20"}, "too short"),
+    ({"question": "   "}, "is blank"),
+    ({"question": "Hi\x1b[2J"}, "control characters"),
+    ({"experiment__benchmark__symbol": "SPY\n"}, "upper-case letters"),
+    ({"results__units__return_method": "log"}, "return_method"),
+    ({"experiment__costs__applied_to_benchmark": _DELETE}, "applied_to_benchmark"),
     ({"experiment__period__end": "2014-12-31"}, "must be after start"),
     ({"experiment__period__end": "2024-02-30"}, "real calendar dates"),
     ({"results__strategy__max_drawdown_pct": -28.9}, "reversed sign convention"),
@@ -88,3 +96,49 @@ def test_cli_reads_one_file_and_touches_no_state(tmp_path, monkeypatch, capsys):
     assert main(["review", "lab-check", "--file", str(bad), "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["valid"] is False
     assert not state.exists()
+
+
+def test_simulation_fields_are_not_called_account_fields():
+    with pytest.raises(lab.LabHandoffError) as exc:
+        lab.validate(_bad(results__strategy__max_position_pct=10, experiment__tokens_used=5))
+    assert not any("account" in p for p in exc.value.problems)
+    assert any("unknown key(s): 'max_position_pct'" in p for p in exc.value.problems)
+
+
+@pytest.mark.parametrize(("raw", "needle"), [
+    ('{"a": NaN}', "NaN is not a number"),
+    ('{"a": 1, "a": 2}', "duplicate key(s) a"),
+    ("[" * 100000 + "]" * 100000, "nested too deeply"),
+])
+def test_unsafe_json_is_refused(tmp_path, raw, needle):
+    path = tmp_path / "x.json"
+    path.write_text(raw)
+    with pytest.raises(lab.LabHandoffError) as exc:
+        lab.load(path)
+    assert needle in exc.value.problems[0]
+
+
+def test_nan_inside_a_real_handoff_is_refused(tmp_path):
+    path = tmp_path / "x.json"
+    path.write_text((FIXTURES / "handoff_en.json").read_text().replace("28.9", "NaN"))
+    with pytest.raises(lab.LabHandoffError):
+        lab.load(path)
+
+
+@pytest.mark.parametrize(("a", "b", "out"), [(1.7, 7.5, "-5.8"), (28.9, 29.6, "-0.7"), (1e-7, 0, "+0.0"),
+                                             (12.345, 0, "+12.35"), (10, 2.5, "+7.5"), (3, 3, "+0.0")])
+def test_point_differences_are_rounded_without_exponents(a, b, out):
+    assert lab._pp(a, b) == out
+
+
+def test_bom_is_accepted_and_unreadable_files_are_usage_errors(tmp_path, capsys):
+    bom = tmp_path / "bom.json"
+    bom.write_bytes(b"\xef\xbb\xbf" + (FIXTURES / "handoff_en.json").read_bytes())
+    assert lab.load(bom)["language"] == "en"
+    assert main(["review", "lab-check", "--file", str(tmp_path / "missing.json")]) == 2
+    assert main(["review", "lab-check", "--file", str(tmp_path)]) == 2
+
+
+def test_file_name_is_shown_as_data():
+    text = lab.render(lab.preview(lab.validate(copy.deepcopy(EN)), "x\n## evil.json"))
+    assert "\n## evil" not in text and '"x\\n## evil.json"' in text

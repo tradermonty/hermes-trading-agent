@@ -11,9 +11,12 @@ It does not detect or remove personal information; the preview asks the user
 to read the original text themselves.
 
 Units are fixed by the schema so a number cannot be read two ways:
-returns are annualized percentages, drawdowns are positive magnitudes in
-percent (28.9 means a 28.9% peak-to-trough fall), costs are basis points per
-side. Differences are strategy minus benchmark, in percentage points.
+returns are annualized percentages (1.7 means 1.7% a year, never a fraction)
+with the method named (CAGR or arithmetic mean), drawdowns are positive
+magnitudes in percent (28.9 means a 28.9% peak-to-trough fall) on a named
+basis (closes or intraday), costs are basis points per side and the handoff
+says whether they were also applied to the benchmark. Differences are
+strategy minus benchmark, in percentage points, rounded to 0.01.
 
 The existing `review handoffs` files (CTS coach, replay, rule experiment)
 serve a different flow: they export real decision records.
@@ -22,8 +25,8 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date
-from decimal import Decimal
+from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -32,8 +35,11 @@ import jsonschema
 FORMAT = "tradermonty-lab-handoff/v1"
 SCHEMA_ID = "https://github.com/tradermonty/hermes-trading-agent/schemas/lab-experiment-handoff.v1.schema.json"
 MAX_TEXT = 4000
-
-_TEXT = {"type": "string", "minLength": 1, "maxLength": MAX_TEXT}
+MAX_FILE_BYTES = 256 * 1024
+MIN_PERIOD_DAYS = 30
+# No control characters except tab and newline; at least one visible character.
+_TEXT = {"type": "string", "minLength": 1, "maxLength": MAX_TEXT,
+         "allOf": [{"pattern": "^[^\u0000-\u0008\u000b-\u001f\u007f-\u009f]*$"}, {"pattern": "\\S"}]}
 _PCT = {"type": "number", "minimum": -100, "maximum": 10000}
 _MAGNITUDE = {"type": "number", "minimum": 0, "maximum": 100}
 _DATE = {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"}
@@ -60,15 +66,19 @@ SCHEMA: dict = {
                        "description": "sample: bundled or synthetic data; real: market history the user supplied"},
             "period": _obj({"start": _DATE, "end": _DATE}, ["start", "end"]),
             "costs": _obj({"commission_bps_per_side": {"type": "number", "minimum": 0, "maximum": 1000},
-                           "slippage_bps_per_side": {"type": "number", "minimum": 0, "maximum": 1000}},
-                          ["commission_bps_per_side", "slippage_bps_per_side"]),
+                           "slippage_bps_per_side": {"type": "number", "minimum": 0, "maximum": 1000},
+                           "applied_to_benchmark": {"type": "boolean"}},
+                          ["commission_bps_per_side", "slippage_bps_per_side", "applied_to_benchmark"]),
             "benchmark": _obj({"symbol": {"type": "string", "pattern": r"^[A-Z][A-Z0-9.\-]{0,9}$"},
                                "return_basis": {"enum": ["total_return", "price_return"]}},
                               ["symbol", "return_basis"]),
         }, ["title", "inputs", "period", "costs", "benchmark"]),
         "results": _obj({
             "units": _obj({"return": {"const": "annualized_percent"},
-                           "drawdown": {"const": "positive_magnitude_percent"}}, ["return", "drawdown"]),
+                           "return_method": {"enum": ["cagr", "arithmetic_mean"]},
+                           "drawdown": {"const": "positive_magnitude_percent"},
+                           "drawdown_basis": {"enum": ["close", "intraday"]}},
+                          ["return", "return_method", "drawdown", "drawdown_basis"]),
             "strategy": _SIDE,
             "benchmark": _SIDE,
             "trade_count": {"type": "integer", "minimum": 0},
@@ -77,9 +87,16 @@ SCHEMA: dict = {
     }, ["format", "language", "experiment", "results", "question"]),
 }
 
-# Keys that would carry account or broker data; refused anywhere with a clear message.
-_ACCOUNT_KEYS = re.compile(r"(account|acct|broker|api[_-]?key|secret|token|password|routing|iban|ssn|"
-                           r"portfolio_id|order_id|position)", re.I)
+# Key words that name account or broker data; matched as whole words of a key (api_key, account-id, ...).
+_ACCOUNT_WORDS = {"account", "acct", "broker", "brokerage", "apikey", "secret", "password", "routing", "iban",
+                  "ssn", "custodian"}
+_ACCOUNT_PAIRS = {("api", "key"), ("access", "token"), ("auth", "token"), ("order", "id"), ("client", "id")}
+_SYMBOL = re.compile(r"[A-Z][A-Z0-9.\-]{0,9}")
+
+
+def _account_like(key: str) -> bool:
+    words = [w for w in re.split(r"[^a-z0-9]+", re.sub(r"([a-z])([A-Z])", r"\1_\2", key).lower()) if w]
+    return bool(set(words) & _ACCOUNT_WORDS) or any(pair in zip(words, words[1:]) for pair in _ACCOUNT_PAIRS)
 
 
 class LabHandoffError(ValueError):
@@ -95,8 +112,8 @@ def _account_keys(data: Any, path: str = "") -> list[str]:
     if isinstance(data, dict):
         for key, value in data.items():
             where = f"{path}.{key}" if path else str(key)
-            if isinstance(key, str) and _ACCOUNT_KEYS.search(key):
-                found.append(f"{where}: account or broker fields are not allowed in a Lab handoff")
+            if isinstance(key, str) and _account_like(key):
+                found.append(f"{where}: looks like an account or broker field; a Lab handoff carries none")
             found += _account_keys(value, where)
     elif isinstance(data, list):
         for n, value in enumerate(data):
@@ -114,12 +131,20 @@ def _period(data: dict) -> list[str]:
         return ["experiment.period: start and end must be real calendar dates"]
     if end <= start:
         return [f"experiment.period: end {end} must be after start {start}"]
+    if end > datetime.now().date():
+        return [f"experiment.period: end {end} is in the future; a simulation covers past data"]
+    if (end - start).days < MIN_PERIOD_DAYS:
+        return [f"experiment.period: {(end - start).days} days is too short for annualized figures "
+                f"(at least {MIN_PERIOD_DAYS})"]
     return []
 
 
 def validate(data: Any) -> dict:
     """Return the handoff when valid, else raise LabHandoffError with every problem."""
-    problems = _account_keys(data)
+    try:
+        problems = _account_keys(data)
+    except RecursionError:
+        raise LabHandoffError(["(top level): nested too deeply"]) from None
     validator = jsonschema.Draft202012Validator(SCHEMA)
     for err in sorted(validator.iter_errors(data), key=lambda e: list(map(str, e.absolute_path))):
         where = ".".join(map(str, err.absolute_path)) or "(top level)"
@@ -129,27 +154,68 @@ def validate(data: Any) -> dict:
                        "a reversed sign convention is refused")
         elif err.validator == "const" and where.startswith("results.units"):
             message = f"{err.instance!r} is ambiguous here; use {err.validator_value!r}"
-        elif err.validator == "additionalProperties":
-            message = f"unknown key(s): {message.split('(')[-1].rstrip(')')}"
+        elif err.validator == "additionalProperties" and isinstance(err.instance, dict):
+            extra = sorted(set(err.instance) - set(err.schema.get("properties", {})))
+            message = f"unknown key(s): {', '.join(map(repr, extra))}"
+        elif err.validator == "pattern" and isinstance(err.instance, str) and err.validator_value == "\\S":
+            message = "is blank"
+        elif err.validator == "pattern" and isinstance(err.instance, str) and "\x00" in err.validator_value:
+            message = "contains control characters"
         problems.append(f"{where}: {message}")
     if isinstance(data, dict):
         problems += _period(data)
+        symbol = ((data.get("experiment") or {}).get("benchmark") or {}).get("symbol") \
+            if isinstance(data.get("experiment"), dict) and isinstance(data["experiment"].get("benchmark"), dict) \
+            else None
+        if isinstance(symbol, str) and not _SYMBOL.fullmatch(symbol):
+            problems.append("experiment.benchmark.symbol: must be 1-10 upper-case letters, digits, dots or dashes")
     if problems:
         raise LabHandoffError(sorted(set(problems)))
     return data
 
 
+class UnreadableHandoff(OSError):
+    """The file could not be read as one JSON document (usage error, exit 2)."""
+
+
+def _no_constant(name: str) -> None:
+    raise ValueError(f"{name} is not a number")
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict:
+    keys = [k for k, _ in pairs]
+    dupes = sorted({k for k in keys if keys.count(k) > 1})
+    if dupes:
+        raise ValueError(f"duplicate key(s) {', '.join(dupes)}")
+    return dict(pairs)
+
+
 def load(path: Path) -> dict:
+    path = Path(path)
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        raise LabHandoffError([f"{Path(path).name}: not readable JSON ({exc.__class__.__name__})"]) from exc
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise UnreadableHandoff(f"{path.name}: larger than {MAX_FILE_BYTES // 1024} KiB")
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise UnreadableHandoff(f"{path.name}: not UTF-8 text") from exc
+    except UnreadableHandoff:
+        raise
+    except OSError as exc:
+        raise UnreadableHandoff(f"{path.name}: cannot read ({exc.__class__.__name__})") from exc
+    try:
+        data = json.loads(text, parse_constant=_no_constant, object_pairs_hook=_no_duplicates)
+    except RecursionError:
+        raise LabHandoffError([f"{path.name}: nested too deeply"]) from None
+    except ValueError as exc:
+        raise LabHandoffError([f"{path.name}: not valid JSON ({exc})"]) from exc
     return validate(data)
 
 
 def _pp(a: float, b: float) -> str:
-    diff = Decimal(str(a)) - Decimal(str(b))
-    return f"{diff:+.1f}" if diff == diff.quantize(Decimal("0.1")) else f"{diff:+}"
+    """Difference in percentage points, rounded to 0.01, without trailing zeros past one decimal."""
+    diff = (Decimal(str(a)) - Decimal(str(b))).quantize(Decimal("0.01"), ROUND_HALF_UP)
+    text = f"{diff:+.2f}"
+    return text[:-1] if text.endswith("0") else text
 
 
 def preview(data: dict, source: str) -> dict:
@@ -183,17 +249,24 @@ def _quoted(text: str) -> str:
     return "\n".join("> " + line.replace("`", "'") for line in text.splitlines() or [""])
 
 
+def _inline(text: str) -> str:
+    """One line of untrusted text (a file name) shown as data."""
+    return json.dumps(text, ensure_ascii=False)
+
+
 def render(view: dict) -> str:
     exp, cmp_, res = view["experiment"], view["comparison"], view["results"]
     lines = [
-        f"# Lab handoff preview (simulation): {view['source_file']}",
+        f"# Lab handoff preview (simulation): {_inline(view['source_file'])}",
         "",
         f"- Format {view['handoff_format']}; language {view['language']}; inputs {exp['inputs']}",
         f"- Period {exp['period']['start']} to {exp['period']['end']}; costs {exp['costs']['commission_bps_per_side']} "
-        f"bps commission and {exp['costs']['slippage_bps_per_side']} bps slippage per side",
+        f"bps commission and {exp['costs']['slippage_bps_per_side']} bps slippage per side"
+        f" ({'also' if exp['costs']['applied_to_benchmark'] else 'not'} applied to the benchmark)",
         f"- Benchmark {exp['benchmark']['symbol']} ({exp['benchmark']['return_basis']})",
         "",
-        "## Results (annualized return %, max drawdown as a positive %)",
+        f"## Results (annualized return %, {res['units']['return_method']}; max drawdown as a positive %, "
+        f"{res['units']['drawdown_basis']} basis)",
         f"- Strategy: return {res['strategy']['annualized_return_pct']}%, drawdown {res['strategy']['max_drawdown_pct']}%",
         f"- Benchmark: return {res['benchmark']['annualized_return_pct']}%, drawdown "
         f"{res['benchmark']['max_drawdown_pct']}%",

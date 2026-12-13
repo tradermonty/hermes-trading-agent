@@ -21,12 +21,28 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 4000
+          "maxLength": 4000,
+          "allOf": [
+            {
+              "pattern": "^[^\u0000-\b\u000b-\u001f-]*$"
+            },
+            {
+              "pattern": "\\S"
+            }
+          ]
         },
         "description": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 4000
+          "maxLength": 4000,
+          "allOf": [
+            {
+              "pattern": "^[^\u0000-\b\u000b-\u001f-]*$"
+            },
+            {
+              "pattern": "\\S"
+            }
+          ]
         },
         "inputs": {
           "enum": [
@@ -66,11 +82,15 @@
               "type": "number",
               "minimum": 0,
               "maximum": 1000
+            },
+            "applied_to_benchmark": {
+              "type": "boolean"
             }
           },
           "required": [
             "commission_bps_per_side",
-            "slippage_bps_per_side"
+            "slippage_bps_per_side",
+            "applied_to_benchmark"
           ]
         },
         "benchmark": {
@@ -113,13 +133,27 @@
             "return": {
               "const": "annualized_percent"
             },
+            "return_method": {
+              "enum": [
+                "cagr",
+                "arithmetic_mean"
+              ]
+            },
             "drawdown": {
               "const": "positive_magnitude_percent"
+            },
+            "drawdown_basis": {
+              "enum": [
+                "close",
+                "intraday"
+              ]
             }
           },
           "required": [
             "return",
-            "drawdown"
+            "return_method",
+            "drawdown",
+            "drawdown_basis"
           ]
         },
         "strategy": {
@@ -176,7 +210,15 @@
     "question": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 4000
+      "maxLength": 4000,
+      "allOf": [
+        {
+          "pattern": "^[^\u0000-\b\u000b-\u001f-]*$"
+        },
+        {
+          "pattern": "\\S"
+        }
+      ]
     }
   },
   "required": [
