@@ -244,7 +244,7 @@ def _judge(row: dict, job: Mapping, fires: list[datetime], now: datetime, zone: 
     runs = _runs(output_root / row["job_id"], zone) if row["job_id"] else []
     # Runs that started after the check time are not part of the day as seen then.
     row["run_ids_today"] = [rid for rid, started in runs
-                            if fires[0] - timedelta(minutes=1) <= started <= now + timedelta(minutes=1)]
+                            if fires[0] - timedelta(minutes=1) <= started <= now]
     started = [f for f in fires if f <= now]
     due = started[-1] if started else fires[0]
     if len(fires) > 1:

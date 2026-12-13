@@ -234,6 +234,7 @@ def test_runs_after_the_check_time_are_not_listed(env, root):
           _job(AC, "ac0001", last_run_at="2026-12-10T13:17:00-08:00", last_status="ok"))
     _output(root, "pm0001", "2026-12-11_06-01-02")
     _output(root, "pm0001", "2026-12-11_15-00-00")  # a later rerun, after the check time below
+    _output(root, "pm0001", "2026-12-11_09-00-30")  # 30 s after the check time: also later
     r = _run(env, root, "2026-12-11T09:00:00-08:00")
     assert r[PM]["run_ids_today"] == ["2026-12-11_06-01-02"]
     assert "2026-12-11_06-01-02.md" in r[PM]["next_command"]
