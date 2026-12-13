@@ -228,6 +228,14 @@ def _require_aware(now: datetime) -> None:
         raise ValueError("market_session needs a timezone-aware time")
 
 
+def _name_after(provider: CalendarProvider, fallback: str) -> str:
+    """The provider's name after a failed lookup (it may have switched back from an older capture)."""
+    try:
+        return str(getattr(provider, "name", fallback))
+    except Exception:  # noqa: BLE001 - a name is only a label
+        return fallback
+
+
 def market_session(now: datetime, provider: CalendarProvider | None, *, unavailable: str = "") -> MarketSession:
     """Resolve the New York market state at ``now`` from ``provider``.
 
@@ -255,9 +263,9 @@ def market_session(now: datetime, provider: CalendarProvider | None, *, unavaila
         window = validate_window(provider.sessions(start, end), start, end)
         name = str(getattr(provider, "name", name))  # a provider may answer from another source (older capture)
     except CalendarContractError as exc:
-        return degraded(f"calendar contract violation: {exc}", name)
+        return degraded(f"calendar contract violation: {exc}", _name_after(provider, name))
     except Exception as exc:  # noqa: BLE001 - any provider failure degrades, never guesses
-        return degraded(f"calendar unavailable: {exc.__class__.__name__}: {exc}", name)
+        return degraded(f"calendar unavailable: {exc.__class__.__name__}: {exc}", _name_after(provider, name))
 
     session = next((s for s in window.sessions if s.date == today), None)
     completed = [s for s in window.sessions if s.close <= now]

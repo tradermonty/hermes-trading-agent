@@ -221,3 +221,12 @@ def test_provider_name_returns_to_the_newest_capture_after_a_late_run(tmp_path: 
     view = market_session(_at("2026-12-14T06:00:00-08:00"), provider)
     assert view.status == "ok" and "20261212T150000Z-new" in view.provider
     assert "20261204T150000Z-old" not in view.provider
+
+
+def test_degraded_result_names_the_newest_capture_after_a_late_run(tmp_path: Path):
+    make_capture(tmp_path, "20261204T150000Z-old", "2026-11-27", "2027-01-03")
+    make_capture(tmp_path, "20261212T150000Z-new", "2026-12-05", "2027-01-11")
+    provider = AlpacaCaptureCalendarProvider(tmp_path, pick_latest=True)
+    assert "20261204T150000Z-old" in market_session(_at("2026-12-11T13:15:00-08:00"), provider).provider
+    view = market_session(_at("2027-03-01T06:00:00-08:00"), provider)  # outside every capture
+    assert view.status == "degraded" and "20261212T150000Z-new" in view.provider
