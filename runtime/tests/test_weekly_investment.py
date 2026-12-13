@@ -498,3 +498,34 @@ def test_mid_period_run_can_be_complete(state: Path, tmp_path: Path):
 
 def test_cli_investment_needs_portfolio(cli_env: Path):
     assert main(["review", "weekly", "--mode", "investment", "--from", FIRST, "--to", LAST]) == 2
+
+
+def test_values_after_the_as_of_day_are_not_used_for_the_change(state: Path, tmp_path: Path):
+    # Monday 1,000; review as of Wednesday; Friday deposit of 200 and Friday value 1,200: no gain.
+    holdings = [{"symbol": "SYN-ETF", "market_value": 1000, "target_weight_pct": 80,
+                 "rationale": "Core.", "invalidation": "Fees rise."}]
+    pf = _pf(tmp_path, as_of="2026-12-11T16:00:00-05:00", cash=200, start_value=1000, holdings=holdings,
+             transactions=[{"date": "2026-12-11", "type": "deposit", "amount": 200}])
+    view = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of="2026-12-09T12:00:00-05:00",
+                                   portfolio_file=pf)["investment"]
+    assert view["change_excluding_flows"]["status"] == "unavailable"
+    assert any("after the as-of day" in g for g in view["data_gaps"])
+    # The same file reviewed after the period: the deposit is a flow, not a gain.
+    view = _inv(state, pf)
+    assert view["change_excluding_flows"]["change_excluding_flows"] == "0"
+
+
+def test_one_payment_is_not_credited_to_two_weeks(state: Path, tmp_path: Path):
+    # Schedules on Friday 12-11 and the next Monday 12-14; one payment on Monday.
+    contributions = [{"scheduled_on": "2026-12-11", "amount": 500, "symbol": "SYN-ETF"},
+                     {"scheduled_on": "2026-12-14", "amount": 500, "symbol": "SYN-ETF"}]
+    transactions = [{"date": "2026-12-14", "type": "contribution", "symbol": "SYN-ETF", "amount": 500}]
+    pf = _pf(tmp_path, contributions=contributions, transactions=transactions,
+             transactions_cover={"from": "2026-12-01", "to": "2026-12-25"})
+    week1 = wi.weekly_review_report(state, "investment", FIRST, LAST, as_of="2026-12-26T10:00:00-05:00",
+                                    portfolio_file=pf)["investment"]["contributions"]["rows"]
+    week2 = wi.weekly_review_report(state, "investment", "2026-12-14", "2026-12-18",
+                                    as_of="2026-12-26T10:00:00-05:00", portfolio_file=pf
+                                    )["investment"]["contributions"]["rows"]
+    assert [r["status"] for r in week1] == ["missed"]
+    assert [r["status"] for r in week2] == ["completed"]
