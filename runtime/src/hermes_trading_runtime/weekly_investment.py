@@ -26,6 +26,7 @@ written.
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -424,6 +425,10 @@ def _values_current(observed: str, last: str, today: str) -> tuple[bool, str | N
     return True, None
 
 
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9.]+", "-", text.lower()).strip("-") or "x"
+
+
 def investment_view(portfolio: dict | None, meta: dict | None, first: str, last: str, when: datetime) -> dict:
     if portfolio is None:
         return {"status": "no_input", "note": "no --portfolio file; the investment view has no data",
@@ -449,7 +454,8 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
         if row["status"] in ("missed", "partial"):
             detail = (f"{row['amount']} scheduled {row['scheduled_on']} not found" if row["status"] == "missed" else
                       f"{row['amount']} scheduled {row['scheduled_on']}, {row['matched_amount']} made")
-            checks.append({"kind": "contribution", "symbol": row["symbol"], "detail": detail})
+            checks.append({"kind": "contribution", "symbol": row["symbol"], "detail": detail,
+                           "on": row["scheduled_on"]})
     gaps = []
     for t in theses:
         if t["status"] in ("changed", "invalidated"):
@@ -487,13 +493,25 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
         status = "no_material_change"
 
     questions = []
-    for n, c in enumerate(checks, start=1):
-        questions.append({"id": f"{c['kind']}-{n}",
+    seen_ids: set[str] = set()
+
+    def stable_id(*parts: str) -> str:
+        """Built from what the question is about, never its position, so a carried
+        question (review followup) is matched only by the same question next week."""
+        base = "-".join(_slug(p) for p in parts if p)
+        qid, n = base, 2
+        while qid in seen_ids:
+            qid, n = f"{base}-{n}", n + 1
+        seen_ids.add(qid)
+        return qid
+
+    for c in checks:
+        questions.append({"id": stable_id(c["kind"], c["symbol"] or "portfolio", c.get("on")),
                           "question": f"{c['symbol'] or 'Portfolio'}: {c['detail']}. Does your plan say to act, "
                                       "or to wait for the next scheduled review?",
                           "evidence_ids": [c["symbol"]] if c["symbol"] else []})
-    for n, g in enumerate(gaps, start=1):
-        questions.append({"id": f"data-{n}", "question": f"Missing for a full review: {g}. "
+    for g in gaps:
+        questions.append({"id": stable_id("data", g.split(":")[0]), "question": f"Missing for a full review: {g}. "
                           "Can you add it to the portfolio file?", "evidence_ids": []})
     return {
         "status": status,
