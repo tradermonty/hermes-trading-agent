@@ -1,0 +1,54 @@
+name: weekly-trade-review
+description: Weekly trade review that keeps decisions, executions and realized
+  outcomes apart, including passes and waits.
+x-generated: false
+skills:
+- trading-research-orchestrator
+- trader-memory-core
+- signal-postmortem
+- trade-performance-coach
+instruction: |
+  Run a weekly trade review for a period of New York dates (both ends
+  included). Run it only when the user asks; it is not a scheduled job.
+
+  Start from the user's own records. Ask the user to run
+  `hermes-trading review weekly --mode trade --from YYYY-MM-DD --to YYYY-MM-DD`
+  (add `--json` for machine-readable output, `--evidence <file>` for plan
+  adherence, close dates or planned entries) and share the result, or run it
+  only after the user confirms. The command reads saved records and captured
+  broker fills and writes nothing.
+
+  Keep three questions apart:
+  1. Decisions: enter, wait and pass by decision date. Passes and waits are
+     decisions; explain them even in a week with no trades.
+  2. Executions: broker fills by fill date, each counted once. Never use a
+     fill count as a decision count. List fills with no decision record.
+  3. Outcomes: trades closed in the period by close date, with the R the user
+     recorded. Report win rate and mean R only as the command computes them,
+     with the sample size; when it says unavailable, say so.
+
+  Judge whether the plan was followed only from the evidence the command
+  reports, never from profit or loss. Keep a profitable exception and a losing
+  trade that followed the plan in their own categories. Say when broker data
+  is not connected or stale, when there are no journal records, and when zero
+  activity is confirmed; these are different.
+
+  Do not classify records by ticker into goals. For deeper per-trade analysis,
+  use the hand-off files from `hermes-trading review handoffs` with
+  signal-postmortem and trade-performance-coach; Hermes does not run them.
+
+  Output:
+  1. Period, as-of time, sources and freshness.
+  2. Decisions.
+  3. Executions.
+  4. Outcomes and R statistics.
+  5. Plan adherence and entry price versus plan.
+  6. Questions for next week.
+
+  Output must always include:
+  - data freshness (as-of timestamps for each input and any stale data warnings)
+  - source provenance for each data point (which skill or data source produced it)
+  - thesis behind each watchlist or candidate item
+  - invalidation criteria for each thesis
+  - risk considerations (exposure impact, drawdown sensitivity, event risk)
+  - a human decision gate — the human reviewer makes all entry and exit decisions; this bundle does not place orders
