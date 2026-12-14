@@ -1,0 +1,40 @@
+{
+  "format": "tradermonty-lab-handoff/v1",
+  "experiment": {
+    "inputs": "sample",
+    "period": {
+      "start": "2015-01-02",
+      "end": "2024-12-31"
+    },
+    "costs": {
+      "commission_bps_per_side": 1,
+      "slippage_bps_per_side": 5,
+      "applied_to_benchmark": false
+    },
+    "benchmark": {
+      "symbol": "SPY",
+      "return_basis": "total_return"
+    },
+    "title": "サンプルデータでの20日ブレイクアウト（合成）",
+    "description": "20日高値で終値が更新したら買い、10日安値で手仕舞い。サンプルデータのみ。"
+  },
+  "results": {
+    "units": {
+      "return": "annualized_percent",
+      "return_method": "cagr",
+      "drawdown": "positive_magnitude_percent",
+      "drawdown_basis": "close"
+    },
+    "strategy": {
+      "annualized_return_pct": 1.7,
+      "max_drawdown_pct": 28.9
+    },
+    "benchmark": {
+      "annualized_return_pct": 7.5,
+      "max_drawdown_pct": 29.6
+    },
+    "trade_count": 412
+  },
+  "language": "ja",
+  "question": "ドローダウンはベンチマークと同程度なのに、リターンがかなり低いです。次に何を試すべきですか？"
+}
