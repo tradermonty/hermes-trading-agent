@@ -6,6 +6,12 @@ Operating context:
 - Use installed Claude Trading Skills when available.
 - When data or API keys are unavailable, mark the relevant section as degraded mode and cite the missing input.
 
+Session anchor (run first, before any date-dependent statement):
+- With the terminal tool, run `"${HERMES_TRADING_BIN:-$HOME/trading-research/venv/bin/hermes-trading}" market job pre-market-routine --json` (the runtime is usually not on PATH; `HERMES_TRADING_BIN` overrides the default install path). It derives this job's scheduled time from its preset schedule and resolves the session in America/New_York with the configured market calendar, so a late run still covers the session it was scheduled for.
+- Report in the run header: scheduled time (`scheduled_at`), actual run time (`run_at`), target session (`target_session`), and the last completed close (`last_completed_close`). Use these for Session state and the posture basis, rather than inferring the session from the run time or weekday. When the run is late, say so and keep today's date and the target session apart.
+- Check `status` even when the command exits 0. `ok`: use the target and basis as given. `degraded`: the calendar could not verify the session; say so and use degraded mode for session-dependent sections. `withheld`: the scheduled time cannot be trusted; withhold date-dependent conclusions and say `--scheduled` is needed. If the command is unavailable or fails, treat the session as `unknown` and use degraded mode.
+- Never use a close that had not finished at the run time.
+
 Session state and posture basis (mandatory two-line preamble to any risk-posture statement):
 
 - Session state: state today's date relative to the US cash market in one of: "normal session day", "US market holiday", "weekend", "unknown". This is a calendar fact about today, not a regime label.

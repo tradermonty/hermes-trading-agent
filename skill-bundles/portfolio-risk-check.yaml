@@ -14,6 +14,16 @@ instruction: |
   Focus on exposure, concentration, risk per trade, portfolio heat, and open-thesis invalidation.
   Frame everything as risk observations and review prompts; trade actions remain with the human reviewer (see SOUL.md).
 
+  For position concentration, use
+  `hermes-trading portfolio check --snapshot <file> --cap-pct <cap>` (or
+  `--capture <dir>` for a saved Alpaca capture) when the user has a saved
+  snapshot. Ask the user to run it, or run it only after the user confirms;
+  it reads files and writes nothing. Report its weights, cap results and
+  withheld checks as computed, with their reasons; do not recompute a
+  withheld weight from other numbers. Keep cash separate from positions,
+  and say that the weights do not measure ETF overlap or leverage-adjusted
+  exposure. Without a cap from the user, report weights only.
+
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)
   - source provenance for each data point (which skill or data source produced it)

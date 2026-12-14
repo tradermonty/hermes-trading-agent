@@ -19,6 +19,8 @@ The settings live in the runtime config file read by ``broker_config``
       calendar:
         provider: none | fixture | alpaca
         fixture: /path/to/calendar.yaml   # provider: fixture only
+        capture: <capture id or /abs/dir> # provider: alpaca only; default the newest
+                                          # capture with a complete calendar
     display:
       timezone: America/Los_Angeles
 """
@@ -33,14 +35,20 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 from .broker_config import BrokerConfigError, _config_path, _read_file
-from .market_calendar import MARKET_TIMEZONE, CalendarProvider, FixtureCalendarProvider
-from .paths import PathConfigError, expand_path
+from .market_calendar import (
+    CAPTURE_SUBDIR,
+    MARKET_TIMEZONE,
+    AlpacaCaptureCalendarProvider,
+    CalendarProvider,
+    FixtureCalendarProvider,
+)
+from .paths import PathConfigError, expand_path, resolve_paths
 
 DEFAULT_DISPLAY_TIMEZONE = "America/Los_Angeles"
 CALENDAR_PROVIDERS = ("none", "fixture", "alpaca")
 HERMES_TIMEZONE_ENV = "HERMES_TIMEZONE"
 _MARKET_KEYS = {"timezone", "calendar"}
-_CALENDAR_KEYS = {"provider", "fixture"}
+_CALENDAR_KEYS = {"provider", "fixture", "capture"}
 _DISPLAY_KEYS = {"timezone"}
 
 __all__ = [
@@ -65,6 +73,8 @@ class MarketSettings:
     calendar_provider: str
     calendar_fixture: Path | None
     source: str
+    calendar_capture: Path | None = None  # alpaca: a capture dir, or the captures root
+    calendar_pick_latest: bool = False
 
 
 def _section(data: Mapping, key: str, allowed: set[str], where: str) -> Mapping:
@@ -128,7 +138,23 @@ def load_market_settings(env: Mapping[str, str]) -> MarketSettings:
             raise MarketConfigError(str(exc)) from exc
     elif "fixture" in calendar:
         raise MarketConfigError("market.calendar.fixture is only used with provider: fixture")
-    return MarketSettings(MARKET_TIMEZONE, display_tz, provider, fixture, source)
+    capture, latest = None, False
+    if provider == "alpaca":
+        raw = calendar.get("capture")
+        try:
+            if raw is None:
+                capture, latest = resolve_paths(env).state_dir.joinpath(*CAPTURE_SUBDIR), True
+            elif not isinstance(raw, str) or not raw.strip():
+                raise MarketConfigError("market.calendar.capture must be a capture id or an absolute directory")
+            elif "/" in raw or raw.startswith(("~", "$")):
+                capture = expand_path(raw, env, "market.calendar.capture")
+            else:
+                capture = resolve_paths(env).state_dir.joinpath(*CAPTURE_SUBDIR, raw)
+        except PathConfigError as exc:
+            raise MarketConfigError(str(exc)) from exc
+    elif "capture" in calendar:
+        raise MarketConfigError("market.calendar.capture is only used with provider: alpaca")
+    return MarketSettings(MARKET_TIMEZONE, display_tz, provider, fixture, source, capture, latest)
 
 
 def build_calendar_provider(settings: MarketSettings) -> tuple[CalendarProvider | None, str]:
@@ -136,10 +162,7 @@ def build_calendar_provider(settings: MarketSettings) -> tuple[CalendarProvider 
     if settings.calendar_provider == "fixture":
         return FixtureCalendarProvider(settings.calendar_fixture), ""
     if settings.calendar_provider == "alpaca":
-        return None, (
-            "Alpaca calendar provider is not wired yet: HERMES-04a captures GET /v2/calendar "
-            "(`hermes-trading alpaca capture`), but reading those captures as a provider is a follow-up"
-        )
+        return AlpacaCaptureCalendarProvider(settings.calendar_capture, pick_latest=settings.calendar_pick_latest), ""
     return None, "market calendar not configured (market.calendar.provider)"
 
 
