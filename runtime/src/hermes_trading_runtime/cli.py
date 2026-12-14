@@ -287,6 +287,29 @@ def _cmd_review_weekly(args: argparse.Namespace) -> int:
     return 1 if trade and trade["invalid_records"] else 0
 
 
+def _cmd_review_lab_check(args: argparse.Namespace) -> int:
+    from . import lab_handoff
+
+    try:
+        data = lab_handoff.load(Path(args.file))
+    except lab_handoff.UnreadableHandoff as exc:
+        raise _UsageError(str(exc)) from exc
+    except lab_handoff.LabHandoffError as exc:
+        if args.json:
+            print(json.dumps({"valid": False, "problems": exc.problems}, indent=2, ensure_ascii=False))
+        else:
+            print(f"{args.file}: not a valid {lab_handoff.FORMAT} handoff", file=sys.stderr)
+            for problem in exc.problems:
+                print(f"- {problem}", file=sys.stderr)
+        return 1
+    view = lab_handoff.preview(data, Path(args.file).name)
+    if args.json:
+        print(json.dumps({"valid": True, **view}, indent=2, ensure_ascii=False))
+    else:
+        print(lab_handoff.render(view), end="")
+    return 0
+
+
 def _cmd_goal_list(args: argparse.Namespace) -> int:
     from . import goals, review
 
@@ -426,6 +449,39 @@ def _cmd_portfolio_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_market_job(args: argparse.Namespace) -> int:
+    from . import schedule_job
+
+    run_at = _parse_at(args.run_at, "--run-at") if args.run_at else None
+    scheduled = _parse_at(args.scheduled, "--scheduled") if args.scheduled else None
+    try:
+        data = schedule_job.job_anchor(dict(os.environ), args.preset, root=args.profile_root, run_at=run_at,
+                                       scheduled=scheduled)
+    except schedule_job.JobError as exc:
+        raise _UsageError(str(exc)) from exc
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+    else:
+        print(schedule_job.render(data), end="")
+    return 0
+
+
+def _cmd_status_today(args: argparse.Namespace) -> int:
+    from . import schedule_job, status_today
+
+    at = _parse_at(args.at) if args.at else None
+    try:
+        data = status_today.status_today(dict(os.environ), root=args.profile_root, at=at,
+                                         jobs_file=args.jobs_file, alias=args.alias)
+    except schedule_job.JobError as exc:
+        raise _UsageError(str(exc)) from exc
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+    else:
+        print(status_today.render(data), end="")
+    return 0
+
+
 def _cmd_market_session(args: argparse.Namespace) -> int:
     settings = market_settings.load_market_settings(dict(os.environ))
     at = _parse_at(args.at)
@@ -497,6 +553,15 @@ def build_parser() -> argparse.ArgumentParser:
     q = state_sub.add_parser("init", help="create the state layout; never overwrites")
     q.set_defaults(func=_cmd_state_init)
 
+    p = sub.add_parser("status", help="read-only health of the scheduled research jobs")
+    status_sub = p.add_subparsers(dest="status_command", required=True)
+    q = status_sub.add_parser("today", help="are today's morning and evening briefs usable? (read `overall`; exit 0)")
+    q.add_argument("--at", help="check time, ISO 8601 with offset (default: now)")
+    q.add_argument("--profile-root", type=Path, help="installed profile or repo root (reads data/schedule-presets.yaml)")
+    q.add_argument("--jobs-file", type=Path, help="Hermes cron jobs.json (default <profile root>/cron/jobs.json)")
+    q.add_argument("--alias", default="<profile>", help="profile command shown in the next diagnostic command")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_status_today)
     p = sub.add_parser("goal", help="local review goals: long-term and swing purposes kept apart (issue #30)")
     goal_sub = p.add_subparsers(dest="goal_command", required=True)
     q = goal_sub.add_parser("list", help="show goals from <state>/goals/goals.yaml and records per goal")
@@ -526,6 +591,17 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--target", choices=("before-open", "after-close"), help="also show which session a job of this kind works on")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_market_session)
+    q = market_sub.add_parser(
+        "job",
+        help="the session a scheduled pre-market or after-close job works on (read `status`; exit 0 also when "
+             "degraded or withheld)",
+    )
+    q.add_argument("preset", help="preset slug, e.g. pre-market-routine or after-close-review")
+    q.add_argument("--run-at", help="when the job actually runs, ISO 8601 with offset (default: now)")
+    q.add_argument("--scheduled", help="the job's scheduled time, when known; overrides the derived one")
+    q.add_argument("--profile-root", type=Path, help="installed profile or repo root (reads data/schedule-presets.yaml)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_market_job)
 
     p = sub.add_parser("review", help="manual decision review; no API keys, broker or market data")
     review_sub = p.add_subparsers(dest="review_command", required=True)
@@ -592,6 +668,11 @@ def build_parser() -> argparse.ArgumentParser:
                                                    "the portfolio file must name it in goal_id")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_review_weekly)
+    q = review_sub.add_parser("lab-check", help="check and preview a TraderMonty Lab experiment handoff (simulation; "
+                                                "reads one file, uploads nothing)")
+    q.add_argument("--file", required=True, help="Lab handoff JSON (tradermonty-lab-handoff/v1)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_lab_check)
     q = review_sub.add_parser("followup", help="personal follow-up questions carried between weekly reviews "
                                                "(not rule candidates)")
     q.add_argument("action", choices=("import", "list", "complete", "defer", "withdraw"))

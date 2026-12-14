@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Practice 04 (#28): guided decision journaling
+
+- **`hermes-trading review quick`** asks for one decision record field by field on the terminal, so passes and waits are recorded as easily as entries. It asks for the reason for not entering only for `wait` and `pass`, and for `result_r` only for a closed trade. An unusable answer is asked again; Enter keeps the value in brackets and `-` clears an optional field.
+- **Outcomes are not guessed.** The outcome starts as `unknown`; a `wait` or `pass` can only be `unknown` or `not_taken`. When an edit makes the current outcome invalid, it returns to `unknown` and is asked again.
+- **Nothing is written before confirmation.** The record is shown first; `s` saves it once through `validate_record` and the write-once `save_record`, the same path as `review record`, and it is counted by `review summary`. `c`, end of input or Ctrl-C saves nothing and exits with 1.
+- `--from-ticket` starts from the `review template --from-ticket` draft; a ticket with no decision yet (`DRAFT`, `REVIEW_READY`) is refused before any question. The ticket's decision cannot be changed in the session, and a decision date the ticket does not give is asked for instead of defaulting to today.
+- A value that stops applying after an edit (the reason for not entering when the decision becomes `enter`, or `result_r` when the outcome is no longer closed) is dropped with a message, not silently.
+- Tests: `runtime/tests/test_review_quick.py` (scripted input; three decisions, corrections, cancel, end of input, Ctrl-C, tickets). No broker, market data or model call.
+
 ### Practice 10 (#35): offline first-week walkthrough and CLI regression test
 
 - **`hermes-trading example week`** runs the public CLI over one synthetic week in a temporary directory (or `--workdir`): morning session from a bundled synthetic calendar, journaling an entry and a pass, goals splitting the same ticker, a concentration flag with its evidence, a quiet long-term portfolio, the weekly review in trade, investment and both modes, and a follow-up question for next week.
@@ -42,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New manual bundle `/weekly-trade-review` (`skill-bundles/weekly-trade-review.yaml`, mapping entry in `data/skill-mapping.yaml`); no cron preset.
 - Tests: `runtime/tests/test_weekly_review.py` (synthetic records and captures). No broker, network or model call.
 
+
+
 ### Practice 04 (#28): guided decision journaling
 
 - **`hermes-trading review quick`** asks for one decision record field by field on the terminal, so passes and waits are recorded as easily as entries. It asks for the reason for not entering only for `wait` and `pass`, and for `result_r` only for a closed trade. An unusable answer is asked again; Enter keeps the value in brackets and `-` clears an optional field.
@@ -57,6 +68,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Checks are withheld with a reason for nonpositive equity, non-USD accounts or position currency mismatches, duplicated or malformed symbols, shorts and unknown sides, missing values or quantities, non-equity asset classes, stale data (`--max-age-hours`, default 24), future-dated data and position timestamps more than five minutes from the account's.
 - Cash is reported separately from securities; the report says weights do not measure ETF overlap or leverage-adjusted exposure. Account ids are masked. A capture is refused unless positions were read completely and the account binding and re-read confirm attribution. The cap comparison is exact (no division). Long-only USD; reads files only.
 - `/portfolio-risk-check` uses the command. Tests: `runtime/tests/test_portfolio_check.py`.
+
+### Practice 03 (#27): read-only daily health of scheduled briefs
+
+- **`hermes-trading status today`** compares today's expected pre-market and after-close runs (fire times from the presets) with the managed Hermes cron jobs' records (`cron/jobs.json` and run output files) and reports `success`, `failure`, `running`, `not_yet_due`, `missed`, `not_applicable` or `unobservable` per job, with run ids, last run, last known success, the target session and the next diagnostic command, in text or JSON.
+- The latest run decides, so an earlier success never hides a later failure; a started run (Hermes moved `next_run_at`, or an external claim) is `running` for up to 3 hours; without readable tracking, or with an unreadable record field, the state is `unobservable`, never `missed`. A paused job makes the day not usable. Read only: nothing is run, retried, delivered or written, and no error text, credentials or account numbers are shown. Tests: `runtime/tests/test_status_today.py`.
+
+### Practice 01+02 (#26): saved Alpaca calendars anchor the scheduled briefs
+
+- **`market.calendar.provider: alpaca`** now reads the calendar saved by `hermes-trading alpaca capture`, without credentials or network: the newest capture with a complete calendar, or the one named by `market.calendar.capture`. Coverage is the requested range, so a missing date inside it is a confirmed closure; open and close times, including early closes, come from the capture. Incomplete reads, hash mismatches, unparsable, out-of-range, duplicate or conflicting rows give `degraded` with the reason. Doctor shows the capture, its time and coverage, and warns when coverage no longer spans today's lookups. Fixture and unconfigured modes are unchanged.
+- **`hermes-trading market job <preset>`** derives a scheduled job's fire time from its preset schedule, resolves the target session and last completed close in New York at that time, and reports scheduled time, run time and lateness. It returns `withheld` when the scheduler zone differs or the run is more than 72 hours late (pass `--scheduled`), and never uses a close later than the run. New captures request the calendar from 14 days back (was 7), and the provider falls back to an older complete capture when only it covers a late run.
+- The pre-market and after-close prompts run it first (by its install path, `HERMES_TRADING_BIN` to override), report the four times and sessions, and check `status` even on exit 0. Weekly and monthly schedules and prompts are unchanged. After updating, reinstall the runtime and rerun `cron-setup/create_cron_jobs.sh` so registered jobs get the new prompts.
+- Tests: `runtime/tests/test_alpaca_calendar.py`, `runtime/tests/test_market_job.py`, `tests/test_prompt_session_anchor.py`.
+
+### Practice 09 (#34): validate a TraderMonty Lab experiment handoff for Coach
+
+- `hermes-trading review lab-check --file <handoff.json>` checks a Lab simulation handoff against the new versioned `schemas/lab-experiment-handoff.v1.schema.json` (experiment conditions, summary results, the user's question; sample or real inputs, period, costs, benchmark and fixed units) and previews strategy-minus-benchmark differences in percentage points. `jsonschema>=4.22.0` is now a regular runtime dependency (it was only in the `dev` extra), and `make runtime-wheel-check` runs `lab-check` from a plain wheel install.
+- Unknown keys, account or broker fields, invalid periods, negative drawdowns and ambiguous units are refused. Free text is shown as data. It reads one file, touches no state, decision or broker record, uploads nothing and does not claim to remove personal information. English and Japanese fixtures; tests in `runtime/tests/test_lab_handoff.py`.
+
 
 ### HERMES-09c: exits, mechanical protection, partial holdings and stop modes (library plus `stop-mode`)
 
