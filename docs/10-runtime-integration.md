@@ -1394,6 +1394,20 @@ Each record's `at_decision` block (ticker, setup, decision date, decision, `evid
 
 A test runs the pinned CTS coach on the generated coach file. A finding from the coach or the replay comes back as a rule candidate (`review rules propose`, starts as `proposed`); only a person moves it on (HERMES-06a rules). Nothing here activates a rule in the CTS approved-rule ledger.
 
+### Lab experiment handoff check
+
+```bash
+hermes-trading review lab-check --file lab-handoff.json [--json]
+```
+
+A TraderMonty Lab experiment is a simulation, separate from real trading decisions; `review handoffs` above exports real decision records for a different flow. `review lab-check` checks one Lab handoff against `schemas/lab-experiment-handoff.v1.schema.json` (`format: tradermonty-lab-handoff/v1`) and previews it locally. The handoff has three groups:
+
+- `experiment`: `title`, optional `description`, `inputs` (`sample` or `real`), `period` (real calendar dates, `start` before `end`, at least 30 days, not ending in the future), `costs` (`commission_bps_per_side`, `slippage_bps_per_side`, `applied_to_benchmark`) and `benchmark` (`symbol`, `return_basis`: `total_return` or `price_return`).
+- `results`: `units` must say `return: annualized_percent` (1.7 means 1.7% a year, never a fraction), `return_method` (`cagr` or `arithmetic_mean`), `drawdown: positive_magnitude_percent` and `drawdown_basis` (`close` or `intraday`); `strategy` and `benchmark` each give `annualized_return_pct` and `max_drawdown_pct` (a positive magnitude: 28.9 means a 28.9% fall); optional `trade_count`.
+- `question`: the user's question for Coach.
+
+Plus `language` (`en` or `ja`). Unknown keys, account or broker fields (keys whose words name an account, broker, API key, secret, password, routing or order id), invalid, reversed, short or future periods, negative drawdowns (a reversed sign convention), other unit labels, blank text or text with control characters, `NaN` and duplicate keys are refused with every problem listed (exit 1). A file that cannot be read, is not UTF-8 or is larger than 256 KiB is a usage error (exit 2). The preview gives the differences as strategy minus benchmark in percentage points, rounded to 0.01: annualized 1.7% vs 7.5% is −5.8 points, and drawdowns 28.9% vs 29.6% are −0.7 points, a shallower fall. Free text, including the file name, is shown quoted, as data. The command reads only that file: it does not use the state dir, change decision counts or broker records, upload or post anything. It does not find or remove personal information; read the original text yourself before sharing it. English and Japanese fixtures are in `runtime/tests/fixtures/lab/`.
+
 ### Share candidates
 
 `review share-export` writes one new file (0600, never overwritten) of decision cases for you to read and share yourself. Hermes posts nothing. The format is internal (`hermes-internal-decision-case/v1`): the common decision case schema (CTS #713) is not available, and the file says it does not follow it.

@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The pre-market and after-close prompts run it first (by its install path, `HERMES_TRADING_BIN` to override), report the four times and sessions, and check `status` even on exit 0. Weekly and monthly schedules and prompts are unchanged. After updating, reinstall the runtime and rerun `cron-setup/create_cron_jobs.sh` so registered jobs get the new prompts.
 - Tests: `runtime/tests/test_alpaca_calendar.py`, `runtime/tests/test_market_job.py`, `tests/test_prompt_session_anchor.py`.
 
+### Practice 09 (#34): validate a TraderMonty Lab experiment handoff for Coach
+
+- `hermes-trading review lab-check --file <handoff.json>` checks a Lab simulation handoff against the new versioned `schemas/lab-experiment-handoff.v1.schema.json` (experiment conditions, summary results, the user's question; sample or real inputs, period, costs, benchmark and fixed units) and previews strategy-minus-benchmark differences in percentage points. `jsonschema>=4.22.0` is now a regular runtime dependency (it was only in the `dev` extra), and `make runtime-wheel-check` runs `lab-check` from a plain wheel install.
+- Unknown keys, account or broker fields, invalid periods, negative drawdowns and ambiguous units are refused. Free text is shown as data. It reads one file, touches no state, decision or broker record, uploads nothing and does not claim to remove personal information. English and Japanese fixtures; tests in `runtime/tests/test_lab_handoff.py`.
+
 ### HERMES-09c: exits, mechanical protection, partial holdings and stop modes (library plus `stop-mode`)
 
 - **Stop modes separate new risk from held shares.** `NORMAL`, `ENTRIES_HALTED` (no new entry at prepare or send; exits and protective stops continue) and `FROZEN` (this component sends nothing). No mode cancels an order or closes a position: `set_stop_mode` and `check_protection` take no broker, and there is no cancel-all or liquidate-all. Changes are kept in an append-only `stop_modes` table. New command `hermes-trading-execution stop-mode [--set MODE --by OPERATOR --reason TEXT]`; `status` shows the stop mode and the ledger's held shares.

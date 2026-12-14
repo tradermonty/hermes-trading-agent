@@ -70,7 +70,11 @@ print("doctor ok:", ", ".join(f"{k}={v}" for k, v in status.items()))
 PYEOF
 "$WORK/venv/bin/hermes-trading" example --save --json > "$WORK/example.json"
 "$VPY" -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["label"].startswith("SYNTHETIC"); print("example ok:", d["saved_to"])' "$WORK/example.json"
-say "doctor (no keys) and synthetic example passed outside the checkout"
+# lab-check imports jsonschema: it must come with the plain install.
+"$WORK/venv/bin/hermes-trading" review lab-check --file "$PROFILE/runtime/tests/fixtures/lab/handoff_en.json" --json \
+  > "$WORK/lab.json" || fail "review lab-check exited non-zero on the bundled fixture"
+"$VPY" -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["valid"] is True, d; print("lab-check ok")' "$WORK/lab.json"
+say "doctor (no keys), synthetic example and lab-check passed outside the checkout"
 
 # The key-free wheel has no [alpaca] extra: the alpaca commands must say so
 # (exit 2) instead of crashing, and nothing is requested.
