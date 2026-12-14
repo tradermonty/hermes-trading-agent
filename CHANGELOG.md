@@ -42,6 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cash is reported separately from securities; the report says weights do not measure ETF overlap or leverage-adjusted exposure. Account ids are masked. A capture is refused unless positions were read completely and the account binding and re-read confirm attribution. The cap comparison is exact (no division). Long-only USD; reads files only.
 - `/portfolio-risk-check` uses the command. Tests: `runtime/tests/test_portfolio_check.py`.
 
+### Practice 03 (#27): read-only daily health of scheduled briefs
+
+- **`hermes-trading status today`** compares today's expected pre-market and after-close runs (fire times from the presets) with the managed Hermes cron jobs' records (`cron/jobs.json` and run output files) and reports `success`, `failure`, `running`, `not_yet_due`, `missed`, `not_applicable` or `unobservable` per job, with run ids, last run, last known success, the target session and the next diagnostic command, in text or JSON.
+- The latest run decides, so an earlier success never hides a later failure; a started run (Hermes moved `next_run_at`, or an external claim) is `running` for up to 3 hours; without readable tracking, or with an unreadable record field, the state is `unobservable`, never `missed`. A paused job makes the day not usable. Read only: nothing is run, retried, delivered or written, and no error text, credentials or account numbers are shown. Tests: `runtime/tests/test_status_today.py`.
+
 ### Practice 01+02 (#26): saved Alpaca calendars anchor the scheduled briefs
 
 - **`market.calendar.provider: alpaca`** now reads the calendar saved by `hermes-trading alpaca capture`, without credentials or network: the newest capture with a complete calendar, or the one named by `market.calendar.capture`. Coverage is the requested range, so a missing date inside it is a confirmed closure; open and close times, including early closes, come from the capture. Incomplete reads, hash mismatches, unparsable, out-of-range, duplicate or conflicting rows give `degraded` with the reason. Doctor shows the capture, its time and coverage, and warns when coverage no longer spans today's lookups. Fixture and unconfigured modes are unchanged.

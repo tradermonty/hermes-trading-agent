@@ -371,6 +371,22 @@ def _cmd_market_job(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_status_today(args: argparse.Namespace) -> int:
+    from . import schedule_job, status_today
+
+    at = _parse_at(args.at) if args.at else None
+    try:
+        data = status_today.status_today(dict(os.environ), root=args.profile_root, at=at,
+                                         jobs_file=args.jobs_file, alias=args.alias)
+    except schedule_job.JobError as exc:
+        raise _UsageError(str(exc)) from exc
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+    else:
+        print(status_today.render(data), end="")
+    return 0
+
+
 def _cmd_market_session(args: argparse.Namespace) -> int:
     settings = market_settings.load_market_settings(dict(os.environ))
     at = _parse_at(args.at)
@@ -437,6 +453,16 @@ def build_parser() -> argparse.ArgumentParser:
     state_sub = p.add_subparsers(dest="state_command", required=True)
     q = state_sub.add_parser("init", help="create the state layout; never overwrites")
     q.set_defaults(func=_cmd_state_init)
+
+    p = sub.add_parser("status", help="read-only health of the scheduled research jobs")
+    status_sub = p.add_subparsers(dest="status_command", required=True)
+    q = status_sub.add_parser("today", help="are today's morning and evening briefs usable? (read `overall`; exit 0)")
+    q.add_argument("--at", help="check time, ISO 8601 with offset (default: now)")
+    q.add_argument("--profile-root", type=Path, help="installed profile or repo root (reads data/schedule-presets.yaml)")
+    q.add_argument("--jobs-file", type=Path, help="Hermes cron jobs.json (default <profile root>/cron/jobs.json)")
+    q.add_argument("--alias", default="<profile>", help="profile command shown in the next diagnostic command")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_status_today)
 
     p = sub.add_parser("market", help="US equity market calendar (America/New_York)")
     market_sub = p.add_subparsers(dest="market_command", required=True)
