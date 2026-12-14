@@ -104,6 +104,42 @@ def _cmd_review_record(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_review_quick(args: argparse.Namespace) -> int:
+    from . import review_quick
+
+    # Resolve the state dir and the ticket first, so a bad setting or an
+    # undecided ticket fails before any question is asked.
+    state_dir = _safe_state_dir()
+    ticket_draft = review.template_from_ticket(Path(args.from_ticket)) if args.from_ticket else None
+    draft = review_quick.new_draft(today=review_quick.today_in_new_york(), ticket_draft=ticket_draft)
+
+    def say(text: str) -> None:
+        print(text, file=sys.stderr)
+
+    def ask(prompt: str) -> str:
+        print(prompt, end="", file=sys.stderr, flush=True)
+        line = sys.stdin.readline()
+        if not line:
+            raise EOFError
+        return line.rstrip("\n")
+
+    say("Guided decision record. Enter keeps the value in [brackets]; '-' clears an optional field. "
+        "Nothing is saved until you confirm.")
+    try:
+        record = review_quick.run_quick(draft, ask, say)
+    except review_quick.Cancelled:
+        say("cancelled; nothing saved")
+        return 1
+    if record is None:
+        say("cancelled; nothing saved")
+        return 1
+    saved = review.save_record(state_dir, record)
+    result = {"record_id": saved.record_id, "path": str(saved.path), "decision": record["decision"]}
+    _print(result, args.json, f"recorded {saved.record_id} ({record['decision']})\n  {saved.path}\n"
+                              "  counted by `hermes-trading review summary`")
+    return 0
+
+
 def _cmd_review_run(args: argparse.Namespace) -> int:
     result = review.run_review(
         _safe_state_dir(),
@@ -207,6 +243,21 @@ def _cmd_review_broker_summary(args: argparse.Namespace) -> int:
     return 1 if summary["invalid_records"] else 0
 
 
+def _cmd_review_weekly(args: argparse.Namespace) -> int:
+    from . import weekly_review
+
+    if args.mode != "trade":
+        raise _UsageError(f"--mode {args.mode} is not available yet; use --mode trade")
+    data = weekly_review.weekly_trade_review(
+        _safe_state_dir(), args.date_from, args.date_to, as_of=args.as_of,
+        evidence_file=Path(args.evidence) if args.evidence else None, record_ids=args.record or None)
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True))
+    else:
+        print(weekly_review.render_markdown(data), end="")
+    return 1 if data["invalid_records"] else 0
+
+
 def _cmd_review_handoffs(args: argparse.Namespace) -> int:
     from . import review_broker
 
@@ -254,6 +305,22 @@ def _parse_at(raw: str | None, flag: str = "--at") -> datetime:
 
 class _UsageError(ValueError):
     pass
+
+
+def _cmd_portfolio_check(args: argparse.Namespace) -> int:
+    from . import portfolio_check
+
+    if not 0 < args.max_age_hours <= 24 * 366:  # also rejects nan and inf
+        raise _UsageError("--max-age-hours must be above 0 and at most one year")
+    when = _parse_at(args.as_of, "--as-of") if args.as_of else None
+    snapshot = (portfolio_check.load_snapshot(Path(args.snapshot)) if args.snapshot
+                else portfolio_check.load_capture(Path(args.capture)))
+    data = portfolio_check.check(snapshot, cap_pct=args.cap_pct, as_of=when, max_age_hours=args.max_age_hours)
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True))
+    else:
+        print(portfolio_check.render_markdown(data), end="")
+    return 0
 
 
 def _cmd_market_job(args: argparse.Namespace) -> int:
@@ -371,6 +438,10 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--file", required=True, help="YAML/JSON record, or - for stdin")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_review_record)
+    q = review_sub.add_parser("quick", help="answer questions to save one enter, wait or pass record")
+    q.add_argument("--from-ticket", help="start from a saved trade ticket (APPROVED, REJECTED or EXPIRED)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_quick)
     q = review_sub.add_parser("run", help="review one record and propose the next small experiment")
     q.add_argument("record_id")
     q.add_argument("--root-cause", required=True, choices=review.ROOT_CAUSES,
@@ -409,6 +480,16 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--to", dest="date_to", help="last decision_date (YYYY-MM-DD)")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_review_broker_summary)
+    q = review_sub.add_parser("weekly", help="weekly review: decisions, executions and outcomes kept apart")
+    q.add_argument("--mode", choices=("trade",), default="trade")
+    q.add_argument("--from", dest="date_from", required=True, help="first New York date (YYYY-MM-DD), included")
+    q.add_argument("--to", dest="date_to", required=True, help="last New York date (YYYY-MM-DD), included")
+    q.add_argument("--as-of", help="report time, ISO 8601 with UTC offset (default: now); captures after it do not "
+                                      "count as coverage, and inputs saved after it are listed")
+    q.add_argument("--evidence", help="YAML with plan adherence, close dates or planned entries per record")
+    q.add_argument("--record", action="append", help="review only this record id (repeatable)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_weekly)
     q = review_sub.add_parser("handoffs", help="write CTS coach / replay / rule-experiment input files; runs nothing")
     q.add_argument("--out", help="parent folder (default: <state>/reviews/exports/handoffs)")
     q.add_argument("--from", dest="date_from")
@@ -439,6 +520,18 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--note")
     r.add_argument("--json", action="store_true")
     r.set_defaults(func=_cmd_review_rules_set)
+
+    p = sub.add_parser("portfolio", help="read-only checks of a saved portfolio snapshot")
+    portfolio_sub = p.add_subparsers(dest="portfolio_command", required=True)
+    q = portfolio_sub.add_parser("check", help="position weight vs equity against a cap (long-only, USD)")
+    source = q.add_mutually_exclusive_group(required=True)
+    source.add_argument("--snapshot", help="single-account snapshot JSON (synthetic or exported)")
+    source.add_argument("--capture", help="finished Alpaca capture directory (raw/alpaca/captures/<id>)")
+    q.add_argument("--cap-pct", help="maximum position weight in percent of equity; omit to show weights only")
+    q.add_argument("--as-of", help="check time, ISO 8601 with UTC offset (default: now); used for staleness")
+    q.add_argument("--max-age-hours", type=float, default=24.0, help="data older than this is stale (default 24)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_portfolio_check)
 
     from . import alpaca_cli  # imports no SDK; alpaca-py loads only when a capture runs
 

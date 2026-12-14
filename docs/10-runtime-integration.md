@@ -452,6 +452,19 @@ The derived time is trusted only when Hermes evaluates the schedule in `schedule
 
 `display.timezone` (how this command shows times) and the report label (`display_timezone` / `HERMES_TRADING_TIMEZONE`) are separate settings with the same default; doctor does not compare them.
 
+### `hermes-trading portfolio check`
+
+```bash
+hermes-trading portfolio check --snapshot my-snapshot.json --cap-pct 25
+hermes-trading portfolio check --capture "$HERMES_TRADING_STATE_DIR/raw/alpaca/captures/<id>" --cap-pct 25 --json
+```
+
+It reads one saved single-account snapshot and reports each position's market value divided by account equity, compared with `--cap-pct` before rounding; a weight equal to the cap is within it. With equity of 100,000 and a 35,000 position it reports 35% and 10 points above a 25% cap. Without `--cap-pct` it shows weights only. Long-only USD accounts only; nothing is fetched or written.
+
+`--snapshot` is a JSON file with `as_of` (with a UTC offset), `source`, `account` (`id`, `currency`, `equity`, `cash`, optional `as_of`) and `positions` (each `symbol`, `qty`, `market_value`, optional `currency`, `side` and `as_of`); unknown keys are refused, and the account id is shown masked. `--capture` reads a finished Alpaca capture: `account-001.json` and the one positions file, checked against the manifest hashes. As for the CTS bridge, positions must have been read completely, the alias must be bound to the observed account, and the account must have been re-read unchanged after the positions; otherwise the capture is refused. Positions that are not US equities or ETFs (crypto, options) are withheld.
+
+A check that cannot be trusted is withheld with its reason. Nonpositive or missing equity, an account currency other than USD, a missing account as-of time, data older than `--max-age-hours` (default 24) or dated after the check time withhold every position. A symbol that is missing, duplicated or not a plain ticker, a short or negative position, a side other than long or short, a missing value or quantity, a currency that differs from the account, or a position observed more than five minutes from the account withhold that position. Cash is reported separately and is never a position; the securities total leaves out shorts and other currencies and is then shown as incomplete. The weights do not measure ETF overlap or leverage-adjusted exposure. The exit code is 0 whatever the result; read `status` (`withheld` for the whole account, `above_cap`, `partly_withheld` when some positions are withheld, `weights_only` or `within_cap`) and `withheld_count`. An excess too small to show is `<0.01`. Exit 2 means the file or capture cannot be read or an option is invalid. `/portfolio-risk-check` reads this command.
+
 ### Doctor
 
 - `time_zones`: display and market zones, or `ERROR` for invalid settings.
@@ -480,7 +493,8 @@ One decision record, one review, one next small experiment, with no API keys, no
 ### Steps
 
 ```bash
-hermes-trading review template > my-decision.yaml     # blank record; fill it in
+hermes-trading review quick                           # guided: asks each field, saves after you confirm
+hermes-trading review template > my-decision.yaml     # or: blank record; fill it in
 hermes-trading review record --file my-decision.yaml  # prints the record_id
 hermes-trading review run <record_id> \
   --root-cause thesis \
@@ -489,9 +503,14 @@ hermes-trading review run <record_id> \
   --start 2026-12-07 \
   --proposed-by human                                # or llm when a model drafted it
 hermes-trading review summary                         # denominators, recomputed
+hermes-trading review weekly --mode trade --from 2026-12-07 --to 2026-12-11   # weekly trade review
 hermes-trading review rules list
 hermes-trading review rules set <rule_id> trial --decided-by "<your name>"   # asks you to type the rule id back
 ```
+
+Guided entry: `hermes-trading review quick` asks for the same fields one at a time on the terminal, including the reason for not entering when the decision is `wait` or `pass`. Enter keeps the value shown in brackets and `-` clears an optional field. An answer it cannot use is asked again. The outcome starts as `unknown`, and a `wait` or `pass` can only be `unknown` or `not_taken`, so a pass is never turned into a trade result. Before saving it shows the record; `s` saves it once through the same checks and write-once path as `review record`, `e` edits a field, and `c`, end of input or Ctrl-C saves nothing (exit code 1). `--from-ticket <ticket>.ticket.yaml` starts from the ticket draft described below; the ticket's decision cannot be changed there, and a decision date that cannot be read from the ticket is asked for rather than set to today. A value that no longer applies after an edit, such as `result_r` when a closed trade becomes a pass, is dropped with a message.
+
+Weekly trade review: `hermes-trading review weekly --mode trade --from <date> --to <date>` covers New York dates with both ends included and keeps three things apart. Decisions (enter, wait, pass) are counted by decision date from current records; superseded records are left out. Broker fills are counted once each by their New York fill date, and fills with no decision record are listed separately; a fill count is never used as a decision count. Closed trades are counted by close date: the date of the last linked fill when the linked fills are complete and the position is flat, or `closed_on` from the evidence file; if the two disagree or neither exists, the trade is listed under unknown close dates. Win rate (trades with R > 0 divided by closed trades with a recorded R, zero R included) and mean R use only trades closed in the period with a recorded R, and are `unavailable` otherwise. Plan adherence comes only from `--evidence`, a YAML file with a `records` list of `record_id`, `plan` (`followed`, `exception`, `not_applicable`), `closed_on`, `planned_entry`, `evidence_ref` and `note`; it is never inferred from profit or loss. Planned and actual entry prices are compared only when a planned entry (evidence file or linked trade ticket) exists and every fill of the linked orders is in the store, linked to the record and uncontested; the actual price is the volume-weighted price of the opening fills, so a short entry uses its sells. The report says whether broker data is not connected, stale or covers the period, so missing data, no journal records and confirmed zero activity are not confused. `--as-of` is the report time: a capture finished after it does not count as coverage, records and captures saved after it are listed under `inputs_after_as_of` (they are still included), and the same saved inputs give the same output. Trades that closed after the period, and broker flags such as a closed record whose position is still open, are listed separately. `--record` limits the review to explicit records; nothing is assigned to a goal by ticker. The command writes nothing. The manual `/weekly-trade-review` bundle reads it.
 
 From an existing record: `hermes-trading review template --from-ticket <ticket>.ticket.yaml` drafts a record from a saved trade ticket (`APPROVED` → `enter`, `REJECTED` → `pass`, `EXPIRED` → `wait` with evaluability `expired`). It copies the ticker, setup and thesis, the decision date (New York date of `approval.decided_at`, else `created_at`) and the ticket's file name, not its full path. It leaves evaluability, outcome, the next hypothesis and `evidence_as_of` empty for you: the ticket's `created_at` is when the ticket was written, not when its evidence was observed. `DRAFT` and `REVIEW_READY` tickets are refused, because no decision was made yet, and so is an `APPROVED` ticket whose `approval.approved` is not true.
 
