@@ -222,6 +222,23 @@ workflows:
       - acceptable_losses
       - next_month_rules
 
+  weekly-trade-review:
+    name: "Weekly trade review"
+    title: "Weekly trade review"
+    category: trade-memory
+    cadence: manual
+    canonical_source: custom-hermes-preset
+    skills:
+      - trading-research-orchestrator
+      - trader-memory-core
+      - signal-postmortem
+      - trade-performance-coach
+    required_outputs:
+      - decisions
+      - executions
+      - outcomes
+      - follow_up_questions
+
   trade-ticket:
     name: "Trade ticket"
     title: "Trade ticket"

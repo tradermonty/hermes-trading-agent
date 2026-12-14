@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Practice 04 (#28): guided decision journaling
+
+- **`hermes-trading review quick`** asks for one decision record field by field on the terminal, so passes and waits are recorded as easily as entries. It asks for the reason for not entering only for `wait` and `pass`, and for `result_r` only for a closed trade. An unusable answer is asked again; Enter keeps the value in brackets and `-` clears an optional field.
+- **Outcomes are not guessed.** The outcome starts as `unknown`; a `wait` or `pass` can only be `unknown` or `not_taken`. When an edit makes the current outcome invalid, it returns to `unknown` and is asked again.
+- **Nothing is written before confirmation.** The record is shown first; `s` saves it once through `validate_record` and the write-once `save_record`, the same path as `review record`, and it is counted by `review summary`. `c`, end of input or Ctrl-C saves nothing and exits with 1.
+- `--from-ticket` starts from the `review template --from-ticket` draft; a ticket with no decision yet (`DRAFT`, `REVIEW_READY`) is refused before any question. The ticket's decision cannot be changed in the session, and a decision date the ticket does not give is asked for instead of defaulting to today.
+- A value that stops applying after an edit (the reason for not entering when the decision becomes `enter`, or `result_r` when the outcome is no longer closed) is dropped with a message, not silently.
+- Tests: `runtime/tests/test_review_quick.py` (scripted input; three decisions, corrections, cancel, end of input, Ctrl-C, tickets). No broker, market data or model call.
+
+### Practice 07B (#32): Weekly Investment Review
+
+- **`review weekly --mode investment --portfolio <file>`** reviews long-term holdings from a local YAML file (holdings, target weights and tolerances, cash, contribution schedule, transactions, dividends, holding rationale and invalidation, thesis reviews). Unknown keys and non-USD files are refused.
+- **Allocation** uses one denominator (holdings + cash of the same file) for actual and target weights, withholds weights when a value is missing, and flags drift only outside the tolerance (30%/35%/±3 → +5 pp, 2 pp beyond).
+- **Cash flows are not gains**: deposits and contributions are reported as flows and taken out of the change in value. Scheduled contributions are matched to transactions up to the as-of day, same-day first, then nearest within −3/+4 days, each transaction used once and split payments added up: completed, not yet due, awaiting posting (weekends and holidays are not misses), unknown, partial or missed; unscheduled when there is no schedule, with unmatched contributions listed. A received dividend dated after the as-of time is not counted. Announced or projected dividends are not received, and a dividend history that does not cover the period is unknown, not zero.
+- Results are `changes_to_check`, `no_material_change` (no trade suggested; only when the values are observed at the period end, at least one holding could be checked against its target and tolerance, and the start value, transaction and dividend histories cover the period up to the as-of day) or `insufficient_data`; trading frequency and win rate are not used. An earlier thesis invalidation stands until a later review; a change without evidence is a data gap.
+- **`--mode both`**: one report with a shared summary, trading and long-term sections and separate questions; a symbol traded and held stays in both sections, each judged by its own purpose (goals inside the long-term portfolio wait for #30), unclassified records are counted once, trade warnings are kept, cash only in the long-term section, and either view is kept when the other lacks data.
+- `/weekly-portfolio-review` gains these modes; no extra schedule. Tests: `runtime/tests/test_weekly_investment.py`. Nothing is written.
+
+### Practice 07A (#31): Weekly Trade Review
+
+- **`hermes-trading review weekly --mode trade --from --to`** reviews New York dates (both ends included) and keeps decisions (by decision date, superseded records left out), executions (each fill once, by fill date; unmatched and contested fills apart) and outcomes (by close date) separate. Markdown and `--json` come from the same data. `--as-of` is the report time: later captures do not count as coverage, and records or captures saved after it are listed. The same saved inputs give the same output, and the command writes nothing, not even an empty store.
+- **R statistics** use only trades closed in the period with a recorded R: win rate = R > 0 count / eligible count (zero R in the denominator) and mean R, shown as exact fractions with the sample size and source, or `unavailable`. Open trades, trades closed after the period and unknown or conflicting close dates are listed separately, and broker flags appear under data issues.
+- **Plan adherence only from explicit evidence** (`--evidence` YAML: `plan`, `closed_on`, `planned_entry`); never inferred from profit or loss. Planned vs actual entry (VWAP of the opening fills, sells for a short) is compared only when both exist and every fill of the linked orders is linked and uncontested; the planned entry can also come from a linked trade ticket.
+- The report distinguishes broker not connected, stale broker data, no journal records and confirmed zero fills, and ends with follow-up questions that cite record or fill ids (a pass-only week still gets one).
+- Output contract `hermes-weekly-review/v1` (period, as-of, provenance, freshness, scope with goal ids and unclassified count, follow-up questions), to be shared with the investment view (#32).
+- New manual bundle `/weekly-trade-review` (`skill-bundles/weekly-trade-review.yaml`, mapping entry in `data/skill-mapping.yaml`); no cron preset.
+- Tests: `runtime/tests/test_weekly_review.py` (synthetic records and captures). No broker, network or model call.
+
+### Practice 05 (#29): position concentration from a dated snapshot
+
+- **`hermes-trading portfolio check --snapshot FILE | --capture DIR [--cap-pct N]`** reports each position's market value divided by account equity and compares it with the cap before rounding; equal to the cap is within it (100,000 equity, 35,000 position: 35%, 10 pp above 25%). Without a cap it shows weights only.
+- Checks are withheld with a reason for nonpositive equity, non-USD accounts or position currency mismatches, duplicated or malformed symbols, shorts and unknown sides, missing values or quantities, non-equity asset classes, stale data (`--max-age-hours`, default 24), future-dated data and position timestamps more than five minutes from the account's.
+- Cash is reported separately from securities; the report says weights do not measure ETF overlap or leverage-adjusted exposure. Account ids are masked. A capture is refused unless positions were read completely and the account binding and re-read confirm attribution. The cap comparison is exact (no division). Long-only USD; reads files only.
+- `/portfolio-risk-check` uses the command. Tests: `runtime/tests/test_portfolio_check.py`.
+
 ### Practice 03 (#27): read-only daily health of scheduled briefs
 
 - **`hermes-trading status today`** compares today's expected pre-market and after-close runs (fire times from the presets) with the managed Hermes cron jobs' records (`cron/jobs.json` and run output files) and reports `success`, `failure`, `running`, `not_yet_due`, `missed`, `not_applicable` or `unobservable` per job, with run ids, last run, last known success, the target session and the next diagnostic command, in text or JSON.
@@ -18,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`hermes-trading market job <preset>`** derives a scheduled job's fire time from its preset schedule, resolves the target session and last completed close in New York at that time, and reports scheduled time, run time and lateness. It returns `withheld` when the scheduler zone differs or the run is more than 72 hours late (pass `--scheduled`), and never uses a close later than the run. New captures request the calendar from 14 days back (was 7), and the provider falls back to an older complete capture when only it covers a late run.
 - The pre-market and after-close prompts run it first (by its install path, `HERMES_TRADING_BIN` to override), report the four times and sessions, and check `status` even on exit 0. Weekly and monthly schedules and prompts are unchanged. After updating, reinstall the runtime and rerun `cron-setup/create_cron_jobs.sh` so registered jobs get the new prompts.
 - Tests: `runtime/tests/test_alpaca_calendar.py`, `runtime/tests/test_market_job.py`, `tests/test_prompt_session_anchor.py`.
+
+### Practice 09 (#34): validate a TraderMonty Lab experiment handoff for Coach
+
+- `hermes-trading review lab-check --file <handoff.json>` checks a Lab simulation handoff against the new versioned `schemas/lab-experiment-handoff.v1.schema.json` (experiment conditions, summary results, the user's question; sample or real inputs, period, costs, benchmark and fixed units) and previews strategy-minus-benchmark differences in percentage points. `jsonschema>=4.22.0` is now a regular runtime dependency (it was only in the `dev` extra), and `make runtime-wheel-check` runs `lab-check` from a plain wheel install.
+- Unknown keys, account or broker fields, invalid periods, negative drawdowns and ambiguous units are refused. Free text is shown as data. It reads one file, touches no state, decision or broker record, uploads nothing and does not claim to remove personal information. English and Japanese fixtures; tests in `runtime/tests/test_lab_handoff.py`.
 
 ### HERMES-09c: exits, mechanical protection, partial holdings and stop modes (library plus `stop-mode`)
 

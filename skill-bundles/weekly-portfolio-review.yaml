@@ -20,6 +20,20 @@ instruction: |
   4. Tax/account-location notes when relevant.
   5. Actions requiring human confirmation.
 
+  When the user keeps a local portfolio file, read
+  `hermes-trading review weekly --mode investment --from YYYY-MM-DD --to YYYY-MM-DD --portfolio <file>`
+  (or `--mode both` when the user also trades, for one report with separate
+  trading and long-term sections). Ask the user to run it, or run it only after
+  the user confirms; it reads files and writes nothing. Use its allocation,
+  contribution, dividend and thesis results as computed. A week with no
+  trades is normal: when it reports no material change, say so and suggest no
+  trade; when it reports insufficient data, say what is missing. Do not count
+  deposits or contributions as gains, announced dividends as received, or a
+  missing dividend history as zero, and do not judge long-term holdings by
+  trading frequency or win rate. Keep a symbol held long-term separate from
+  the same symbol traded short-term. This is the same weekly job; do not
+  register another schedule for it.
+
   Output must always include:
   - data freshness (as-of timestamps for each input and any stale data warnings)
   - source provenance for each data point (which skill or data source produced it)
