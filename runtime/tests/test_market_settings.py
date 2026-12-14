@@ -82,13 +82,6 @@ def test_fixture_provider_from_settings(env, tmp_path):
     assert provider.name == "fixture:test-fixture:nyse-2026"
 
 
-def test_alpaca_calendar_is_not_available_before_the_adapter(env, tmp_path):
-    _config(env, tmp_path, market={"calendar": {"provider": "alpaca"}})
-    provider, reason = build_calendar_provider(load_market_settings(env))
-    assert provider is None
-    assert "HERMES-04a" in reason
-
-
 # --- doctor -----------------------------------------------------------------
 
 
@@ -354,11 +347,11 @@ def test_dotenv_value_reads_like_python_dotenv(tmp_path, text, value):
     assert dotenv_value(path, "HERMES_TIMEZONE") == value
 
 
-def test_doctor_reports_alpaca_calendar_as_warn(env, tmp_path):
+def test_doctor_reports_alpaca_calendar_without_captures_as_warn(env, tmp_path):
     _config(env, tmp_path, market={"calendar": {"provider": "alpaca"}})
     check = _by_name(run_doctor(env))["market_calendar"]
     assert check.status is Status.WARN
-    assert "HERMES-04a" in check.detail
+    assert "no capture" in check.detail or "no Alpaca captures" in check.detail
 
 
 @pytest.mark.parametrize("at", ["9999-12-31T23:00:00+00:00", "0001-01-01T01:00:00+00:00"])

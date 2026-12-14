@@ -399,6 +399,8 @@ def _calendar_check(settings) -> Check:
         # A provider that was asked for but cannot work yet is not "nothing set".
         status = Status.NOT_CONFIGURED if settings.calendar_provider == "none" else Status.WARN
         return Check("market_calendar", status, f"{reason}; {degraded}")
+    if settings.calendar_provider == "alpaca":
+        return _alpaca_calendar_check(provider, degraded)
     try:
         start, end = provider.coverage()
     except (CalendarContractError, OSError, ValueError) as exc:
@@ -409,6 +411,26 @@ def _calendar_check(settings) -> Check:
         f"{provider.name} at {settings.calendar_fixture} covers {start}..{end}; "
         "for tests and offline checks, not a live calendar",
     )
+
+
+
+def _alpaca_calendar_check(provider, degraded: str, today=None) -> Check:  # noqa: ANN001 - AlpacaCaptureCalendarProvider
+    """Coverage, source capture and capture time of the saved Alpaca calendar. Reads files only."""
+    from .market_calendar import LOOKAROUND, MARKET_TZ, CalendarUnavailable
+
+    try:
+        start, end = provider.coverage()
+    except CalendarUnavailable as exc:
+        return Check("market_calendar", Status.WARN, f"Alpaca calendar capture: {exc}; {degraded}")
+    except (CalendarContractError, OSError, ValueError) as exc:
+        return Check("market_calendar", Status.ERROR, f"Alpaca calendar capture rejected: {exc}; {degraded}")
+    detail = f"{provider.name} covers {start}..{end}"
+    day = today or datetime.now(MARKET_TZ).date()
+    if not start <= day - LOOKAROUND or not day + LOOKAROUND <= end:
+        return Check("market_calendar", Status.WARN,
+                     f"{detail}; today's lookups need {day - LOOKAROUND}..{day + LOOKAROUND}, so results are "
+                     "degraded until a newer capture (`hermes-trading alpaca capture`)")
+    return Check("market_calendar", Status.OK, detail + " (saved capture; no network)")
 
 
 ENTITLEMENT_MAX_AGE_DAYS = 7

@@ -323,6 +323,23 @@ def _cmd_portfolio_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_market_job(args: argparse.Namespace) -> int:
+    from . import schedule_job
+
+    run_at = _parse_at(args.run_at, "--run-at") if args.run_at else None
+    scheduled = _parse_at(args.scheduled, "--scheduled") if args.scheduled else None
+    try:
+        data = schedule_job.job_anchor(dict(os.environ), args.preset, root=args.profile_root, run_at=run_at,
+                                       scheduled=scheduled)
+    except schedule_job.JobError as exc:
+        raise _UsageError(str(exc)) from exc
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+    else:
+        print(schedule_job.render(data), end="")
+    return 0
+
+
 def _cmd_market_session(args: argparse.Namespace) -> int:
     settings = market_settings.load_market_settings(dict(os.environ))
     at = _parse_at(args.at)
@@ -400,6 +417,17 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--target", choices=("before-open", "after-close"), help="also show which session a job of this kind works on")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_market_session)
+    q = market_sub.add_parser(
+        "job",
+        help="the session a scheduled pre-market or after-close job works on (read `status`; exit 0 also when "
+             "degraded or withheld)",
+    )
+    q.add_argument("preset", help="preset slug, e.g. pre-market-routine or after-close-review")
+    q.add_argument("--run-at", help="when the job actually runs, ISO 8601 with offset (default: now)")
+    q.add_argument("--scheduled", help="the job's scheduled time, when known; overrides the derived one")
+    q.add_argument("--profile-root", type=Path, help="installed profile or repo root (reads data/schedule-presets.yaml)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_market_job)
 
     p = sub.add_parser("review", help="manual decision review; no API keys, broker or market data")
     review_sub = p.add_subparsers(dest="review_command", required=True)
