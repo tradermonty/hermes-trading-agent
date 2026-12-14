@@ -34,10 +34,10 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from . import review, weekly_review
+from . import goals, review, weekly_review
 from .review import NEW_YORK, ReviewError
 
-TOP_FIELDS = ("as_of", "source", "currency", "cash", "start_value", "tolerance_pct", "holdings",
+TOP_FIELDS = ("as_of", "goal_id", "source", "currency", "cash", "start_value", "tolerance_pct", "holdings",
               "contributions", "transactions", "transactions_cover", "dividends", "dividends_cover",
               "thesis_reviews")
 HOLDING_FIELDS = ("symbol", "market_value", "target_weight_pct", "tolerance_pct", "rationale", "invalidation")
@@ -174,6 +174,7 @@ def load_portfolio(path: Path) -> tuple[dict, dict]:
     portfolio = {
         "as_of": snapshot,
         "source": review._text(data.get("source"), "source", required=False),
+        "goal_id": review._text(data.get("goal_id"), "goal_id", required=False),
         "cash": _money(data["cash"], "cash") if data.get("cash") is not None else None,
         "start_value": _money(data["start_value"], "start_value") if data.get("start_value") is not None else None,
         "tolerance_pct": _money(data["tolerance_pct"], "tolerance_pct")
@@ -187,7 +188,7 @@ def load_portfolio(path: Path) -> tuple[dict, dict]:
         "thesis_reviews": rows("thesis_reviews", THESIS_FIELDS, thesis),
     }
     meta = {"file": path.name, "sha256": hashlib.sha256(raw).hexdigest(), "values_as_of": snapshot,
-            "source": portfolio["source"]}
+            "source": portfolio["source"], "goal_id": portfolio["goal_id"]}
     return portfolio, meta
 
 
@@ -624,24 +625,29 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
 
 def weekly_review_report(state_dir: Path, mode: str, start: str, end: str, *, as_of: datetime | str | None = None,
                          portfolio_file: Path | None = None, evidence_file: Path | None = None,
-                         record_ids: list[str] | None = None) -> dict:
-    """The `review weekly` report for --mode trade, investment or both."""
+                         record_ids: list[str] | None = None, goal_ids: list[str] | None = None) -> dict:
+    """The `review weekly` report for --mode trade, investment or both.
+
+    ``goal_ids`` (issue #30) limits the trade view to records linked to those
+    goals, and requires the portfolio file to name one of them in ``goal_id``:
+    a whole-account file is never used as one goal's allocation.
+    """
     if mode not in ("trade", "investment", "both"):
         raise ReviewError(f"mode must be trade, investment or both, got {mode!r}")
     first, last = weekly_review._period(start, end)
     when = weekly_review._as_of(as_of)
     if mode == "trade":
         return weekly_review.weekly_trade_review(state_dir, first, last, as_of=when, evidence_file=evidence_file,
-                                                 record_ids=record_ids)
+                                                 record_ids=record_ids, goal_ids=goal_ids)
     portfolio, meta = load_portfolio(portfolio_file) if portfolio_file else (None, None)
+    inv_scope = _investment_scope(state_dir, goal_ids, portfolio)
     investment = investment_view(portfolio, meta, first, last, when)
     if mode == "investment":
         return {
             "format": weekly_review.WEEKLY_FORMAT, "mode": "investment", "output_type": "portfolio_review",
             "period": {"from": first, "to": last, "timezone": NEW_YORK, "inclusive": True},
             "as_of": when.isoformat(),
-            "scope": {"kind": "portfolio_file", "goal_ids": [], "unclassified_records": 0,
-                      "note": "The investment view covers the holdings in the portfolio file only."},
+            "scope": inv_scope,
             "provenance": {"portfolio": meta},
             "freshness": {"portfolio_values_as_of": meta["values_as_of"] if meta else None},
             "investment": investment,
@@ -649,13 +655,13 @@ def weekly_review_report(state_dir: Path, mode: str, start: str, end: str, *, as
             "human_decision_gate": _GATE,
         }
     trade = weekly_review.weekly_trade_review(state_dir, first, last, as_of=when, evidence_file=evidence_file,
-                                              record_ids=record_ids)
+                                              record_ids=record_ids, goal_ids=goal_ids)
     held = {h["symbol"] for h in (portfolio or {}).get("holdings", [])}
     traded = {ticker.strip().upper() for ticker in trade["decisions"]["tickers"].values()}
     return {
         "format": weekly_review.WEEKLY_FORMAT, "mode": "both", "output_type": "journal_and_portfolio_review",
         "period": trade["period"], "as_of": trade["as_of"],
-        "scope": {"trade": trade["scope"], "investment": {"kind": "portfolio_file"},
+        "scope": {"trade": trade["scope"], "investment": inv_scope,
                   "unclassified_records": trade["scope"]["unclassified_records"],
                   "shared_symbols": sorted(held & traded),
                   "note": ("Trades come from decision records, long-term holdings from the portfolio file. A symbol "
@@ -670,6 +676,23 @@ def weekly_review_report(state_dir: Path, mode: str, start: str, end: str, *, as
                                 "investment": investment["follow_up_questions"]},
         "human_decision_gate": _GATE,
     }
+
+
+def _investment_scope(state_dir: Path, goal_ids: list[str] | None, portfolio: dict | None) -> dict:
+    goal_defs, selected = goals.resolve(state_dir, goal_ids) if goal_ids else (None, [])
+    file_goal = (portfolio or {}).get("goal_id")
+    if selected and portfolio is not None and file_goal not in selected:
+        raise ReviewError(f"--goal {', '.join(selected)}: the portfolio file names goal_id {file_goal!r}; give a "
+                          "portfolio file kept for that goal (the whole-account allocation is not used as a goal's)")
+    if file_goal is not None and goal_defs is None:
+        goal_defs = goals.load_goals(state_dir)
+    if file_goal is not None and goal_defs is not None and file_goal not in goal_defs:
+        raise ReviewError(f"the portfolio file names goal_id {file_goal!r}, which is not in {goals.goals_path(state_dir)}")
+    return {"kind": "portfolio_file", "goal_ids": [file_goal] if file_goal else [],
+            "goals": goals.goal_summary(goal_defs, [file_goal] if file_goal else []), "unclassified_records": 0,
+            "allocation_basis": "holdings plus cash in this portfolio file",
+            "note": ("The investment view covers the holdings in the portfolio file only"
+                     + (f", kept for goal {file_goal}." if file_goal else "; it names no goal."))}
 
 
 _GATE = ("This review reports what the data shows against your own plan. You decide whether anything changes; "

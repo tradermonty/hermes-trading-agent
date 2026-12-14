@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A value that stops applying after an edit (the reason for not entering when the decision becomes `enter`, or `result_r` when the outcome is no longer closed) is dropped with a message, not silently.
 - Tests: `runtime/tests/test_review_quick.py` (scripted input; three decisions, corrections, cancel, end of input, Ctrl-C, tickets). No broker, market data or model call.
 
+### Practice 06 (#30): separate long-term and swing goals
+
+- Optional local goals in `<state>/goals/goals.yaml` (id, name, kind, cadence, objective, active or retired). `hermes-trading goal list | link | unlink` keep record-to-goal links in an append-only `<state>/goals/links.jsonl`; decision records are never rewritten, and a correction inherits the goal of the record it supersedes.
+- `review weekly --goal <id>` filters the trade view to linked records, so two records for the same ticker can be reviewed under different goals. Reports carry the goal scope and per-goal counts that reconcile with unclassified records and the total. The investment view accepts a portfolio file with `goal_id` and, with `--goal`, refuses one kept for another goal or for the whole account. Without a goals file nothing changes. Tests: `runtime/tests/test_goals.py`.
+
 ### Practice 07B (#32): Weekly Investment Review
 
 - **`review weekly --mode investment --portfolio <file>`** reviews long-term holdings from a local YAML file (holdings, target weights and tolerances, cash, contribution schedule, transactions, dividends, holding rationale and invalidation, thesis reviews). Unknown keys and non-USD files are refused.

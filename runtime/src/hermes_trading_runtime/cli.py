@@ -252,12 +252,19 @@ def _cmd_review_weekly(args: argparse.Namespace) -> int:
         raise _UsageError("--mode investment needs --portfolio FILE")
     if args.mode == "investment" and (args.evidence or args.record):
         raise _UsageError("--evidence and --record are for --mode trade or both")
-    # The investment view reads only the portfolio file, so it does not need the state dir.
-    state_dir = Path(os.devnull) if args.mode == "investment" else _safe_state_dir()
+    # The investment view reads only the portfolio file (and the goals file for --goal).
+    if args.mode == "investment" and not args.goal:
+        try:  # the goals file, when there is one, checks a goal_id named in the portfolio file
+            state_dir = _safe_state_dir()
+        except PathConfigError:
+            state_dir = Path(os.devnull)
+    else:
+        state_dir = _safe_state_dir()
     data = weekly_investment.weekly_review_report(
         state_dir, args.mode, args.date_from, args.date_to, as_of=args.as_of,
         portfolio_file=Path(args.portfolio) if args.portfolio else None,
-        evidence_file=Path(args.evidence) if args.evidence else None, record_ids=args.record or None)
+        evidence_file=Path(args.evidence) if args.evidence else None, record_ids=args.record or None,
+        goal_ids=args.goal or None)
     if args.json:
         print(json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True))
     else:
@@ -286,6 +293,40 @@ def _cmd_review_lab_check(args: argparse.Namespace) -> int:
         print(json.dumps({"valid": True, **view}, indent=2, ensure_ascii=False))
     else:
         print(lab_handoff.render(view), end="")
+    return 0
+
+
+def _cmd_goal_list(args: argparse.Namespace) -> int:
+    from . import goals, review
+
+    state_dir = _safe_state_dir()
+    defs = goals.load_goals(state_dir)
+    records = review._all_records(state_dir)[0]
+    goal_of = goals.record_goals(state_dir, records)
+    counts = goals.breakdown(goal_of, goal_of)
+    data = {"goals_file": str(goals.goals_path(state_dir)), "configured": defs is not None,
+            "goals": list((defs or {}).values()), "current_records": counts}
+    lines = [f"Goals file: {data['goals_file']}" + ("" if defs is not None else " (none; every record is unclassified)")]
+    for g in data["goals"]:
+        lines.append(f"- {g['goal_id']}: {g['name']} [{g['status']}"
+                     + (f" {g['retired_on']}" if g["retired_on"] else "") + "]"
+                     + "".join(f"; {k} {g[k]}" for k in ("kind", "cadence") if g[k])
+                     + f"; current records {counts['by_goal'].get(g['goal_id'], 0)}")
+    lines.append(f"Unclassified current records: {counts['unclassified']} of {counts['total']}")
+    _print(data, args.json, "\n".join(lines))
+    return 0
+
+
+def _cmd_goal_link(args: argparse.Namespace) -> int:
+    from . import goals
+
+    event = goals.link(_safe_state_dir(), args.record_id, None if args.unlink else args.goal_id, by=args.by,
+                       note=args.note)
+    _print(event, args.json, f"{event['event']}: {event['record_id']}"
+                             + (f" (current record {event['applies_to']})" if event["applies_to"] != event["record_id"]
+                                else "")
+                             + f" -> {event['goal_id'] or 'unclassified'} "
+                             f"(by {event['by']}; the record itself is unchanged)")
     return 0
 
 
@@ -463,6 +504,24 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--alias", default="<profile>", help="profile command shown in the next diagnostic command")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_status_today)
+    p = sub.add_parser("goal", help="local review goals: long-term and swing purposes kept apart (issue #30)")
+    goal_sub = p.add_subparsers(dest="goal_command", required=True)
+    q = goal_sub.add_parser("list", help="show goals from <state>/goals/goals.yaml and records per goal")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_goal_list)
+    q = goal_sub.add_parser("link", help="link a decision record to a goal (append-only; the record is unchanged)")
+    q.add_argument("record_id")
+    q.add_argument("goal_id")
+    q.add_argument("--by", required=True, help="the person classifying the record")
+    q.add_argument("--note")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_goal_link, unlink=False)
+    q = goal_sub.add_parser("unlink", help="make a record unclassified again (append-only)")
+    q.add_argument("record_id")
+    q.add_argument("--by", required=True, help="the person classifying the record")
+    q.add_argument("--note")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_goal_link, unlink=True, goal_id=None)
 
     p = sub.add_parser("market", help="US equity market calendar (America/New_York)")
     market_sub = p.add_subparsers(dest="market_command", required=True)
@@ -547,6 +606,8 @@ def build_parser() -> argparse.ArgumentParser:
                                       "count as coverage, and inputs saved after it are listed")
     q.add_argument("--evidence", help="YAML with plan adherence, close dates or planned entries per record")
     q.add_argument("--record", action="append", help="review only this record id (repeatable)")
+    q.add_argument("--goal", action="append", help="review only records linked to this goal (repeatable); "
+                                                   "the portfolio file must name it in goal_id")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_review_weekly)
     q = review_sub.add_parser("lab-check", help="check and preview a TraderMonty Lab experiment handoff (simulation; "
