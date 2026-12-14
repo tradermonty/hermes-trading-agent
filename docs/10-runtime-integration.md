@@ -467,7 +467,8 @@ One decision record, one review, one next small experiment, with no API keys, no
 ### Steps
 
 ```bash
-hermes-trading review template > my-decision.yaml     # blank record; fill it in
+hermes-trading review quick                           # guided: asks each field, saves after you confirm
+hermes-trading review template > my-decision.yaml     # or: blank record; fill it in
 hermes-trading review record --file my-decision.yaml  # prints the record_id
 hermes-trading review run <record_id> \
   --root-cause thesis \
@@ -479,6 +480,8 @@ hermes-trading review summary                         # denominators, recomputed
 hermes-trading review rules list
 hermes-trading review rules set <rule_id> trial --decided-by "<your name>"   # asks you to type the rule id back
 ```
+
+Guided entry: `hermes-trading review quick` asks for the same fields one at a time on the terminal, including the reason for not entering when the decision is `wait` or `pass`. Enter keeps the value shown in brackets and `-` clears an optional field. An answer it cannot use is asked again. The outcome starts as `unknown`, and a `wait` or `pass` can only be `unknown` or `not_taken`, so a pass is never turned into a trade result. Before saving it shows the record; `s` saves it once through the same checks and write-once path as `review record`, `e` edits a field, and `c`, end of input or Ctrl-C saves nothing (exit code 1). `--from-ticket <ticket>.ticket.yaml` starts from the ticket draft described below; the ticket's decision cannot be changed there, and a decision date that cannot be read from the ticket is asked for rather than set to today. A value that no longer applies after an edit, such as `result_r` when a closed trade becomes a pass, is dropped with a message.
 
 From an existing record: `hermes-trading review template --from-ticket <ticket>.ticket.yaml` drafts a record from a saved trade ticket (`APPROVED` → `enter`, `REJECTED` → `pass`, `EXPIRED` → `wait` with evaluability `expired`). It copies the ticker, setup and thesis, the decision date (New York date of `approval.decided_at`, else `created_at`) and the ticket's file name, not its full path. It leaves evaluability, outcome, the next hypothesis and `evidence_as_of` empty for you: the ticket's `created_at` is when the ticket was written, not when its evidence was observed. `DRAFT` and `REVIEW_READY` tickets are refused, because no decision was made yet, and so is an `APPROVED` ticket whose `approval.approved` is not true.
 
