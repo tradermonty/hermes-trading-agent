@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Practice 10 (#35): offline first-week walkthrough and CLI regression test
+
+- **`hermes-trading example week`** runs the public CLI over one synthetic week in a temporary directory (or `--workdir`): morning session from a bundled synthetic calendar, journaling an entry and a pass, goals splitting the same ticker, a concentration flag with its evidence, a quiet long-term portfolio, the weekly review in trade, investment and both modes, and a follow-up question for next week.
+- No keys, network, model or brokerage account; the state dir, runtime config and HOME point inside the working directory while it runs and are restored afterwards. `--workdir` must be empty or made by an earlier run and may not overlap the state directory; reruns there add no records, links or questions. `make example-week`; English and Japanese instructions in `docs/11-getting-started.md`.
+- Tests: `runtime/tests/test_example_week.py` compares the result with `runtime/tests/fixtures/example_week_expected.json` under empty and prepopulated home and state directories with networking blocked, and checks file hashes before and after.
+
 ### Practice 04 (#28): guided decision journaling
 
 - **`hermes-trading review quick`** asks for one decision record field by field on the terminal, so passes and waits are recorded as easily as entries. It asks for the reason for not entering only for `wait` and `pass`, and for `result_r` only for a closed trade. An unusable answer is asked again; Enter keeps the value in brackets and `-` clears an optional field.
@@ -15,12 +21,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--from-ticket` starts from the `review template --from-ticket` draft; a ticket with no decision yet (`DRAFT`, `REVIEW_READY`) is refused before any question. The ticket's decision cannot be changed in the session, and a decision date the ticket does not give is asked for instead of defaulting to today.
 - A value that stops applying after an edit (the reason for not entering when the decision becomes `enter`, or `result_r` when the outcome is no longer closed) is dropped with a message, not silently.
 - Tests: `runtime/tests/test_review_quick.py` (scripted input; three decisions, corrections, cancel, end of input, Ctrl-C, tickets). No broker, market data or model call.
-
-### Practice 10 (#35): offline first-week walkthrough and CLI regression test
-
-- **`hermes-trading example week`** runs the public CLI over one synthetic week in a temporary directory (or `--workdir`): morning session from a bundled synthetic calendar, journaling an entry and a pass, goals splitting the same ticker, a concentration flag with its evidence, a quiet long-term portfolio, the weekly review in trade, investment and both modes, and a follow-up question for next week.
-- No keys, network, model or brokerage account; the state dir, runtime config and HOME point inside the working directory while it runs and are restored afterwards. `--workdir` must be empty or made by an earlier run and may not overlap the state directory; reruns there add no records, links or questions. `make example-week`; English and Japanese instructions in `docs/11-getting-started.md`.
-- Tests: `runtime/tests/test_example_week.py` compares the result with `runtime/tests/fixtures/example_week_expected.json` under empty and prepopulated home and state directories with networking blocked, and checks file hashes before and after.
 
 ### Practice 08 (#33): carry open follow-up questions into the next weekly review
 
@@ -51,17 +51,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New manual bundle `/weekly-trade-review` (`skill-bundles/weekly-trade-review.yaml`, mapping entry in `data/skill-mapping.yaml`); no cron preset.
 - Tests: `runtime/tests/test_weekly_review.py` (synthetic records and captures). No broker, network or model call.
 
-
-
-### Practice 04 (#28): guided decision journaling
-
-- **`hermes-trading review quick`** asks for one decision record field by field on the terminal, so passes and waits are recorded as easily as entries. It asks for the reason for not entering only for `wait` and `pass`, and for `result_r` only for a closed trade. An unusable answer is asked again; Enter keeps the value in brackets and `-` clears an optional field.
-- **Outcomes are not guessed.** The outcome starts as `unknown`; a `wait` or `pass` can only be `unknown` or `not_taken`. When an edit makes the current outcome invalid, it returns to `unknown` and is asked again.
-- **Nothing is written before confirmation.** The record is shown first; `s` saves it once through `validate_record` and the write-once `save_record`, the same path as `review record`, and it is counted by `review summary`. `c`, end of input or Ctrl-C saves nothing and exits with 1.
-- `--from-ticket` starts from the `review template --from-ticket` draft; a ticket with no decision yet (`DRAFT`, `REVIEW_READY`) is refused before any question. The ticket's decision cannot be changed in the session, and a decision date the ticket does not give is asked for instead of defaulting to today.
-- A value that stops applying after an edit (the reason for not entering when the decision becomes `enter`, or `result_r` when the outcome is no longer closed) is dropped with a message, not silently.
-- Tests: `runtime/tests/test_review_quick.py` (scripted input; three decisions, corrections, cancel, end of input, Ctrl-C, tickets). No broker, market data or model call.
-
 ### Practice 05 (#29): position concentration from a dated snapshot
 
 - **`hermes-trading portfolio check --snapshot FILE | --capture DIR [--cap-pct N]`** reports each position's market value divided by account equity and compares it with the cap before rounding; equal to the cap is within it (100,000 equity, 35,000 position: 35%, 10 pp above 25%). Without a cap it shows weights only.
@@ -85,7 +74,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `hermes-trading review lab-check --file <handoff.json>` checks a Lab simulation handoff against the new versioned `schemas/lab-experiment-handoff.v1.schema.json` (experiment conditions, summary results, the user's question; sample or real inputs, period, costs, benchmark and fixed units) and previews strategy-minus-benchmark differences in percentage points. `jsonschema>=4.22.0` is now a regular runtime dependency (it was only in the `dev` extra), and `make runtime-wheel-check` runs `lab-check` from a plain wheel install.
 - Unknown keys, account or broker fields, invalid periods, negative drawdowns and ambiguous units are refused. Free text is shown as data. It reads one file, touches no state, decision or broker record, uploads nothing and does not claim to remove personal information. English and Japanese fixtures; tests in `runtime/tests/test_lab_handoff.py`.
-
 
 ### HERMES-09c: exits, mechanical protection, partial holdings and stop modes (library plus `stop-mode`)
 
