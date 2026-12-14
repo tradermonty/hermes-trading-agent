@@ -464,6 +464,7 @@ def weekly_trade_review(state_dir: Path, start: str, end: str, *, as_of: datetim
             "basis": "decision_date",
             "counts": {d: len(v) for d, v in by_decision.items()},
             "record_ids": by_decision,
+            "tickers": {e["record_id"]: records[e["record_id"]]["ticker"] for e in decided},
             "evaluability": {v: len(ids) for v, ids in by_eval.items()},
             "superseded_excluded": superseded_in_period,
         },
@@ -622,11 +623,12 @@ def render_markdown(data: dict) -> str:
     if late["records"] or late["captures"]:
         lines += ["", f"Note: {len(late['records'])} record(s) and {late['captures']} capture(s) were saved after "
                       f"the as-of time and are included."]
-    lines += ["", "## Questions for next week"]
-    lines += [f"- {q['question']}" for q in data["follow_up_questions"]] or ["- None"]
+    # Warnings stay above the questions: the combined report reuses this body up to that heading.
     if data["evidence_unmatched"]:
         lines += ["", f"Evidence entries for unknown records: {', '.join(data['evidence_unmatched'])}"]
     if data["invalid_records"]:
         lines += ["", f"WARNING: {len(data['invalid_records'])} record(s) failed the integrity check and were left out"]
+    lines += ["", "## Questions for next week"]
+    lines += [f"- {q['question']}" for q in data["follow_up_questions"]] or ["- None"]
     lines += ["", "## Human decision gate", data["human_decision_gate"], ""]
     return "\n".join(lines)

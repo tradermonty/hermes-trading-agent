@@ -244,18 +244,26 @@ def _cmd_review_broker_summary(args: argparse.Namespace) -> int:
 
 
 def _cmd_review_weekly(args: argparse.Namespace) -> int:
-    from . import weekly_review
+    from . import weekly_investment
 
-    if args.mode != "trade":
-        raise _UsageError(f"--mode {args.mode} is not available yet; use --mode trade")
-    data = weekly_review.weekly_trade_review(
-        _safe_state_dir(), args.date_from, args.date_to, as_of=args.as_of,
+    if args.portfolio and args.mode == "trade":
+        raise _UsageError("--portfolio is for --mode investment or both")
+    if args.mode == "investment" and not args.portfolio:
+        raise _UsageError("--mode investment needs --portfolio FILE")
+    if args.mode == "investment" and (args.evidence or args.record):
+        raise _UsageError("--evidence and --record are for --mode trade or both")
+    # The investment view reads only the portfolio file, so it does not need the state dir.
+    state_dir = Path(os.devnull) if args.mode == "investment" else _safe_state_dir()
+    data = weekly_investment.weekly_review_report(
+        state_dir, args.mode, args.date_from, args.date_to, as_of=args.as_of,
+        portfolio_file=Path(args.portfolio) if args.portfolio else None,
         evidence_file=Path(args.evidence) if args.evidence else None, record_ids=args.record or None)
     if args.json:
         print(json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True))
     else:
-        print(weekly_review.render_markdown(data), end="")
-    return 1 if data["invalid_records"] else 0
+        print(weekly_investment.render_markdown(data), end="")
+    trade = data if data["mode"] == "trade" else data.get("trade")
+    return 1 if trade and trade["invalid_records"] else 0
 
 
 def _cmd_review_lab_check(args: argparse.Namespace) -> int:
@@ -504,7 +512,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_review_broker_summary)
     q = review_sub.add_parser("weekly", help="weekly review: decisions, executions and outcomes kept apart")
-    q.add_argument("--mode", choices=("trade",), default="trade")
+    q.add_argument("--mode", choices=("trade", "investment", "both"), default="trade")
+    q.add_argument("--portfolio", help="YAML with long-term holdings, targets, cash, contributions, dividends "
+                                       "(investment and both modes)")
     q.add_argument("--from", dest="date_from", required=True, help="first New York date (YYYY-MM-DD), included")
     q.add_argument("--to", dest="date_to", required=True, help="last New York date (YYYY-MM-DD), included")
     q.add_argument("--as-of", help="report time, ISO 8601 with UTC offset (default: now); captures after it do not "
