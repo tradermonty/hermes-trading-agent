@@ -14,7 +14,8 @@ execution:
 market:
   timezone: America/New_York           # fixed; market sessions are always New York time
   calendar:
-    provider: none                     # none | fixture (needs calendar.fixture); alpaca is accepted but not wired yet (doctor WARN)
+    provider: none                     # none | fixture (needs calendar.fixture) | alpaca (saved captures; no network)
+    # capture: 20261205T140000Z-abcd   # alpaca only: a capture id or absolute dir; default the newest complete calendar
 display:
   timezone: America/Los_Angeles        # report labels only; cron firing follows the profile config.yaml
 market_data:

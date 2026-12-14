@@ -413,11 +413,11 @@ Unknown keys, a market zone other than New York, an unknown display zone, an unk
 
 ### Calendar provider contract
 
-A provider answers `sessions(start, end)` with the range it vouches for and the trading sessions inside it (`date`, `open`, `close`, timezone-aware). A date inside the range without a session is a closed day; a date outside it is unknown. Open and close must fall on the session's New York date, open before close, one session per date. The shape follows Alpaca `GET /v2/calendar`, so the Alpaca adapter (HERMES-04a) can implement the same contract; the runtime does not fetch a calendar itself yet.
+A provider answers `sessions(start, end)` with the range it vouches for and the trading sessions inside it (`date`, `open`, `close`, timezone-aware). A date inside the range without a session is a closed day; a date outside it is unknown. Open and close must fall on the session's New York date, open before close, one session per date. The shape follows Alpaca `GET /v2/calendar`. Providers never fetch: the Alpaca provider reads saved captures.
 
 - `none` (default): no calendar. Market-dependent results are `degraded`.
 - `fixture`: a YAML file in the same shape (see `runtime/tests/fixtures/us_equity_calendar_2026.yaml`). For tests and offline checks; doctor reports it as `WARN`, not a live calendar.
-- `alpaca`: not wired yet. HERMES-04a captures `GET /v2/calendar`, but a provider that reads those captures is a follow-up; until then doctor reports it as `WARN` (not available) and results are `degraded`.
+- `alpaca`: the calendar saved by `hermes-trading alpaca capture` (the `calendar` operation), read without credentials or network. `market.calendar.capture` selects a capture id under `$HERMES_TRADING_STATE_DIR/raw/alpaca/captures/` or an absolute directory; by default the newest capture whose calendar was read completely is used, and an older complete capture when only that one covers the dates asked about (a late run). Coverage is the `start`..`end` requested from Alpaca, so a date in that range with no row is a confirmed closure; open and close come from the capture, including early closes. An incomplete calendar read, a page that does not match the manifest hash, unparsable or out-of-range rows, and duplicate or conflicting rows for one date are rejected, and results are `degraded` with the reason. Doctor shows the capture id, capture time, environment and coverage, and warns when today's lookups (seven days each side) fall outside it. A capture requests today minus 14 to plus 30 days (UTC), so capture again at least every three weeks; captures taken before #26 reach only 7 days back.
 
 A provider that fails, breaks the contract, or does not cover the dates asked about gives `degraded`, never a guess from the weekday.
 
@@ -437,7 +437,55 @@ It shows the New York market date, the phase (`pre_open`, `open`, `after_close`,
 
 `--at` needs a UTC offset. For a scheduled job, pass the time it was scheduled for, not the time it ran: Hermes runs a missed job once, late, and a Friday after-close review that runs on Saturday would otherwise find no session to review. The exit code is 0 also when the result is degraded: read `status`. Exit 2 means invalid settings or an invalid `--at`.
 
+### `hermes-trading status today`
+
+```bash
+hermes-trading status today --profile-root ~/.hermes/profiles/trading-research-assistant --alias trading-research-assistant
+hermes-trading status today --at 2026-12-11T14:00:00-08:00 --json
+```
+
+Answers whether today's scheduled briefs are usable. For each preset with a market session (the pre-market and after-close jobs) it computes today's fire time from the preset schedule in `schedule_timezone` and compares it with what Hermes recorded for the managed job (found by the marker line `cron-setup/create_cron_jobs.py` writes): `<profile>/cron/jobs.json` (`last_run_at`, `last_status`, `fire_claim`, `enabled`, `created_at`) and the run output files `<profile>/cron/output/<job id>/<YYYY-MM-DD_HH-MM-SS>.md`, whose names are the run ids shown.
+
+States:
+
+- `success` / `failure`: the latest run since today's fire time. Hermes keeps only the latest status, so a later failure is never hidden by an earlier success. A job Hermes could not schedule (`state: error`) is also a `failure`.
+- `running`: the run started and has not finished. Hermes moves `next_run_at` past the fire time before it starts a run and writes `last_run_at` only when the run ends; an external scheduler stamps `fire_claim` instead. After 3 hours with no result the state becomes `unobservable`, because the run may have died and Hermes does not retry it.
+- `not_yet_due`: before the fire time, or up to 45 minutes after it while the run has not started.
+- `missed`: not started after that. When the Hermes ticker heartbeat (`cron/ticker_heartbeat`) is older than 5 minutes, the reason asks whether the gateway is running.
+- `not_applicable`: no fire time today, a job registered after today's fire time, or a paused job. A paused job makes `usable` false, since today's brief will not exist.
+- `unobservable`: no readable `jobs.json`, no managed job, a run without a recorded status, a record field that is not a timestamp, or a last run later than the check time. A missed run is never inferred when tracking is unavailable.
+
+Jobs registered before the managed marker existed are `unobservable` (no managed job); rerun `bash cron-setup/create_cron_jobs.sh` to adopt them. When a preset fires more than once a day, only the latest fire time that is due is judged. Times in reasons are in `schedule_timezone`; run ids are the output file names, which Hermes writes in its own zone, so they can be off when the scheduler zone differs (the output then carries a note).
+
+Each row shows the run ids today, the last run and last known success, the session the job works on (from the market calendar; on a holiday the evening job has no session to review) and the next diagnostic command. `overall` is the worst state and `usable` is true when every job succeeded, is not yet due or does not apply. The command reads files only: it runs, retries and delivers nothing, writes nothing, and shows no prompt text, error text, machine ids, credentials or account numbers. Exit 0 whatever the result; a presets file without `schedule_timezone` or a preset without a schedule is a usage error (exit 2).
+
+### `hermes-trading market job`
+
+```bash
+hermes-trading market job pre-market-routine --json
+hermes-trading market job after-close-review --run-at 2026-12-12T09:00:00-08:00 --scheduled 2026-12-11T13:15:00-08:00
+```
+
+The pre-market and after-close cron prompts run this first. Hermes gives a job neither its scheduled time nor a target session, and it runs a missed job once, late, so the command derives the scheduled time from the preset's cron expression in `schedule_timezone`: the latest fire time at or before the run. It then resolves the session at that time in New York with the configured calendar and reports `scheduled_at`, `run_at`, `lateness_minutes`, `target_session`, the posture basis and `last_completed_close`. A Friday after-close job that runs on Saturday morning still covers Friday.
+
+The prompts call it as `"${HERMES_TRADING_BIN:-$HOME/trading-research/venv/bin/hermes-trading}"`, because the runtime venv is usually not on the cron agent's PATH; set `HERMES_TRADING_BIN` in the profile `.env` when the runtime lives elsewhere. The cron agent needs the terminal toolset (see docs/03, cron toolset restrictions); without it the brief treats the session as `unknown` and uses degraded mode. Registered cron jobs keep the prompt text they were created with: rerun `bash cron-setup/create_cron_jobs.sh` (it updates managed jobs in place) and reinstall the runtime after updating.
+
+The derived time is trusted only when Hermes evaluates the schedule in `schedule_timezone` (the same check as doctor's `schedule_timezone`) and the run is no more than 72 hours after the fire time (a Friday job run as late as Monday morning still maps to Friday); otherwise `status` is `withheld`, the brief withholds date-dependent conclusions, and `--scheduled` gives the time explicitly. Without a calendar, or when it cannot verify the session, `status` is `degraded`. A close later than the run time is never used. The exit code is 0 for `ok`, `degraded` and `withheld`: read `status`. Exit 2 means an unknown preset, a preset without a market session (weekly and monthly), no `data/schedule-presets.yaml` (pass `--profile-root`, set `HERMES_TRADING_PROFILE_ROOT`, or run where `HERMES_HOME` is the profile), or an invalid time.
+
 `display.timezone` (how this command shows times) and the report label (`display_timezone` / `HERMES_TRADING_TIMEZONE`) are separate settings with the same default; doctor does not compare them.
+
+### `hermes-trading portfolio check`
+
+```bash
+hermes-trading portfolio check --snapshot my-snapshot.json --cap-pct 25
+hermes-trading portfolio check --capture "$HERMES_TRADING_STATE_DIR/raw/alpaca/captures/<id>" --cap-pct 25 --json
+```
+
+It reads one saved single-account snapshot and reports each position's market value divided by account equity, compared with `--cap-pct` before rounding; a weight equal to the cap is within it. With equity of 100,000 and a 35,000 position it reports 35% and 10 points above a 25% cap. Without `--cap-pct` it shows weights only. Long-only USD accounts only; nothing is fetched or written.
+
+`--snapshot` is a JSON file with `as_of` (with a UTC offset), `source`, `account` (`id`, `currency`, `equity`, `cash`, optional `as_of`) and `positions` (each `symbol`, `qty`, `market_value`, optional `currency`, `side` and `as_of`); unknown keys are refused, and the account id is shown masked. `--capture` reads a finished Alpaca capture: `account-001.json` and the one positions file, checked against the manifest hashes. As for the CTS bridge, positions must have been read completely, the alias must be bound to the observed account, and the account must have been re-read unchanged after the positions; otherwise the capture is refused. Positions that are not US equities or ETFs (crypto, options) are withheld.
+
+A check that cannot be trusted is withheld with its reason. Nonpositive or missing equity, an account currency other than USD, a missing account as-of time, data older than `--max-age-hours` (default 24) or dated after the check time withhold every position. A symbol that is missing, duplicated or not a plain ticker, a short or negative position, a side other than long or short, a missing value or quantity, a currency that differs from the account, or a position observed more than five minutes from the account withhold that position. Cash is reported separately and is never a position; the securities total leaves out shorts and other currencies and is then shown as incomplete. The weights do not measure ETF overlap or leverage-adjusted exposure. The exit code is 0 whatever the result; read `status` (`withheld` for the whole account, `above_cap`, `partly_withheld` when some positions are withheld, `weights_only` or `within_cap`) and `withheld_count`. An excess too small to show is `<0.01`. Exit 2 means the file or capture cannot be read or an option is invalid. `/portfolio-risk-check` reads this command.
 
 ### Doctor
 
@@ -467,7 +515,8 @@ One decision record, one review, one next small experiment, with no API keys, no
 ### Steps
 
 ```bash
-hermes-trading review template > my-decision.yaml     # blank record; fill it in
+hermes-trading review quick                           # guided: asks each field, saves after you confirm
+hermes-trading review template > my-decision.yaml     # or: blank record; fill it in
 hermes-trading review record --file my-decision.yaml  # prints the record_id
 hermes-trading review run <record_id> \
   --root-cause thesis \
@@ -482,6 +531,8 @@ hermes-trading review weekly --mode both --from 2026-12-07 --to 2026-12-11 --por
 hermes-trading review rules list
 hermes-trading review rules set <rule_id> trial --decided-by "<your name>"   # asks you to type the rule id back
 ```
+
+Guided entry: `hermes-trading review quick` asks for the same fields one at a time on the terminal, including the reason for not entering when the decision is `wait` or `pass`. Enter keeps the value shown in brackets and `-` clears an optional field. An answer it cannot use is asked again. The outcome starts as `unknown`, and a `wait` or `pass` can only be `unknown` or `not_taken`, so a pass is never turned into a trade result. Before saving it shows the record; `s` saves it once through the same checks and write-once path as `review record`, `e` edits a field, and `c`, end of input or Ctrl-C saves nothing (exit code 1). `--from-ticket <ticket>.ticket.yaml` starts from the ticket draft described below; the ticket's decision cannot be changed there, and a decision date that cannot be read from the ticket is asked for rather than set to today. A value that no longer applies after an edit, such as `result_r` when a closed trade becomes a pass, is dropped with a message.
 
 Weekly trade review: `hermes-trading review weekly --mode trade --from <date> --to <date>` covers New York dates with both ends included and keeps three things apart. Decisions (enter, wait, pass) are counted by decision date from current records; superseded records are left out. Broker fills are counted once each by their New York fill date, and fills with no decision record are listed separately; a fill count is never used as a decision count. Closed trades are counted by close date: the date of the last linked fill when the linked fills are complete and the position is flat, or `closed_on` from the evidence file; if the two disagree or neither exists, the trade is listed under unknown close dates. Win rate (trades with R > 0 divided by closed trades with a recorded R, zero R included) and mean R use only trades closed in the period with a recorded R, and are `unavailable` otherwise. Plan adherence comes only from `--evidence`, a YAML file with a `records` list of `record_id`, `plan` (`followed`, `exception`, `not_applicable`), `closed_on`, `planned_entry`, `evidence_ref` and `note`; it is never inferred from profit or loss. Planned and actual entry prices are compared only when a planned entry (evidence file or linked trade ticket) exists and every fill of the linked orders is in the store, linked to the record and uncontested; the actual price is the volume-weighted price of the opening fills, so a short entry uses its sells. The report says whether broker data is not connected, stale or covers the period, so missing data, no journal records and confirmed zero activity are not confused. `--as-of` is the report time: a capture finished after it does not count as coverage, records and captures saved after it are listed under `inputs_after_as_of` (they are still included), and the same saved inputs give the same output. Trades that closed after the period, and broker flags such as a closed record whose position is still open, are listed separately. `--record` limits the review to explicit records; nothing is assigned to a goal by ticker. The command writes nothing. The manual `/weekly-trade-review` bundle reads it.
 
@@ -1370,6 +1421,20 @@ Each record's `at_decision` block (ticker, setup, decision date, decision, `evid
 | `experiments/<rule_id>.observations.draft.json` | `review_rule_experiment.py review --observations` | for rules in `trial` that came from a review: every current record decided inside that review's 14-day window (`--from` / `--to` do not apply), with `assessment` and `session` left empty. Fill them in yourself; CTS refuses an empty assessment, so the draft cannot pass unchanged. CTS also refuses rows outside its plan's own dates, which `review_rule_experiment.py start` sets to the day you run it. A `trial` rule proposed without a review has no window and is listed as skipped |
 
 A test runs the pinned CTS coach on the generated coach file. A finding from the coach or the replay comes back as a rule candidate (`review rules propose`, starts as `proposed`); only a person moves it on (HERMES-06a rules). Nothing here activates a rule in the CTS approved-rule ledger.
+
+### Lab experiment handoff check
+
+```bash
+hermes-trading review lab-check --file lab-handoff.json [--json]
+```
+
+A TraderMonty Lab experiment is a simulation, separate from real trading decisions; `review handoffs` above exports real decision records for a different flow. `review lab-check` checks one Lab handoff against `schemas/lab-experiment-handoff.v1.schema.json` (`format: tradermonty-lab-handoff/v1`) and previews it locally. The handoff has three groups:
+
+- `experiment`: `title`, optional `description`, `inputs` (`sample` or `real`), `period` (real calendar dates, `start` before `end`, at least 30 days, not ending in the future), `costs` (`commission_bps_per_side`, `slippage_bps_per_side`, `applied_to_benchmark`) and `benchmark` (`symbol`, `return_basis`: `total_return` or `price_return`).
+- `results`: `units` must say `return: annualized_percent` (1.7 means 1.7% a year, never a fraction), `return_method` (`cagr` or `arithmetic_mean`), `drawdown: positive_magnitude_percent` and `drawdown_basis` (`close` or `intraday`); `strategy` and `benchmark` each give `annualized_return_pct` and `max_drawdown_pct` (a positive magnitude: 28.9 means a 28.9% fall); optional `trade_count`.
+- `question`: the user's question for Coach.
+
+Plus `language` (`en` or `ja`). Unknown keys, account or broker fields (keys whose words name an account, broker, API key, secret, password, routing or order id), invalid, reversed, short or future periods, negative drawdowns (a reversed sign convention), other unit labels, blank text or text with control characters, `NaN` and duplicate keys are refused with every problem listed (exit 1). A file that cannot be read, is not UTF-8 or is larger than 256 KiB is a usage error (exit 2). The preview gives the differences as strategy minus benchmark in percentage points, rounded to 0.01: annualized 1.7% vs 7.5% is −5.8 points, and drawdowns 28.9% vs 29.6% are −0.7 points, a shallower fall. Free text, including the file name, is shown quoted, as data. The command reads only that file: it does not use the state dir, change decision counts or broker records, upload or post anything. It does not find or remove personal information; read the original text yourself before sharing it. English and Japanese fixtures are in `runtime/tests/fixtures/lab/`.
 
 ### Share candidates
 

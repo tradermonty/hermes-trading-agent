@@ -166,7 +166,7 @@ trading-research-assistant chat
 | `/market-regime-daily` | 手動 / 随時 | 15分の相場環境チェック (ブレッド、上昇銘柄比率、エクスポージャー上限) |
 | `/swing-opportunity-daily` | リスクゲート許可時のみ手動 | 規律あるスイング候補発掘 (仮説 / 否定条件 / ポジションサイズ前提) |
 | `/earnings-movers-triage` | イベント駆動 | 決算ギャップ銘柄と PEAD 候補の分類 |
-| `/portfolio-risk-check` | 手動 | エクスポージャー、集中度、ポートフォリオヒート、保有仮説の有効性 |
+| `/portfolio-risk-check` | 手動 | エクスポージャー、集中度、ポートフォリオヒート、保有仮説の有効性。上限に対する銘柄ごとの比率は、保存済みスナップショットに `hermes-trading portfolio check` を実行して求める |
 | `/trade-journal` | 手動 | トレードメモを仮説 / 否定条件 / リスク記録付きの構造化ジャーナルへ |
 | `/trade-ticket` | 手動 | 候補を JSON-Schema 検証付きの trade ticket として記録、明示的な human approval gate (`DRAFT` / `REVIEW_READY` / `APPROVED` / `REJECTED` / `EXPIRED`) を伴う。ticket 出力のみで **発注は一切しない**。保存は operator-confirmed (`HERMES_TRADE_TICKET_DIR`、推奨 basename `<ticket_id>.ticket.yaml`)、optional な `journal_bridge` block で APPROVED ticket を `trader-memory-core` に handoff。`schemas/trade-ticket.schema.json` と `docs/04-skill-integration-strategy.md` の "Trade ticket primitive" / "Ticket persistence and journal bridge" 節を参照 |
 | `/weekly-trade-review` | 手動 | 1週間の判断（見送りを含む）、約定、決済済みトレードの結果を分けて振り返る。勝率と平均 R は、R を記録した決済済みトレードだけから出す。`hermes-trading review weekly --mode trade` を読む |
@@ -275,7 +275,7 @@ python3.11 -m venv ~/trading-research/venv
 ~/trading-research/venv/bin/hermes-trading example                            # 合成データの例
 ```
 
-API キーなしで、初日から自分の判断を振り返れます。`hermes-trading review template`、`review record`、`review run`、`review summary` で、判断の記録を1件保存し、レビューし、次の小さな実験をルール候補として提案し、分母（候補数、判定可能数、見送り数、データ不備数など）を再計算します。ルール候補の状態（`proposed`、`trial`、`adopted`、`rejected`）は、`review rules set --decided-by <あなたの名前>` を実行したときだけ変わります。手順は [docs/10-runtime-integration.md](docs/10-runtime-integration.md#manual-review-without-api-keys-hermes-06a) にあります。
+API キーなしで、初日から自分の判断を振り返れます。`hermes-trading review quick` は、エントリー・保留・見送りの判断を1項目ずつ質問し、確認したあとで1件保存します。`hermes-trading review template`、`review record`、`review run`、`review summary` で、判断の記録を1件保存し、レビューし、次の小さな実験をルール候補として提案し、分母（候補数、判定可能数、見送り数、データ不備数など）を再計算します。ルール候補の状態（`proposed`、`trial`、`adopted`、`rejected`）は、`review rules set --decided-by <あなたの名前>` を実行したときだけ変わります。手順は [docs/10-runtime-integration.md](docs/10-runtime-integration.md#manual-review-without-api-keys-hermes-06a) にあります。
 
 Alpaca の取得結果を store に取り込んだ後は、`review link` で判断の記録を broker の注文、約定、ticket に結び付けられます。`review broker-summary` は判断ごとに約定を並べて表示します。約定は何通りの結び付きがあっても1回だけ数え、見送りや失効の記録も分母に残し、記録のない broker の取引は別に一覧にします。`review handoffs` は CTS の coach、decision replay、rule experiment 向けの入力ファイルを書き出すだけで、実行はしません。`review share-export` は個人情報を除いた判断事例をローカルのファイルに書き出します。共有する前に中身を確認してください。手順は [docs/10-runtime-integration.md](docs/10-runtime-integration.md#decision-records-with-broker-fills-hermes-06b) にあります。
 

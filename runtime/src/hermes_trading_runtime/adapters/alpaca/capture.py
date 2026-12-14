@@ -73,7 +73,9 @@ class CaptureOptions:
     operations: tuple[str, ...] = OBSERVE_OPERATIONS[1:]
     orders_days: int = 30
     activities_days: int = 30
-    calendar_days_back: int = 7
+    # 14, not 7: a session lookup reaches 7 days back from the New York date, and a capture taken in the
+    # evening (already the next UTC day) or a job run late must still be covered (issue #26).
+    calendar_days_back: int = 14
     calendar_days_ahead: int = 30
     orders_page_size: int = 500
     activities_page_size: int = 100
