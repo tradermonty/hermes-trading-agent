@@ -32,7 +32,7 @@ Claude Trading Skills を使う、米国株の個人トレーダーのための�
 
 上から順に進めます。各段階は、次の段階がなくても使えます。最初に runtime を導入してください ([runtime パッケージ](#runtime-パッケージ任意python-311-以上))。手順の全体、最小の設定、0.1.x からの移行と戻し方は [docs/11-getting-started.md](docs/11-getting-started.md) にあります。
 
-1. **合成例**: `hermes-trading example`。キー、ブローカー、市場データは不要です。
+1. **合成例**: `hermes-trading example`。キー、ブローカー、市場データは不要です。続けて `hermes-trading example week` を実行すると、合成した1週間を実際のコマンドで一通り体験できます。朝のセッション確認、見送りの記録、集中度の警告、動きのない長期ポートフォリオ、trade・investment・both の各モードの週次レビュー、翌週への質問までを、一時ディレクトリの中で実行します。詳しくは [docs/11](docs/11-getting-started.md#first-week-walkthrough-example-week) を参照してください。
 2. **doctor**: `hermes-trading doctor --profile-root <profile>`。ローカルのファイルだけを読み、使える能力を表示します。
 3. **Alpaca の参照** (任意): `hermes-trading alpaca capture` で口座を読み取り専用で取得します。キーは別のブローカー用ユーザーが持ちます。
 4. **記録と振り返り**: `hermes-trading review` のコマンドはキーなしで使えます。CTS と取得データがあれば、ticket、約定、memory lifecycle を結び付けます。

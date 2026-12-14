@@ -1,0 +1,135 @@
+[
+  {
+    "title": "Mon 06:00 PT, morning preparation: which session is this brief for?",
+    "exit": 0,
+    "result": {
+      "status": "ok",
+      "phase": "pre_open",
+      "last_completed_session": "2026-12-04"
+    }
+  },
+  {
+    "title": "Set up the state directory",
+    "exit": 0,
+    "result": "ok"
+  },
+  {
+    "title": "Journal swing-enter: SYN-A enter",
+    "exit": 0,
+    "result": {
+      "decision": "enter"
+    }
+  },
+  {
+    "title": "Journal swing-pass: SYN-C pass",
+    "exit": 0,
+    "result": {
+      "decision": "pass"
+    }
+  },
+  {
+    "title": "Journal core-add: SYN-A enter",
+    "exit": 0,
+    "result": {
+      "decision": "enter"
+    }
+  },
+  {
+    "title": "Classify swing-enter under goal swing",
+    "exit": 0,
+    "result": {
+      "goal": "swing"
+    }
+  },
+  {
+    "title": "Classify swing-pass under goal swing",
+    "exit": 0,
+    "result": {
+      "goal": "swing"
+    }
+  },
+  {
+    "title": "Classify core-add under goal core",
+    "exit": 0,
+    "result": {
+      "goal": "core"
+    }
+  },
+  {
+    "title": "Goals: same ticker, two purposes",
+    "exit": 0,
+    "result": {
+      "total": 3,
+      "by_goal": {
+        "core": 1,
+        "swing": 2
+      },
+      "unclassified": 0
+    }
+  },
+  {
+    "title": "Fri after close: concentration check (cap 30% of equity)",
+    "exit": 0,
+    "result": {
+      "status": "above_cap",
+      "flagged": [
+        "SYN-A"
+      ],
+      "evidence": [
+        "SYN-A 35% of equity vs cap 30%"
+      ]
+    }
+  },
+  {
+    "title": "Weekly review, trade mode (swing goal)",
+    "exit": 0,
+    "result": {
+      "decisions": {
+        "enter": 1,
+        "pass": 1,
+        "wait": 0
+      },
+      "questions": [
+        "passes",
+        "adherence",
+        "broker-coverage"
+      ]
+    }
+  },
+  {
+    "title": "Weekly review, investment mode (core goal)",
+    "exit": 0,
+    "result": {
+      "status": "no_material_change"
+    }
+  },
+  {
+    "title": "Weekly review, both modes in one report",
+    "exit": 0,
+    "result": {
+      "trade_decisions": {
+        "enter": 2,
+        "pass": 1,
+        "wait": 0
+      },
+      "investment": "no_material_change"
+    }
+  },
+  {
+    "title": "Carry this week's questions to next week",
+    "exit": 0,
+    "result": {
+      "opened": 3,
+      "already_open": 0
+    }
+  },
+  {
+    "title": "Next Friday: questions due",
+    "exit": 0,
+    "result": [
+      "passes",
+      "adherence",
+      "broker-coverage"
+    ]
+  }
+]

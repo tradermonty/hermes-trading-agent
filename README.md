@@ -32,7 +32,7 @@ The name covers the whole path the project is growing toward. What you can use i
 
 Follow these in order; each step works without the next one. First install the runtime ([Runtime package](#runtime-package-optional-python-311)). The full walkthrough, minimal settings, migration from 0.1.x and rollback are in [docs/11-getting-started.md](docs/11-getting-started.md).
 
-1. **Synthetic example**: `hermes-trading example`. No keys, no broker, no market data.
+1. **Synthetic example**: `hermes-trading example`. No keys, no broker, no market data. Then `hermes-trading example week` walks one synthetic week through the real commands (morning session, journaling a pass, a concentration flag, a quiet long-term portfolio, the weekly review in trade, investment and both modes, and a question for next week) in a temporary directory; see [docs/11](docs/11-getting-started.md#first-week-walkthrough-example-week).
 2. **doctor**: `hermes-trading doctor --profile-root <profile>`. Reads local files only and shows what is available.
 3. **Alpaca observation** (optional): read-only captures with `hermes-trading alpaca capture`, keys kept by a separate broker user.
 4. **Records and reviews**: `hermes-trading review` commands work without keys. With CTS and captures, tickets, fills and the memory lifecycle are tied together.

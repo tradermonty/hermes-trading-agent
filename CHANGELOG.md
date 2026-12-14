@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Practice 10 (#35): offline first-week walkthrough and CLI regression test
+
+- **`hermes-trading example week`** runs the public CLI over one synthetic week in a temporary directory (or `--workdir`): morning session from a bundled synthetic calendar, journaling an entry and a pass, goals splitting the same ticker, a concentration flag with its evidence, a quiet long-term portfolio, the weekly review in trade, investment and both modes, and a follow-up question for next week.
+- No keys, network, model or brokerage account; the state dir, runtime config and HOME point inside the working directory while it runs and are restored afterwards. `--workdir` must be empty or made by an earlier run and may not overlap the state directory; reruns there add no records, links or questions. `make example-week`; English and Japanese instructions in `docs/11-getting-started.md`.
+- Tests: `runtime/tests/test_example_week.py` compares the result with `runtime/tests/fixtures/example_week_expected.json` under empty and prepopulated home and state directories with networking blocked, and checks file hashes before and after.
+
 ### Practice 04 (#28): guided decision journaling
 
 - **`hermes-trading review quick`** asks for one decision record field by field on the terminal, so passes and waits are recorded as easily as entries. It asks for the reason for not entering only for `wait` and `pass`, and for `result_r` only for a closed trade. An unusable answer is asked again; Enter keeps the value in brackets and `-` clears an optional field.
