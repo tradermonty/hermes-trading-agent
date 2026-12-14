@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Practice 04 (#28): guided decision journaling
+
+- **`hermes-trading review quick`** asks for one decision record field by field on the terminal, so passes and waits are recorded as easily as entries. It asks for the reason for not entering only for `wait` and `pass`, and for `result_r` only for a closed trade. An unusable answer is asked again; Enter keeps the value in brackets and `-` clears an optional field.
+- **Outcomes are not guessed.** The outcome starts as `unknown`; a `wait` or `pass` can only be `unknown` or `not_taken`. When an edit makes the current outcome invalid, it returns to `unknown` and is asked again.
+- **Nothing is written before confirmation.** The record is shown first; `s` saves it once through `validate_record` and the write-once `save_record`, the same path as `review record`, and it is counted by `review summary`. `c`, end of input or Ctrl-C saves nothing and exits with 1.
+- `--from-ticket` starts from the `review template --from-ticket` draft; a ticket with no decision yet (`DRAFT`, `REVIEW_READY`) is refused before any question. The ticket's decision cannot be changed in the session, and a decision date the ticket does not give is asked for instead of defaulting to today.
+- A value that stops applying after an edit (the reason for not entering when the decision becomes `enter`, or `result_r` when the outcome is no longer closed) is dropped with a message, not silently.
+- Tests: `runtime/tests/test_review_quick.py` (scripted input; three decisions, corrections, cancel, end of input, Ctrl-C, tickets). No broker, market data or model call.
+
+### Practice 07A (#31): Weekly Trade Review
+
+- **`hermes-trading review weekly --mode trade --from --to`** reviews New York dates (both ends included) and keeps decisions (by decision date, superseded records left out), executions (each fill once, by fill date; unmatched and contested fills apart) and outcomes (by close date) separate. Markdown and `--json` come from the same data. `--as-of` is the report time: later captures do not count as coverage, and records or captures saved after it are listed. The same saved inputs give the same output, and the command writes nothing, not even an empty store.
+- **R statistics** use only trades closed in the period with a recorded R: win rate = R > 0 count / eligible count (zero R in the denominator) and mean R, shown as exact fractions with the sample size and source, or `unavailable`. Open trades, trades closed after the period and unknown or conflicting close dates are listed separately, and broker flags appear under data issues.
+- **Plan adherence only from explicit evidence** (`--evidence` YAML: `plan`, `closed_on`, `planned_entry`); never inferred from profit or loss. Planned vs actual entry (VWAP of the opening fills, sells for a short) is compared only when both exist and every fill of the linked orders is linked and uncontested; the planned entry can also come from a linked trade ticket.
+- The report distinguishes broker not connected, stale broker data, no journal records and confirmed zero fills, and ends with follow-up questions that cite record or fill ids (a pass-only week still gets one).
+- Output contract `hermes-weekly-review/v1` (period, as-of, provenance, freshness, scope with goal ids and unclassified count, follow-up questions), to be shared with the investment view (#32).
+- New manual bundle `/weekly-trade-review` (`skill-bundles/weekly-trade-review.yaml`, mapping entry in `data/skill-mapping.yaml`); no cron preset.
+- Tests: `runtime/tests/test_weekly_review.py` (synthetic records and captures). No broker, network or model call.
+
 ### Practice 05 (#29): position concentration from a dated snapshot
 
 - **`hermes-trading portfolio check --snapshot FILE | --capture DIR [--cap-pct N]`** reports each position's market value divided by account equity and compares it with the cap before rounding; equal to the cap is within it (100,000 equity, 35,000 position: 35%, 10 pp above 25%). Without a cap it shows weights only.

@@ -141,6 +141,8 @@ must be able to read the capture directory (see
 Without keys:
 
 ```bash
+hermes-trading review quick                      # answer questions; saves one record after you confirm
+# or write the record yourself:
 hermes-trading review template > decision.yaml   # a blank decision record
 # fill in decision.yaml (decision, rationale, ...) before recording it
 hermes-trading review record --file decision.yaml
