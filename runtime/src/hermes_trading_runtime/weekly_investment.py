@@ -26,6 +26,7 @@ written.
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -34,7 +35,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from . import goals, review, weekly_review
+from . import followups, goals, review, weekly_review
 from .review import NEW_YORK, ReviewError
 
 TOP_FIELDS = ("as_of", "goal_id", "source", "currency", "cash", "start_value", "tolerance_pct", "holdings",
@@ -524,6 +525,15 @@ def _values_current(observed: str, last: str, today: str) -> tuple[bool, str | N
     return True, None
 
 
+def _slug(text: str) -> str:
+    """A readable id part; when that loses characters (BF/B, non-ASCII), a short
+    hash of the original keeps different symbols apart regardless of order."""
+    slug = re.sub(r"[^a-z0-9.]+", "-", text.lower()).strip("-")
+    if slug != text.lower():
+        slug = f"{slug or 'x'}-{hashlib.sha256(text.encode('utf-8')).hexdigest()[:6]}"
+    return slug
+
+
 def investment_view(portfolio: dict | None, meta: dict | None, first: str, last: str, when: datetime) -> dict:
     if portfolio is None:
         return {"status": "no_input", "note": "no --portfolio file; the investment view has no data",
@@ -557,7 +567,8 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
         if row["status"] in ("missed", "partial"):
             detail = (f"{row['amount']} scheduled {row['scheduled_on']} not found" if row["status"] == "missed" else
                       f"{row['amount']} scheduled {row['scheduled_on']}, {row['matched_amount']} made")
-            checks.append({"kind": "contribution", "symbol": row["symbol"], "detail": detail})
+            checks.append({"kind": "contribution", "symbol": row["symbol"], "detail": detail,
+                           "on": row["scheduled_on"]})
     gaps = []
     for t in theses:
         if t["status"] in ("changed", "invalidated"):
@@ -595,13 +606,25 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
         status = "no_material_change"
 
     questions = []
-    for n, c in enumerate(checks, start=1):
-        questions.append({"id": f"{c['kind']}-{n}",
+    seen_ids: set[str] = set()
+
+    def stable_id(*parts: str) -> str:
+        """Built from what the question is about, never its position, so a carried
+        question (review followup) is matched only by the same question next week."""
+        base = "-".join(_slug(p) for p in parts if p)
+        qid, n = base, 2
+        while qid in seen_ids:
+            qid, n = f"{base}-{n}", n + 1
+        seen_ids.add(qid)
+        return qid
+
+    for c in checks:
+        questions.append({"id": stable_id(c["kind"], c["symbol"] or "portfolio", c.get("on")),
                           "question": f"{c['symbol'] or 'Portfolio'}: {c['detail']}. Does your plan say to act, "
                                       "or to wait for the next scheduled review?",
                           "evidence_ids": [c["symbol"]] if c["symbol"] else []})
-    for n, g in enumerate(gaps, start=1):
-        questions.append({"id": f"data-{n}", "question": f"Missing for a full review: {g}. "
+    for g in gaps:
+        questions.append({"id": stable_id("data", re.sub(r"[^a-z0-9]+", "-", g.split(":")[0].lower()).strip("-")), "question": f"Missing for a full review: {g}. "
                           "Can you add it to the portfolio file?", "evidence_ids": []})
     return {
         "status": status,
@@ -623,7 +646,20 @@ def investment_view(portfolio: dict | None, meta: dict | None, first: str, last:
     }
 
 
-def weekly_review_report(state_dir: Path, mode: str, start: str, end: str, *, as_of: datetime | str | None = None,
+def weekly_review_report(state_dir: Path, mode: str, start: str, end: str, **kw) -> dict:
+    """The weekly report plus the open follow-up questions it carries (issue #33; read only)."""
+    data = _weekly_review_report(state_dir, mode, start, end, **kw)
+    scope = data["scope"]
+    goals_by_type = ({"trade": scope["trade"].get("goal_ids") or [],
+                      "investment": scope["investment"].get("goal_ids") or []} if mode == "both"
+                     else {mode: scope.get("goal_ids") or []})
+    carried = followups.carried_for_report(state_dir, data["period"]["to"], goals_by_type)
+    data["carried_followups"] = carried["items"]
+    data["carried_followups_warning"] = carried["warning"]
+    return data
+
+
+def _weekly_review_report(state_dir: Path, mode: str, start: str, end: str, *, as_of: datetime | str | None = None,
                          portfolio_file: Path | None = None, evidence_file: Path | None = None,
                          record_ids: list[str] | None = None, goal_ids: list[str] | None = None) -> dict:
     """The `review weekly` report for --mode trade, investment or both.
@@ -772,6 +808,24 @@ def render_investment_markdown(view: dict) -> list[str]:
 
 
 def render_markdown(data: dict) -> str:
+    body = _render_markdown(data)
+    carried = data.get("carried_followups")
+    if carried is None:
+        return body
+    lines = ["## Carried follow-up questions (`review followup`)"]
+    if data.get("carried_followups_warning"):
+        lines.append(f"- Not shown: {data['carried_followups_warning']}")
+    lines += [f"- {c['followup_id']} [{c['review_type']}{' / ' + ','.join(c['goal_ids']) if c['goal_ids'] else ''}] "
+              f"{c['question']} (due {c['due']}{', due by the end of this period' if c['due_by_period_end'] else ''}; "
+              f"from {c['review_id']})"
+              for c in carried] or ["- None open"]
+    section = "\n".join(lines) + "\n\n"
+    if "## Human decision gate" not in body:
+        return body + "\n" + section
+    return body.replace("## Human decision gate", section + "## Human decision gate", 1)
+
+
+def _render_markdown(data: dict) -> str:
     if data["mode"] == "trade":
         return weekly_review.render_markdown(data)
     p = data["period"]
