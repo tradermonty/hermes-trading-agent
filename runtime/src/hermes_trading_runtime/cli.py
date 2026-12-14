@@ -243,6 +243,21 @@ def _cmd_review_broker_summary(args: argparse.Namespace) -> int:
     return 1 if summary["invalid_records"] else 0
 
 
+def _cmd_review_weekly(args: argparse.Namespace) -> int:
+    from . import weekly_review
+
+    if args.mode != "trade":
+        raise _UsageError(f"--mode {args.mode} is not available yet; use --mode trade")
+    data = weekly_review.weekly_trade_review(
+        _safe_state_dir(), args.date_from, args.date_to, as_of=args.as_of,
+        evidence_file=Path(args.evidence) if args.evidence else None, record_ids=args.record or None)
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True))
+    else:
+        print(weekly_review.render_markdown(data), end="")
+    return 1 if data["invalid_records"] else 0
+
+
 def _cmd_review_handoffs(args: argparse.Namespace) -> int:
     from . import review_broker
 
@@ -421,6 +436,16 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--to", dest="date_to", help="last decision_date (YYYY-MM-DD)")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=_cmd_review_broker_summary)
+    q = review_sub.add_parser("weekly", help="weekly review: decisions, executions and outcomes kept apart")
+    q.add_argument("--mode", choices=("trade",), default="trade")
+    q.add_argument("--from", dest="date_from", required=True, help="first New York date (YYYY-MM-DD), included")
+    q.add_argument("--to", dest="date_to", required=True, help="last New York date (YYYY-MM-DD), included")
+    q.add_argument("--as-of", help="report time, ISO 8601 with UTC offset (default: now); captures after it do not "
+                                      "count as coverage, and inputs saved after it are listed")
+    q.add_argument("--evidence", help="YAML with plan adherence, close dates or planned entries per record")
+    q.add_argument("--record", action="append", help="review only this record id (repeatable)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_cmd_review_weekly)
     q = review_sub.add_parser("handoffs", help="write CTS coach / replay / rule-experiment input files; runs nothing")
     q.add_argument("--out", help="parent folder (default: <state>/reviews/exports/handoffs)")
     q.add_argument("--from", dest="date_from")

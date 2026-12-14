@@ -167,6 +167,7 @@ Every key is **optional** at install time (`distribution.yaml` marks them `requi
 | `/portfolio-risk-check` | Manual | Exposure, concentration, portfolio heat, open-thesis validity. |
 | `/trade-journal` | Manual | Structures trade notes into journal entries with thesis / invalidation / risk record. |
 | `/trade-ticket` | Manual | Captures a candidate as a JSON-Schema-validated trade ticket with an explicit human approval gate (`DRAFT` / `REVIEW_READY` / `APPROVED` / `REJECTED` / `EXPIRED`). Ticket output only — **never executes orders**. Persistence is operator-confirmed (`HERMES_TRADE_TICKET_DIR`, suggested save basename `<ticket_id>.ticket.yaml`); optional `journal_bridge` block hands off APPROVED tickets to `trader-memory-core`. See `schemas/trade-ticket.schema.json` and `docs/04-skill-integration-strategy.md` "Trade ticket primitive" / "Ticket persistence and journal bridge". |
+| `/weekly-trade-review` | Manual | Weekly decisions (including passes), fills and closed-trade outcomes kept apart; win rate and mean R only from closed trades with a recorded R. Reads `hermes-trading review weekly --mode trade`. |
 | `/weekly-portfolio-review` | Saturday 09:00 PT | Long-term holdings, dividends, allocation drift, forced-review triggers. |
 | `/portfolio-holdings-review` | Manual | Offline allocation review of a local holdings CSV or a saved Alpaca positions JSON; no credentials. You supply the source timestamp. |
 | `/monthly-performance-review` | First of month 09:00 PT | Process review, signal postmortem, next-month operating rules. |
