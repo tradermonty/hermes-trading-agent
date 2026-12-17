@@ -590,7 +590,24 @@ def routes(app: web.Application) -> None:
 
     app["make_journal"] = make_journal
 
+    def unanswered() -> list[dict]:
+        """The user's messages after the last reply, if the newest is under 15 minutes old (a restart cut the turn)."""
+        msgs = chat.state["messages"]
+        tail = []
+        for m in reversed(msgs):
+            if m["role"] != "user":
+                break
+            tail.insert(0, m)
+        return tail if tail and time.time() - tail[-1]["at"] < 900 else []
+
     async def start_tasks(app_: web.Application) -> None:
+        import attachments
+        for m in unanswered():
+            ask = m["text"] or ("添付を見てください。" if i18n.lang() != "en" else "Please look at the attachment.")
+            if m.get("files"):
+                ask += "\n\n" + attachments.for_model([f["id"] for f in m["files"]])
+            log.info("answering a message left unanswered by a restart")
+            spawn(queued(ask))
         app_["task_loop"] = asyncio.ensure_future(run_tasks(app_))
         app_["skill_loop"] = asyncio.ensure_future(report_skills(app_))
 
