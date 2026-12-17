@@ -139,7 +139,13 @@ def _last_line(work: Path) -> str:
             lines = [ln.strip() for ln in f.read().decode("utf-8", "replace").splitlines() if ln.strip()]
     except OSError:
         return ""
-    return redact(lines[-1])[:120] if lines else ""
+    if not lines:
+        return ""
+    line = redact(lines[-1])
+    for k in KEYS:  # the key values themselves, in whatever form a script printed them
+        if len(os.environ.get(k, "")) >= 8:
+            line = line.replace(os.environ[k], "***")
+    return line[:120]
 
 
 def finished_unreported() -> list[str]:
