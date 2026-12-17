@@ -225,12 +225,11 @@ body.nocompose .composer{display:none}
   </section>
   <section id="chat" class="on">
     <div class="chips">
-      <button data-q="今週の見送りで、ルールどおりだったか一緒に見てほしい">見送りの振り返り</button>
-      <button data-q="集中度が上限を超えている銘柄について、確認すべきことを整理して">集中度を整理</button>
-      <button data-q="期限の来ている持ち越しの質問に答えたい">持ち越しの質問</button>
-      <button id="askMe">AI から問いかけてもらう</button>
       <button data-r="pre">寄り付き前メモ</button>
       <button data-r="post">引け後メモ</button>
+      <button data-q="先週のまとめの「来週への問い」について、一緒に考えたい">先週の問いの続き</button>
+      <button data-q="前に調べた銘柄で、その後どうなったか確かめたいものを挙げて">前の調査のその後</button>
+      <button id="askMe">AI から問いかけてもらう</button>
     </div>
     <div class="pushbar" id="pushBar"></div>
     <div id="chatLog" class="chatlog"></div>
@@ -243,7 +242,6 @@ body.nocompose .composer{display:none}
     <div class="card"><h2>相場メモ</h2><div id="mNote" class="spin">読み込み中…</div></div>
     <div class="card"><h2>相場の数字</h2><div id="mQuotes" class="spin">読み込み中…</div></div>
     <div class="card"><h2>ニュース</h2><div id="mNews" class="spin">読み込み中…</div></div>
-    <div class="card"><h2>記録のデータ</h2><div id="todayData" class="muted"></div></div>
   </section>
 
   <section id="journal">
@@ -287,12 +285,10 @@ body.nocompose .composer{display:none}
 const $ = s => document.querySelector(s);
 let LANG = "ja";
 const EN = {
-"今週の見送りで、ルールどおりだったか一緒に見てほしい": "Help me check whether this week's passes followed my rules.",
-"見送りの振り返り": "Review passes",
-"集中度が上限を超えている銘柄について、確認すべきことを整理して": "Help me sort out what to check for positions over the concentration cap.",
-"集中度を整理": "Concentration",
-"期限の来ている持ち越しの質問に答えたい": "I want to answer the follow-up questions that are due.",
-"持ち越しの質問": "Follow-ups",
+"先週のまとめの「来週への問い」について、一緒に考えたい": "Let's think through the questions for this week from last week's summary.",
+"先週の問いの続き": "Last week's questions",
+"前に調べた銘柄で、その後どうなったか確かめたいものを挙げて": "Which stocks I researched before are worth checking again now?",
+"前の調査のその後": "Since my last research",
 "AI から問いかけてもらう": "Ask me a question",
 "寄り付き前メモ": "Pre-market note",
 "引け後メモ": "After-close note",
@@ -619,7 +615,6 @@ async function loadToday() {
       <dt>${t("局面")}</dt><dd>${esc(t(PHASE[s.phase] || "") || s.phase || "-")}</dd>
       <dt>${t("直近の終了セッション")}</dt><dd>${esc(last)}</dd>
       <dt>${t("取得元")}</dt><dd class="muted">${esc(s.provider || "-")}</dd></dl>`;
-    $("#todayData").innerHTML = esc(d.data);
   } catch (e) { $("#todayBody").textContent = t("読み込めませんでした: ") + e.message; }
 }
 
