@@ -32,7 +32,7 @@ def _row(r) -> dict:
     due = datetime.fromisoformat(r[2])
     return {"id": r[0], "due_et": due.strftime("%Y-%m-%d %H:%M"),
             "due_pt": due.astimezone(LA).strftime("%Y-%m-%d %H:%M"),
-            "weekday_ja": "月火水木金土日"[due.weekday()], "wait_for_results_of": r[3] or "",
+            "weekday_ja": "月火水木金土日"[due.astimezone(LA).weekday()], "wait_for_results_of": r[3] or "",
             "request": r[4], "status": r[5]}
 
 
@@ -87,7 +87,32 @@ def postpone(task_id: int) -> None:
     with market.db() as c:
         r = c.execute("SELECT due FROM tasks WHERE id=?", (task_id,)).fetchone()
         due = datetime.fromisoformat(r[0]) + timedelta(minutes=RETRY_MINUTES)
-        c.execute("UPDATE tasks SET due=?, tries=tries+1 WHERE id=?", (due.isoformat(), task_id))
+        c.execute("UPDATE tasks SET due=?, tries=tries+1 WHERE id=? AND status='pending'", (due.isoformat(), task_id))
+
+
+def claim(task_id: int) -> bool:
+    """pending → running, only if nobody cancelled it meanwhile."""
+    with market.db() as c:
+        return c.execute("UPDATE tasks SET status='running' WHERE id=? AND status='pending'", (task_id,)).rowcount == 1
+
+
+def retry(task_id: int) -> None:
+    """A run that failed: try again later, up to MAX_TRIES, then mark it failed."""
+    with market.db() as c:
+        r = c.execute("SELECT due, tries FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if r[1] + 1 >= MAX_TRIES:
+            c.execute("UPDATE tasks SET status='failed', ran_at=? WHERE id=? AND status='running'", (time.time(), task_id))
+            return
+        due = max(datetime.fromisoformat(r[0]), datetime.now(market.NY)) + timedelta(minutes=RETRY_MINUTES)
+        c.execute("UPDATE tasks SET status='pending', due=?, tries=tries+1 WHERE id=? AND status='running'",
+                  (due.isoformat(), task_id))
+
+
+def recover() -> None:
+    """At startup: a task left running by a restart has not finished; run it again."""
+    setup()
+    with market.db() as c:
+        c.execute("UPDATE tasks SET status='pending' WHERE status='running'")
 
 
 def finish(task_id: int, status: str = "done") -> None:

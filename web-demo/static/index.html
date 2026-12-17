@@ -382,6 +382,7 @@ const EN = {
 "貼り付けた画像": "Pasted image",
 "貼り付けたテキスト": "Pasted text",
 "破棄": "Discard",
+"保存しています…": "Saving…",
 "銘柄、セットアップ、理由、エントリーしなかった理由を入力してください。": "Enter the ticker, setup, rationale and why you did not enter.",
 "銘柄、セットアップ、理由を入力してください。": "Enter the ticker, setup and rationale.",
 "{d} {t} ({day}) を保存します。保存した記録は書き換えられません。": "Save {d} {t} ({day})? Saved records cannot be changed.",
@@ -737,6 +738,7 @@ function drawDraft(d) {
     <div style="margin-top:6px">${esc(d.rationale)}</div>
     ${d.skip_reason ? `<div class="muted">${t("見送り理由: ")}${esc(d.skip_reason)}</div>` : ""}`;
   if (d.status === "saved") return body + `<div class="msg ok">${t("保存しました: ")}${esc(d.record_id || "")}</div>`;
+  if (d.status === "saving") return body + `<div class="muted" style="margin-top:8px">${t("保存しています…")}</div>`;
   if (d.status === "discarded") return body + `<div class="muted" style="margin-top:8px">${t("この下書きは破棄しました。")}</div>`;
   return body + `<div class="muted" style="margin-top:8px">${t("保存すると記録になり、あとから書き換えられません。違うところがあれば、チャットで直し方を伝えてください。")}</div>
     <div class="row"><button class="save" data-draft="${d.id}" data-act="save">${t("記録として保存")}</button><button data-draft="${d.id}" data-act="discard">${t("破棄")}</button></div>`;
@@ -828,8 +830,8 @@ function drawChart(d) {
   });
   const long = t1 - t0 > 400 * 864e5;
   const md = s => long ? s.slice(0, 7).replace("-", "/") : s.slice(5).replace("-", "/");
-  g += `<text x="${L}" y="${H - 6}" font-size="10" fill="#8b98b8">${md(ser[0].points[0][0])}</text>`;
-  g += `<text x="${W - R}" y="${H - 6}" font-size="10" fill="#8b98b8" text-anchor="end">${md(ser[0].points.at(-1)[0])}</text>`;
+  g += `<text x="${L}" y="${H - 6}" font-size="10" fill="#8b98b8">${esc(md(ser[0].points[0][0]))}</text>`;
+  g += `<text x="${W - R}" y="${H - 6}" font-size="10" fill="#8b98b8" text-anchor="end">${esc(md(ser[0].points.at(-1)[0]))}</text>`;
   const legend = ser.map((s, i) => {
     const a = s.points[0][1], b = s.points.at(-1)[1], ch = (b / a - 1) * 100;
     return `<span><i style="background:${COLORS[i]}"></i>${esc(s.symbol)}${s.name ? " " + esc(s.name) : ""} ${rel ? "" : esc(fmt(b)) + " "}<b class="${ch >= 0 ? "up" : "down"}">${ch >= 0 ? "+" : ""}${ch.toFixed(1)}%</b></span>`;

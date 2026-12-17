@@ -6,6 +6,7 @@ Sector SPDRs start in December 1998, so periods before that are not available fo
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -28,6 +29,7 @@ EPISODES = {
     "2020 コロナショック": ("2020-02-19", "2020-03-23"),
     "2022 利上げ局面の下落": ("2022-01-03", "2022-10-12"),
 }
+SYMBOL_DEADLINE = 45  # seconds for one symbol's history, cold
 NAMES = {"^GSPC": "S&P 500", "^IXIC": "ナスダック総合", "^TNX": "米10年債利回り", "^VIX": "VIX",
          "XLU": "公益", "XLK": "テクノロジー", "XLF": "金融", "XLE": "エネルギー", "XLV": "ヘルスケア",
          "XLP": "生活必需品", "XLY": "一般消費財", "XLI": "資本財", "XLB": "素材", "XLRE": "不動産",
@@ -90,14 +92,30 @@ def summarise(rows: list[tuple[str, float]], start: str, end: str, rate: bool = 
     return out
 
 
+async def _all_closes(symbols: list[str]) -> dict[str, list | Exception]:
+    """Closes for each symbol, three at a time, each within SYMBOL_DEADLINE seconds."""
+    sem = asyncio.Semaphore(3)
+
+    async def one(s: aiohttp.ClientSession, sym: str) -> list | Exception:
+        async with sem:
+            try:
+                return await asyncio.wait_for(closes(s, sym), SYMBOL_DEADLINE)
+            except Exception as e:  # noqa: BLE001 - reported per symbol
+                return e
+
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)) as s:
+        got = await asyncio.gather(*(one(s, x) for x in symbols))
+    return dict(zip(symbols, got))
+
+
 async def compare(symbols: list[str], start: str, end: str) -> dict:
     out = {"period": {"from": start, "to": end}, "series": {}, "missing": []}
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)) as s:
+    fetched = await _all_closes(symbols)
+    if True:
         for sym in symbols:
-            try:
-                rows = await closes(s, sym)
-            except Exception as e:  # noqa: BLE001
-                out["missing"].append(f"{sym}: {type(e).__name__}")
+            rows = fetched[sym]
+            if isinstance(rows, Exception):
+                out["missing"].append(f"{sym}: {type(rows).__name__}")
                 continue
             got = summarise(rows, start, end, rate=sym in ("^TNX", "^FVX", "^TYX", "^IRX"))
             if got is None:
@@ -134,12 +152,11 @@ def resolve(period: str = "", start: str = "", end: str = "", episode: str = "")
 async def chart(symbols: list[str], start: str, end: str, points: int = 260) -> dict:
     """Daily closes for a chart, thinned to about `points` per series."""
     out = {"from": start, "to": end, "series": []}
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)) as s:
+    fetched = await _all_closes(symbols)
+    if True:
         for sym in symbols:
-            try:
-                rows = [r for r in await closes(s, sym) if start <= r[0] <= end]
-            except Exception:  # noqa: BLE001
-                rows = []
+            got = fetched[sym]
+            rows = [] if isinstance(got, Exception) else [r for r in got if start <= r[0] <= end]
             if len(rows) < 2:
                 continue
             step = max(1, -(-len(rows) // points))

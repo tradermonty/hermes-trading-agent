@@ -218,7 +218,7 @@ async def refresh_calendar() -> int:
                     elif "census.gov" in u:
                         found += parse_census(t)
             except Exception as e:  # noqa: BLE001
-                log.warning("official schedules unavailable: %s", e)
+                log.warning("official schedules unavailable: %s", type(e).__name__)
         try:
             async with s.get("https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm", headers=market.UA) as r:
                 found += parse_fomc(await r.text())
@@ -251,7 +251,7 @@ async def update_from_fmp() -> int:
         try:
             rows = await fmp.macro(s, today - timedelta(10), today + timedelta(21))
         except Exception as e:  # noqa: BLE001
-            log.warning("FMP calendar unavailable: %s", e)
+            log.warning("FMP calendar unavailable: %s", e if type(e) is RuntimeError else type(e).__name__)
             rows = []
         with market.db() as c:
             for e in rows:
@@ -269,7 +269,7 @@ async def update_from_fmp() -> int:
         try:
             er = await fmp.earnings(s, today - timedelta(7), today + timedelta(14))
         except Exception as e:  # noqa: BLE001
-            log.warning("FMP earnings unavailable: %s", e)
+            log.warning("FMP earnings unavailable: %s", e if type(e) is RuntimeError else type(e).__name__)
             er = {}
         with market.db() as c:
             for row in c.execute("SELECT key,name,day FROM events WHERE kind='earnings'").fetchall():

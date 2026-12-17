@@ -155,7 +155,20 @@ def _forbidden() -> list[re.Pattern]:
             out += [re.compile(p, re.I) for p, _ in ast.literal_eval(node.value)]
     if not out:
         raise SystemExit("forbidden-phrase list not found")
-    return out
+    return out + [re.compile(p, re.I) for p in DIRECT_ORDERS]
+
+
+# Plain instructions to trade, which the repository's list (written for reports) does not cover.
+DIRECT_ORDERS = [
+    r"\byou (?:should|must|need to|ought to|have to)\s+(?:now\s+)?(?:buy|sell|short|dump|add to|trim|exit|load up on)\b",
+    r"(?:^|[.!?]\s+|\n)\s*(?:buy|sell|short|dump)\s+(?:all\s+(?:of\s+)?)?(?:your\s+)?(?:shares\s+of\s+)?\$?[A-Z]{1,5}\b",
+    r"(?:^|[.!?]\s+|\n)\s*(?:buy|sell|short)\s+(?:it|them|now|today|immediately)\b",
+    r"\bgo ahead and (?:buy|sell|short)\b",
+    r"(?:買って|売って|購入して|売却して|買い増して|損切りして|手放して|空売りして)(?:ください|下さい|おきましょう|おくべき|しまいましょう)",
+    r"(?:買う|売る|購入する|売却する|買い増す|損切りする)べき(?:です|だ|でしょう)",
+    r"(?:買い|売り)(?:です|ましょう)[。！!]",
+    r"(?:今すぐ|すぐに)(?:買|売)",
+]
 
 
 FORBIDDEN = _forbidden()
@@ -304,7 +317,8 @@ class Chat:
     def _blocked(text: str) -> bool:
         return any(p.search(text) for p in FORBIDDEN)
 
-    async def turn(self, app: web.Application, text: str, origin: str) -> None:
+    async def turn(self, app: web.Application, text: str, origin: str) -> bool:
+        """One reply. True when the model answered; False when the user got the failure or blocked message."""
         self.busy, self.step, self.partial = True, "考えています", ""
         try:
             reply = await self._ask(app["http"], text)
@@ -332,6 +346,7 @@ class Chat:
         if origin in NOTIFY and reply not in CANNED:
             asyncio.get_running_loop().run_in_executor(
                 None, _notify, *(NOTIFY_EN if i18n.lang() == "en" else NOTIFY)[origin])
+        return reply not in CANNED
 
     def view(self) -> dict:
         return {"messages": self.state["messages"][-60:], "busy": self.busy, "step": self.step,
@@ -373,6 +388,8 @@ def routes(app: web.Application) -> None:
             raise web.HTTPBadRequest()
         if chat.busy:
             raise web.HTTPConflict()
+        import links
+        links.remember(text)
         chat.add("user", text, files=[{"id": f["id"], "name": f["name"], "kind": f["kind"]} for f in files])
         ask = text or ("添付を見てください。" if i18n.lang() != "en" else "Please look at the attachment.")
         if files:
@@ -433,7 +450,7 @@ def routes(app: web.Application) -> None:
 
     async def run_tasks(app_: web.Application) -> None:
         import tasks
-        tasks.setup()
+        tasks.recover()
         while True:
             await asyncio.sleep(TASK_CHECK)
             try:
@@ -445,12 +462,16 @@ def routes(app: web.Application) -> None:
                                 tasks.postpone(t["id"])
                                 continue
                             waited = "決算の実績は、待っている間に FMP のデータに出ませんでした。出ていないことをはっきり伝え、分かる範囲でまとめてください。"
-                    tasks.finish(t["id"], "running")
+                    if not tasks.claim(t["id"]):
+                        continue  # cancelled while we were checking results
                     await wait_idle()
                     chat.busy = True
                     created = datetime.fromisoformat(t["due_et"]).strftime("%m/%d")
-                    await chat.turn(app_, TASK.format(created=created, request=t["request"], waited=waited), "task")
-                    tasks.finish(t["id"], "done")
+                    ok = await chat.turn(app_, TASK.format(created=created, request=t["request"], waited=waited), "task")
+                    if ok:
+                        tasks.finish(t["id"], "done")
+                    else:
+                        tasks.retry(t["id"])
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - keep the loop alive
@@ -462,8 +483,9 @@ def routes(app: web.Application) -> None:
             except Exception:  # noqa: BLE001
                 log.exception("journal failed")
 
-    async def make_journal(app_: web.Application, day: str) -> str | None:
-        """Write the day's journal from that day's chat (New York date). None when there was no chat."""
+    async def make_journal(app_: web.Application, day: str) -> str | None | bool:
+        """Write the day's journal from that day's chat (New York date).
+        Returns the text, None when there was no chat that day, or False when writing failed."""
         import journal
         en = i18n.lang() == "en"
         me, you = ("User", "You") if en else ("本人", "あなた")
@@ -483,7 +505,7 @@ def routes(app: web.Application) -> None:
         text = (await chat.quick(app_["http"], prompt, "You write short trading diaries." if en else "短い日記を書く係です。")).strip()
         if not text or Chat._blocked(text) or Chat._garbled(text, JOURNAL_MAX):
             log.warning("journal for %s not written: %s", day, text[:200])
-            return None
+            return False
         journal.write_journal(day, text, "en" if en else "ja")
         return text
 
@@ -491,13 +513,18 @@ def routes(app: web.Application) -> None:
         import journal
         now = datetime.now(NY)
         day = now.date().isoformat()
-        if now.hour < JOURNAL_HOUR or app_.get("journal_tried") == day:
+        if now.hour < JOURNAL_HOUR:
             return
         at = journal.written_at(day)
         if at and datetime.fromtimestamp(at, NY).hour >= JOURNAL_HOUR:
             return
-        app_["journal_tried"] = day  # one automatic attempt a day; the button can retry
-        await make_journal(app_, day)
+        tries = app_.setdefault("journal_tries", {})
+        n, after = tries.get(day, (0, 0.0))
+        if n >= 3 or time.time() < after:
+            return
+        result = await make_journal(app_, day)
+        if result is False:  # the model failed: try again in an hour
+            tries[day] = (n + 1, time.time() + 3600)
 
     app["make_journal"] = make_journal
 

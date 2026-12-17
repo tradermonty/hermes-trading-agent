@@ -149,7 +149,8 @@ async def eod(s: aiohttp.ClientSession, sym: str, start: str = "1990-01-01") -> 
     to = date.today()
     for _ in range(6):
         rows = await get(s, "historical-price-eod/light", symbol=sym, **{"from": start, "to": to.isoformat()})
-        rows = [r for r in rows if isinstance(r, dict) and r.get("price") is not None] if isinstance(rows, list) else []
+        rows = [r for r in rows if isinstance(r, dict) and r.get("price") is not None
+                and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(r.get("date", "")))] if isinstance(rows, list) else []
         if not rows:
             break
         got.update({r["date"]: float(r["price"]) for r in rows})

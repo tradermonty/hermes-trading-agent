@@ -76,6 +76,17 @@ def mark_draft(did: int, status: str, record_id: str = "") -> bool:
     return n == 1
 
 
+def finish_draft(did: int, record_id: str) -> None:
+    with _db() as c:
+        c.execute("UPDATE record_drafts SET status='saved', record_id=? WHERE id=? AND status='saving'", (record_id, did))
+
+
+def reopen_draft(did: int) -> None:
+    """A save that failed: the draft can be saved again."""
+    with _db() as c:
+        c.execute("UPDATE record_drafts SET status='draft' WHERE id=? AND status='saving'", (did,))
+
+
 def write_journal(day: str, text: str, lang: str) -> None:
     with _db() as c:
         c.execute("INSERT OR REPLACE INTO journal VALUES (?, ?, ?, ?)", (day, text, lang, time.time()))

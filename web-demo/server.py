@@ -138,11 +138,18 @@ async def api_draft(req: web.Request) -> web.Response:
     if action == "discard":
         journal.mark_draft(did, "discarded")
     elif action == "save":
+        if not journal.mark_draft(did, "saving"):
+            return web.json_response(journal.load_draft(did), status=409)
         fields = {k: d[k] for k in ("ticker", "decision", "decision_date", "setup", "rationale", "skip_reason")}
-        resp = await _save_record(fields)
+        try:
+            resp = await _save_record(fields)
+        except BaseException:
+            journal.reopen_draft(did)
+            raise
         if resp.status != 200:
+            journal.reopen_draft(did)
             return resp
-        journal.mark_draft(did, "saved", json.loads(resp.body).get("record_id", ""))
+        journal.finish_draft(did, json.loads(resp.body).get("record_id", ""))
     else:
         return _error("action must be save or discard", 400)
     return web.json_response(journal.load_draft(did))
@@ -156,7 +163,7 @@ async def api_journal(req: web.Request) -> web.Response:
             return _error("chat is off", 400)
         day = datetime.now(NY).date().isoformat()
         text = await req.app["make_journal"](req.app, day)
-        if text is None:
+        if not text:
             return web.json_response({"made": False, "journals": journal.journals()})
     return web.json_response({"made": req.method == "POST", "journals": journal.journals()})
 
@@ -199,6 +206,8 @@ async def api_attach(req: web.Request) -> web.Response:
         return web.json_response(await attachments.add(http, name, mime, data=data))
     except attachments.AttachError as e:
         return _error(str(e), 400)
+    except TimeoutError:
+        return _error("読み込みに時間がかかりすぎました。小さいファイルで試してください。", 400)
     finally:
         if own:
             await http.close()
@@ -499,6 +508,10 @@ def make_app() -> web.Application:
 
 async def _main() -> None:
     logging.basicConfig(level=logging.INFO)
+    import redact
+    redact.install()
+    import events
+    events.setup()  # schema migrations run whether or not FMP is configured
     await ensure_demo()
     runner = web.AppRunner(make_app())
     await runner.setup()

@@ -6,6 +6,7 @@ and pasted text is kept as is. Files stay in RUN/attachments on this machine.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -25,6 +26,8 @@ OPENCODE = "https://opencode.ai/inference/openai/v1/chat/completions"
 MAX_BYTES = 10 * 1024 * 1024
 MAX_TEXT = 20000  # characters of one attachment given to the model
 MAX_PAGES = 60
+MAX_PIXELS = 40_000_000
+MAX_PDF_TEXT = 400_000  # characters taken from one PDF
 SCHEMA = """CREATE TABLE IF NOT EXISTS attachments (id INTEGER PRIMARY KEY, created REAL, name TEXT, kind TEXT,
                                                        file TEXT, text TEXT, note TEXT);"""
 READ_IMAGE = """Describe this image for someone who cannot see it, so they can discuss it. Write plain text, no preamble.
@@ -65,13 +68,16 @@ def _jpeg(data: bytes) -> bytes:
     """Any image the browser sends, re-encoded as a JPEG of at most 2000 px (this also drops anything hidden in it)."""
     from PIL import Image, UnidentifiedImageError
 
+    Image.MAX_IMAGE_PIXELS = MAX_PIXELS
     try:
-        im = Image.open(io.BytesIO(data))
+        im = Image.open(io.BytesIO(data))  # reads the header only
+        if im.width * im.height > MAX_PIXELS:
+            raise AttachError("画像が大きすぎます。")
         im.load()
-    except (UnidentifiedImageError, OSError):
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise AttachError("画像が大きすぎます。") from None
+    except (UnidentifiedImageError, OSError, ValueError):
         raise AttachError("画像として読めませんでした。PNG か JPEG で送ってください。") from None
-    if im.width * im.height > 60_000_000:
-        raise AttachError("画像が大きすぎます。")
     im.thumbnail((2000, 2000))
     out = io.BytesIO()
     im.convert("RGB").save(out, "JPEG", quality=88)
@@ -107,9 +113,14 @@ def _read_pdf(data: bytes) -> tuple[str, str]:
         r = PdfReader(io.BytesIO(data))
         if r.is_encrypted:
             raise AttachError("パスワード付きの PDF は読めません。")
-        pages = r.pages[:MAX_PAGES]
-        parts = [f"[p.{i + 1}]\n{(p.extract_text() or '').strip()}" for i, p in enumerate(pages)]
-    except PdfReadError:
+        parts, size = [], 0
+        for i, page in enumerate(r.pages[:MAX_PAGES]):
+            t = (page.extract_text() or "").strip()
+            parts.append(f"[p.{i + 1}]\n{t}")
+            size += len(t)
+            if size > MAX_PDF_TEXT:
+                break
+    except (PdfReadError, ValueError, RecursionError):
         raise AttachError("PDF として読めませんでした。") from None
     text = "\n\n".join(parts)
     note = f"{len(r.pages)} ページ" + (f"（最初の {MAX_PAGES} ページだけ）" if len(r.pages) > MAX_PAGES else "")
@@ -137,11 +148,11 @@ async def add(http: aiohttp.ClientSession, name: str, mime: str, data: bytes | N
             raise AttachError("ファイルが大きすぎます（10MB まで）。")
         if mime.startswith("image/"):
             kind, ext = "image", ".jpg"
-            body = _jpeg(data)
+            body = await asyncio.wait_for(asyncio.to_thread(_jpeg, data), 30)
             content, note = await _read_image(http, body), "画像"
         elif mime == "application/pdf" or data[:5] == b"%PDF-":
             kind, ext, body = "pdf", ".pdf", data
-            content, note = _read_pdf(data)
+            content, note = await asyncio.wait_for(asyncio.to_thread(_read_pdf, data), 60)
         elif mime.startswith("text/") or name.lower().endswith((".md", ".txt", ".csv")):
             try:
                 return await add(http, name, "text/plain", text=data.decode("utf-8"))
