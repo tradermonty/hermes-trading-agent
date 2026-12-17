@@ -1,0 +1,1219 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0f1b2d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Monty Trading Research">
+<title>Monty Trading Research</title>
+<link rel="icon" href="/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest?v=3">
+<style>
+:root{color-scheme:dark;--bg:#0f1b2d;--card:#16243a;--line:#2a3c55;--ink:#e8eef7;--sub:#9fb1c9;--accent:#4f8cff;--ok:#7ee0a1;--warn:#ffc56b;--bad:#ff7b72}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;-webkit-tap-highlight-color:transparent}
+header{position:sticky;top:0;z-index:2;background:var(--bg);padding:max(10px,env(safe-area-inset-top)) 16px 8px;border-bottom:1px solid var(--line)}
+header h1{font-size:18px;margin:0}
+.banner{font-size:12px;color:var(--warn);margin-top:2px}
+main{max-width:720px;margin:auto;padding:12px 14px calc(150px + env(safe-area-inset-bottom))}
+body.nocompose main{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+nav{position:fixed;bottom:0;left:0;right:0;z-index:3;display:flex;justify-content:space-around;background:var(--bg);padding:6px 18px calc(6px + env(safe-area-inset-bottom))}
+nav button{flex:0 0 76px;height:50px;color:var(--sub);background:none;border:0;border-radius:25px;display:flex;align-items:center;justify-content:center}
+nav button svg{display:block}
+nav button img{width:30px;height:30px;border-radius:50%;opacity:.75}
+nav button.on{color:var(--ink);background:#1e2c44}
+nav button.on img{opacity:1}
+.subnav{display:none;position:sticky;top:52px;z-index:2;background:var(--bg);padding:4px 0 10px;gap:6px}
+body.review .subnav{display:flex}
+.subnav button{flex:1;font:inherit;font-size:14px;padding:7px 0;border-radius:999px;border:1px solid var(--line);background:none;color:var(--sub)}
+.subnav button.on{background:#2563d4;border-color:#2563d4;color:#fff}
+section{display:none}
+section.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px}
+.card h2{font-size:16px;margin:0 0 8px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:15px}
+.kv dt{color:var(--sub)}
+.kv dd{margin:0}
+.pill{display:inline-block;padding:1px 10px;border-radius:999px;font-size:13px;font-weight:700;background:#24364f}
+.pill.enter{background:#1f4d3a;color:var(--ok)}
+.pill.pass{background:#4d3a1f;color:var(--warn)}
+.pill.wait{background:#2b2f4d;color:#b8c1ff}
+.draft{margin:8px -4px 6px;white-space:normal;background:#0f1626;border:1px dashed var(--line);border-radius:12px;padding:12px}
+.draft .dh{font-size:13px;color:var(--sub);margin-bottom:6px}
+.draft .row{display:flex;gap:8px;margin-top:10px}
+.draft .row button{flex:1;height:40px;border-radius:10px;border:1px solid var(--line);background:#17203a;color:var(--ink);font-size:15px}
+.draft .row button.save{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
+.jday{padding:10px 0;border-bottom:1px solid var(--line);white-space:pre-wrap;line-height:1.6}
+.jday b{display:block;margin-bottom:2px}
+.wkintro{margin:2px 2px 10px}
+.card details{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.card summary{color:var(--sub);font-size:14px;cursor:pointer;min-height:32px;display:flex;align-items:center}
+.wkrec{padding:8px 0;border-bottom:1px solid var(--line)}
+.wkmake{margin-top:10px;font:inherit;font-size:14px;padding:9px 14px;border-radius:12px;border:1px solid var(--accent);background:none;color:var(--accent)}
+.muted{color:var(--sub);font-size:14px}
+label{display:block;font-size:14px;color:var(--sub);margin:10px 0 4px}
+input,select,textarea{width:100%;font:inherit;color:inherit;background:#0f1b2d;border:1px solid var(--line);border-radius:12px;padding:10px}
+textarea{min-height:84px}
+.row{display:flex;gap:8px}
+.row>*{flex:1;min-width:0}
+input[type=date]{-webkit-appearance:none;appearance:none;min-width:0;box-sizing:border-box;display:block;min-height:44px}
+.seg{display:flex;background:#0f1b2d;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.seg button{flex:1;font:inherit;font-size:15px;padding:9px 0;border:0;background:none;color:var(--sub)}
+.seg button.on{background:var(--accent);color:#fff;font-weight:700}
+.btn{display:block;width:100%;margin-top:14px;font:inherit;font-weight:700;padding:12px;border:0;border-radius:14px;background:var(--accent);color:#fff}
+.btn.ghost{background:none;border:1px solid var(--line);color:var(--ink)}
+.btn:disabled{opacity:.5}
+.small-btns{display:flex;gap:6px;margin-top:10px}
+.small-btns button{flex:1;font:inherit;font-size:13px;padding:8px 0;border-radius:10px;border:1px solid var(--line);background:none;color:var(--ink)}
+.md{font-size:15px;overflow-wrap:anywhere}
+.md h1{font-size:18px}.md h2{font-size:16px;margin-top:18px}.md h3{font-size:15px;margin-top:14px;color:var(--accent)}
+.md ul{padding-left:20px;margin:6px 0}
+.md code{background:#0b1524;padding:1px 5px;border-radius:6px;font-size:13px}
+.md table{border-collapse:collapse;font-size:13px;display:block;overflow-x:auto}
+.md td,.md th{border:1px solid var(--line);padding:4px 6px}
+.msg{margin-top:10px;font-size:14px}
+.msg.err{color:var(--bad)}
+.msg.ok{color:var(--ok)}
+.gate{border-left:4px solid var(--warn);padding:8px 12px;background:#1d2a3f;border-radius:8px;font-size:14px;margin-top:10px}
+.spin{color:var(--sub);font-size:14px}
+.qt{width:100%;border-collapse:collapse;font-size:14px}
+.qt td{padding:4px 2px;border-bottom:1px solid var(--line)}
+.qt td.n{text-align:right;font-variant-numeric:tabular-nums}
+.qt tr.g td{color:var(--sub);font-size:12px;padding-top:10px;border:0}
+.up{color:var(--ok)}.dn{color:var(--bad)}
+.news a{color:var(--ink);text-decoration:none}
+.news div{padding:7px 0;border-bottom:1px solid var(--line)}
+.news small{display:block;color:var(--sub);font-size:12px}
+nav button{position:relative}
+.env-hero{background:#0b1f4b;border-color:#24407e}
+.env-hero h2{font-size:19px;line-height:1.4;margin:4px 0 14px}
+.route{display:grid;grid-template-columns:repeat(4,1fr);position:relative;margin:26px 0 6px}
+.route::before{content:"";position:absolute;left:12.5%;right:12.5%;top:8px;height:3px;background:#3a4c86}
+.st{text-align:center;font-size:11.5px;color:#9fb1c9;position:relative;line-height:1.3}
+.st i{display:block;width:18px;height:18px;border-radius:50%;margin:0 auto 6px;background:#0b1f4b;border:3px solid #3a4c86;position:relative}
+.st.done{color:#fff}.st.done i{background:#fff;border-color:#fff}
+.st.now{color:#fff;font-weight:700}.st.now i{background:#e0115f;border-color:#e0115f;box-shadow:0 0 0 5px #e0115f44}
+.st .pin{position:absolute;top:-22px;left:50%;translate:-50%;background:#e0115f;color:#fff;font-size:10.5px;padding:1px 7px;border-radius:99px;white-space:nowrap}
+.qs{display:grid;gap:8px;margin-top:12px}
+.qs div{display:flex;gap:10px;align-items:center;background:#16306b;border-radius:10px;padding:8px 12px;font-size:14px}
+.qs i{flex:none;width:12px;height:12px;border-radius:50%}.qs small{display:block;color:#9fb1c9;font-size:12px}
+.t-good{background:#4cd29c}.t-warn{background:#f0b23a}.t-bad{background:#ff7a63}
+.kpis{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.kpi{background:#0f1b2d;border:1px solid var(--line);border-radius:12px;padding:10px}
+.kpi b{display:block;font-size:24px;font-variant-numeric:tabular-nums}.kpi small{color:var(--sub);font-size:12px;display:block;line-height:1.4}
+.ddots{display:flex;gap:2px;margin-top:6px}.ddots i{width:9px;height:9px;border-radius:50%;background:var(--bad)}
+.cond{list-style:none;padding:0;margin:0;display:grid;gap:6px;font-size:14px}
+.cond li::before{content:"×";display:inline-block;width:20px;color:var(--bad);font-weight:700}.cond li.ok::before{content:"○";color:var(--ok)}
+.sr{display:grid;grid-template-columns:6.5em 1fr 3.6em 1em;gap:8px;align-items:center;font-size:13px;padding:4px 0}
+.sr .bar{height:12px;background:#24364f;border-radius:3px;position:relative}.sr .bar b{display:block;height:100%;background:#9fb1c9;border-radius:3px}
+.sr .bar u{position:absolute;top:-2px;bottom:-2px;width:2px;background:#a999ff}
+.spark{width:100%;height:70px;display:block}
+.links a{color:var(--accent);font-size:13px;margin-right:12px}
+.ev{padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
+.ev .when{color:var(--sub);font-size:12px}.ev .res{color:var(--ink);font-size:13px;margin-top:3px;background:#0f1b2d;border-radius:8px;padding:6px 8px}
+.ev.past{opacity:.85}.ev.today{border-left:3px solid var(--accent);padding-left:8px}
+.imp{display:inline-block;min-width:18px;text-align:center;font-size:11px;font-weight:700;border-radius:5px;padding:0 4px;margin-right:4px}
+.imp.A{background:#ff7b72;color:#1b0b0b}.imp.B{background:#ffc56b;color:#1b140b}.imp.C{background:#33465f;color:var(--ink)}
+.calday{color:var(--sub);font-size:12px;margin-top:8px}
+nav button i.dot{position:absolute;top:6px;left:58%;width:9px;height:9px;border-radius:50%;background:var(--bad)}
+.chatlog{display:flex;flex-direction:column;gap:10px;padding-bottom:8px}
+.bubble{max-width:86%;padding:10px 13px;border-radius:18px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px}
+.bubble.agent{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-bottom-left-radius:6px}
+.bubble.user{align-self:flex-end;background:var(--accent);color:#fff;border-bottom-right-radius:6px}
+.bubble.hello{border-color:#4f6fa8}
+.bubble .tag{display:block;font-size:11px;color:var(--sub);margin-bottom:2px}
+.chart{margin:8px -4px 6px;white-space:normal}
+.chart svg{width:100%;height:auto;display:block;background:#0f1626;border-radius:10px}
+.chart .legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--sub);margin-top:4px}
+.chart .legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:4px;vertical-align:middle}
+.chart .up{color:#7bd88f;font-weight:600}.chart .down{color:#ff8a80;font-weight:600}
+.bubble.agent:has(.explain),.bubble.agent:has(.chart){width:86%;box-sizing:border-box}
+.explain{margin:8px -4px 6px;white-space:normal;background:#0f1626;border-radius:12px;padding:12px}
+.explain .xtitle{font-size:17px;font-weight:700;line-height:1.4;margin-bottom:10px}
+.explain .xp{background:#17203a;border:1px solid var(--line);border-left:4px solid var(--c);border-radius:10px;padding:8px 10px;text-align:center}
+.explain .xi{font-size:30px;line-height:1.2}
+.explain .xl{font-weight:700;font-size:14px;margin-top:2px}
+.explain .xt{font-size:12.5px;color:var(--sub);margin-top:3px;line-height:1.45}
+.explain .xsteps{display:flex;flex-direction:column;align-items:stretch}
+.explain .xarrow{color:#8b98b8;font-size:15px;line-height:1.1;padding-left:16px}
+.explain .xrow{display:flex;align-items:center;gap:10px;background:#17203a;border:1px solid var(--line);border-left:4px solid var(--c);border-radius:10px;padding:6px 10px}
+.explain .xrow .xi{font-size:26px;flex:none;width:34px;text-align:center}
+.explain .xrow .xl{margin-top:0}.explain .xrow .xt{margin-top:1px}
+.explain .xcompare{display:grid;gap:8px}.explain .xcompare.n2{grid-template-columns:1fr 1fr}.explain .xcompare.n3{grid-template-columns:1fr 1fr 1fr}
+.explain .xcycle{width:100%;max-width:260px;display:block;margin:0 auto}
+.explain .xlist{margin:8px 0 0;padding-left:20px;font-size:13px;line-height:1.5}
+.explain .xlist li{margin:3px 0}.explain .xlist li::marker{color:var(--c)}
+.explain .xbal{text-align:center}
+.explain .xbeam{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:6px 0;border-bottom:3px solid #8b98b8;transition:transform .3s}
+.explain .xpivot{color:#8b98b8;font-size:22px;line-height:1}
+.explain .xtilt{font-size:13px;color:var(--sub);margin-top:4px}
+.explain .xgauge{position:relative;padding-top:4px}
+.explain .xbar{display:flex;height:12px;border-radius:6px;overflow:hidden;position:relative;margin-top:22px}
+.explain .xbar span{flex:1;opacity:.75}
+.explain .xbar em{position:absolute;top:-4px;width:4px;height:20px;background:#fff;border-radius:2px;transform:translateX(-2px)}
+.explain .xmark{position:absolute;top:0;transform:translateX(-50%);font-size:12px;font-weight:700;white-space:nowrap}
+.explain .xzones{display:flex;margin-top:6px}.explain .xz{flex:1;text-align:center}
+.explain .xz .xi{font-size:22px}.explain .xz .xl{font-size:12px}
+.explain .xso{margin-top:10px;font-size:13.5px;line-height:1.5;background:#1b2540;border-radius:8px;padding:8px 10px}
+.step{align-self:flex-start;color:var(--sub);font-size:13px}
+#bgBar{position:absolute;left:16px;bottom:-14px;z-index:3;font-size:12px}
+#bgBar:empty{display:none}
+#bgBtn{font:inherit;font-size:12px;color:var(--sub);background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:2px 10px}
+.bgpop{position:absolute;left:0;top:28px;width:min(320px,80vw);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.4);font-size:13px;line-height:1.5}
+.bgrow{padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--line)}
+.bgrow code{display:block;margin-top:4px;font-size:11px;color:var(--sub);white-space:pre-wrap;word-break:break-all}
+.spinner{display:inline-block;width:8px;height:8px;margin-right:6px;border:2px solid var(--accent);border-right-color:transparent;border-radius:50%;animation:spin 1s linear infinite;vertical-align:-1px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.composer{position:fixed;left:12px;right:12px;bottom:calc(64px + env(safe-area-inset-bottom));z-index:3;max-width:696px;margin:auto;
+  display:flex;align-items:flex-end;gap:4px;padding:5px 6px;background:#1a2740;border:1px solid #33496b;border-radius:28px;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+body.nocompose .composer{display:none}
+.composer textarea{flex:1;width:100%;box-sizing:border-box;min-height:42px;height:42px;max-height:40vh;resize:none;padding:9px 6px;border:0;background:transparent;color:var(--ink);font:inherit;line-height:1.45;overflow-y:auto;outline:none}
+.composer .col{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0}
+.composer .ic{flex:none;width:42px;height:42px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink);display:flex;align-items:center;justify-content:center}
+.composer .ic:disabled{opacity:.4}
+.composer #chatSend{background:var(--accent);color:#fff}
+.composer #micBtn.rec{background:var(--bad);color:#fff}
+.files{display:flex;flex-wrap:wrap;gap:6px}
+.libtools{display:flex;gap:6px;overflow-x:auto;padding-bottom:8px}
+.libtools button{flex:none;font:inherit;font-size:13px;padding:5px 12px;border-radius:999px;border:1px solid var(--line);background:none;color:var(--sub)}
+.libtools button.on{background:#2563d4;border-color:#2563d4;color:#fff}
+#libQ{width:100%;box-sizing:border-box;margin-bottom:10px}
+.libitem{display:block;width:100%;text-align:left;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin-bottom:8px}
+.libitem .k{font-size:12px;color:var(--sub)}
+.libview{background:var(--card);border:1px solid var(--accent);border-radius:14px;padding:12px;margin:-4px 0 10px}
+.dl{display:flex;gap:8px;margin:8px 0}
+.dl a{flex:1;text-align:center;font-size:14px;padding:8px 0;border-radius:10px;border:1px solid var(--accent);color:var(--accent);text-decoration:none}
+.repcard{border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:8px}
+.repcard .rt{font-weight:700;margin-bottom:4px}
+.files:empty{display:none}
+.fchip{display:inline-flex;align-items:center;gap:6px;max-width:100%;background:#17203a;border:1px solid var(--line);border-radius:10px;padding:4px 8px;font-size:13px;color:var(--ink)}
+.fchip img{width:34px;height:34px;object-fit:cover;border-radius:6px}
+.fchip .fn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}
+.fchip .fs{color:var(--sub);font-size:12px}
+.fchip.err{border-color:var(--bad);color:var(--bad)}
+.fchip button{background:none;border:0;color:var(--sub);font-size:16px;padding:0 2px;height:auto}
+.bubble .files{margin-bottom:6px}
+.bubble.user .fchip{background:rgba(255,255,255,.15);border-color:rgba(255,255,255,.3);color:#fff;text-decoration:none}
+.bubble.user .fchip .fs{color:rgba(255,255,255,.8)}
+.bubble .fimg{display:block;max-width:220px;max-height:220px;border-radius:10px;margin-bottom:6px}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px}
+.langbtn{float:right;font:inherit;font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:none;color:var(--sub);margin-top:4px}
+.pushbar{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--sub);padding:4px 2px 8px}
+.pushbar button{flex:none;font:inherit;font-size:13px;padding:5px 12px;border-radius:999px;border:1px solid var(--accent);background:none;color:var(--accent)}
+.pushbar:empty{display:none}
+.chips button{flex:none;font:inherit;font-size:13px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:none;color:var(--ink)}
+</style>
+</head>
+<body class="nocompose">
+<header>
+  <h1>Monty Trading Research <button id="langBtn" class="langbtn">English</button></h1>
+  <div id="bgBar" title="裏で実行中"></div>
+</header>
+<main>
+  <div class="subnav" id="reviewNav">
+    <button data-sub="journal" class="on">振り返り</button><button data-sub="checks">チェック</button>
+  </div>
+  <section id="library">
+    <input id="libQ" type="search" placeholder="ライブラリを検索">
+    <div class="libtools" id="libKinds">
+      <button data-k="" class="on">すべて</button><button data-k="report">レポート</button><button data-k="run">スキル</button><button data-k="explainer">図解</button><button data-k="chart">チャート</button>
+    </div>
+    <div id="libList" class="spin">読み込み中…</div>
+  </section>
+  <section id="chat">
+    <div class="chips">
+      <button data-r="pre">寄り付き前メモ</button>
+      <button data-r="post">引け後メモ</button>
+      <button data-q="先週のまとめの「来週への問い」について、一緒に考えたい">先週の問いの続き</button>
+      <button data-q="前に調べた銘柄で、その後どうなったか確かめたいものを挙げて">前の調査のその後</button>
+      <button id="askMe">AI から問いかけてもらう</button>
+    </div>
+    <div class="pushbar" id="pushBar"></div>
+    <div id="chatLog" class="chatlog"></div>
+  </section>
+
+  <section id="today">
+    <div id="env"><div class="card spin">相場環境を読み込み中…</div></div>
+    <div class="card"><h2>今日のマーケット</h2><div id="todayBody" class="spin">読み込み中…</div></div>
+    <div class="card"><h2>経済指標と決算の予定</h2><div id="cal" class="spin">読み込み中…</div></div>
+    <div class="card"><h2>相場メモ</h2><div id="mNote" class="spin">読み込み中…</div></div>
+    <div class="card"><h2>相場の数字</h2><div id="mQuotes" class="spin">読み込み中…</div></div>
+    <div class="card"><h2>ニュース</h2><div id="mNews" class="spin">読み込み中…</div></div>
+  </section>
+
+  <section id="journal">
+    <div class="muted wkintro">チャットから自動でまとめています。毎日18時 ET 以降に日記、土曜の朝に週のまとめができます。</div>
+    <div id="wkList" class="spin">読み込み中…</div>
+  </section>
+
+  <section id="checks">
+    <div class="card">
+      <h2>集中度チェック</h2>
+      <label for="cap">1銘柄の上限 <span id="capVal">30</span>%</label>
+      <input id="cap" type="range" min="5" max="60" step="5" value="30">
+      <button class="btn" id="runCap">チェックする</button>
+      <div id="capBody" class="md" style="margin-top:12px"></div>
+    </div>
+    <div class="card">
+      <h2>Lab 実験結果の確認</h2>
+      <div class="muted">TraderMonty Lab の受け渡しファイルを検証し、差分を確認します。シミュレーションの結果で、将来の成績を示すものではありません。</div>
+      <div class="small-btns"><button id="labEn">サンプル (英語)</button><button id="labJa">サンプル (日本語)</button></div>
+      <label for="labJson">または JSON を貼り付け</label><textarea id="labJson" placeholder='{"format": "tradermonty-lab-handoff/v1", ...}'></textarea>
+      <button class="btn ghost" id="labPaste">貼り付けた内容を確認</button>
+      <div id="labBody" class="md" style="margin-top:12px"></div>
+    </div>
+  </section>
+</main>
+<div class="composer" id="composer">
+  <button class="ic" id="clipBtn" aria-label="ファイルを添付"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+  <input type="file" id="fileIn" accept="image/*,application/pdf,.pdf,.md,.txt,.csv,text/plain,text/markdown" multiple hidden>
+  <div class="col"><div class="files" id="pending"></div>
+  <textarea id="chatIn" rows="1" placeholder="相談したいこと"></textarea></div>
+  <button class="ic" id="micBtn" aria-label="音声で入力"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+  <button class="ic" id="chatSend" aria-label="送る"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+</div>
+<nav>
+  <button data-tab="chat" disabled aria-label="相談" title="相談"><img src="/favicon.png" alt=""></button>
+  <button data-tab="today" aria-label="今日" title="今日"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2 3 10.4V20a1 1 0 0 0 1 1h5v-6h6v6h5a1 1 0 0 0 1-1v-9.6z"/></svg></button>
+  <button data-tab="library" aria-label="ライブラリ" title="ライブラリ"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7" cy="7" r="3"/><circle cx="17" cy="7" r="3"/><circle cx="7" cy="17" r="3"/><circle cx="17" cy="17" r="3"/></svg></button>
+  <button data-tab="review" aria-label="振り返り" title="振り返り"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h12l4 4v12H4z"/><path d="M8 12h8M8 16h5"/></svg></button>
+</nav>
+<script>
+const $ = s => document.querySelector(s);
+let LANG = "ja";
+let chatEnabled = false;
+const EN = {
+"先週のまとめの「来週への問い」について、一緒に考えたい": "Let's think through the questions for this week from last week's summary.",
+"先週の問いの続き": "Last week's questions",
+"前に調べた銘柄で、その後どうなったか確かめたいものを挙げて": "Which stocks I researched before are worth checking again now?",
+"前の調査のその後": "Since my last research",
+"AI から問いかけてもらう": "Ask me a question",
+"寄り付き前メモ": "Pre-market note",
+"引け後メモ": "After-close note",
+"相談したいこと": "Ask anything",
+"送る": "Send",
+"相場環境を読み込み中…": "Loading the market environment…",
+"今日のマーケット": "Today's market",
+"読み込み中…": "Loading…",
+"経済指標と決算の予定": "Economic data and earnings",
+"相場メモ": "Market note",
+"更新失敗": "Refresh failed",
+"相場の数字": "Market numbers",
+"ニュース": "News",
+"記録のデータ": "Journal data",
+"判断を記録する": "Record a decision",
+"エントリー": "Enter",
+"様子見": "Wait",
+"見送り": "Pass",
+"銘柄": "Ticker",
+"判断日": "Decision date",
+"セットアップ": "Setup",
+"breakout / pullback など": "breakout, pullback, etc.",
+"理由": "Rationale",
+"何を見て、どう判断したか": "What you saw and how you decided",
+"エントリーしなかった理由": "Why you did not enter",
+"ルールのどれに当たったか": "Which of your rules applied",
+"確認して保存": "Review and save",
+"最近の記録": "Recent records",
+"週次レビュー": "Weekly review",
+"トレード": "Trading",
+"長期投資": "Long-term",
+"両方": "Both",
+"開始": "From",
+"終了": "To",
+"レビューを作る": "Build the review",
+"期間とモードを選んで「レビューを作る」を押してください。": "Choose the period and mode, then tap \"Build the review\".",
+"週次レビューから持ち越した、自分への問いです。答えが出たら完了にします。": "Questions to yourself carried over from weekly reviews. Mark one done once you have answered it.",
+"集中度チェック": "Concentration check",
+"1銘柄の上限": "Cap per position",
+"チェックする": "Check",
+"Lab 実験結果の確認": "Lab results",
+"TraderMonty Lab の受け渡しファイルを検証し、差分を確認します。シミュレーションの結果で、将来の成績を示すものではありません。": "Validates a TraderMonty Lab handoff file and shows the differences. These are simulation results, not a forecast of future performance.",
+"サンプル (英語)": "Sample (English)",
+"サンプル (日本語)": "Sample (Japanese)",
+"または JSON を貼り付け": "Or paste JSON",
+"貼り付けた内容を確認": "Check the pasted JSON",
+"今日": "Today",
+"相談": "Chat",
+"記録": "Journal",
+"週次": "Weekly",
+"質問": "Questions",
+"チェック": "Checks",
+"寄り付き前": "Pre-market",
+"取引時間中": "Market open",
+"引け後": "After close",
+"休場日": "Market closed",
+"状態": "Status",
+"市場日": "Market date",
+"局面": "Phase",
+"直近の終了セッション": "Last completed session",
+"取得元": "Source",
+"取得できました": "Available",
+"取得できません": "Unavailable",
+"記録 {a} 件、期限が来た質問 {b} 件、まだ先の質問 {c} 件。": "{a} records, {b} questions due, {c} not yet due.",
+"読み込めませんでした: ": "Could not load: ",
+"見送り理由: ": "Reason for passing: ",
+"まだ記録がありません。": "No records yet.",
+"日々のジャーナル": "Daily journal",
+"毎日 18時 ET 以降に、その日のチャットから AI が自動で書きます。": "Written by the AI from the day's chat, every day after 6 pm ET.",
+"今日の分を今すぐ書く": "Write today's now",
+"まだジャーナルがありません。": "No journal yet.",
+"書いています…": "Writing…",
+"書きました。": "Done.",
+"今日のチャットがまだないので、書きませんでした。": "There is no chat today yet, so nothing was written.",
+"記録の下書きを読み込んでいます…": "Loading the record draft…",
+"下書きを読み込めませんでした。": "Could not load the draft.",
+"この下書きは表示しませんでした。": "This draft was not shown.",
+"判断の記録（下書き）": "Decision record (draft)",
+"この下書きは破棄しました。": "This draft was discarded.",
+"保存すると記録になり、あとから書き換えられません。違うところがあれば、チャットで直し方を伝えてください。": "Saving makes it a record that cannot be changed later. If something is wrong, say how to fix it in the chat.",
+"記録として保存": "Save as record",
+"記録の下書きを作っています": "Drafting a record",
+"リンク先を読んでいます": "Reading the link",
+"ファイルを添付": "Attach a file",
+"10MB までです": "Up to 10 MB",
+"貼り付けた画像": "Pasted image",
+"貼り付けたテキスト": "Pasted text",
+"破棄": "Discard",
+"保存しています…": "Saving…",
+"銘柄、セットアップ、理由、エントリーしなかった理由を入力してください。": "Enter the ticker, setup, rationale and why you did not enter.",
+"銘柄、セットアップ、理由を入力してください。": "Enter the ticker, setup and rationale.",
+"{d} {t} ({day}) を保存します。保存した記録は書き換えられません。": "Save {d} {t} ({day})? Saved records cannot be changed.",
+"保存しました: ": "Saved: ",
+"保存できませんでした: ": "Could not save: ",
+"作成中…": "Building…",
+"期限": "Due",
+" (期限です)": " (due now)",
+"完了": "Done",
+"1週間延ばす": "Defer a week",
+"取り下げ": "Withdraw",
+"開いている質問はありません。": "No open questions.",
+"「{q}」を完了にします。よろしいですか。": "Mark \"{q}\" as done?",
+"「{q}」の期限を {due} に延ばします。よろしいですか。": "Move the due date of \"{q}\" to {due}?",
+"「{q}」を取り下げます。よろしいですか。": "Withdraw \"{q}\"?",
+"できませんでした: ": "Could not do it: ",
+"確認中…": "Checking…",
+"形式は正しいです。": "The format is valid.",
+"形式に問題があります。": "The format has problems.",
+"AI からの問いかけ": "Question from the AI",
+"予約した依頼": "Scheduled request",
+"裏で実行した結果": "Background result",
+"この内容は表示しませんでした。": "This was not shown.",
+"まだありません。チャットで「レポートにまとめて」やスキルの実行を頼むと、ここに残ります。": "Nothing yet. Ask the chat for a report or to run a skill, and it is kept here.",
+"ライブラリで開く": "Open in the library",
+"レポートを保存しました": "Report saved",
+"ライブラリを検索": "Search the library",
+"すべて": "All",
+"レポート": "Reports",
+"スキル": "Skills",
+"図解": "Explainers",
+"チャート": "Charts",
+"記録": "Journal",
+"週次": "Weekly",
+"質問": "Questions",
+"チェック": "Checks",
+"相談": "Chat",
+"今日": "Today",
+"ライブラリ": "Library",
+"振り返り": "Review",
+"音声で入力": "Voice input",
+"{n}件 実行中": "{n} running",
+"考え中 · {m}分": "Thinking · {m} min",
+"考え中": "Thinking",
+"振り返り": "Review",
+"チャットから自動でまとめています。毎日18時 ET 以降に日記、土曜の朝に週のまとめができます。": "Built from your chat automatically: a diary each day after 6 pm ET, and a weekly summary on Saturday morning.",
+"{a}〜{b} の週": "Week of {a} to {b}",
+"今週": "This week",
+"土曜の朝に、この週のまとめを書きます。": "The summary of this week is written on Saturday morning.",
+"この週のまとめはまだありません。": "No summary for this week yet.",
+"今の分でまとめる": "Summarize so far",
+"まとめる": "Summarize",
+"日々の日記": "Daily diary",
+"判断の記録": "Decision records",
+"まとめています…": "Summarizing…",
+"まとめられませんでした。もう一度押してください。": "Could not summarize. Tap again.",
+"返事を作っています": "Writing a reply",
+"返事ができたらチャットに出ます。その間も送れます。": "The reply will appear in the chat. You can keep sending meanwhile.",
+"開始": "Started",
+"分経過": " min so far",
+"終わったら結果がチャットに届きます。その間も相談できます。": "The result will be posted to the chat when it finishes. You can keep chatting meanwhile.",
+"スキルを探しています": "Finding a skill",
+"スキルの説明を読んでいます": "Reading the skill",
+"スキルを実行しています": "Running the skill",
+"スキルの結果を読んでいます": "Reading the skill result",
+"レポートを保存しています": "Saving the report",
+"裏で実行中": "Running in the background",
+"分": " min",
+"終わったら結果がここに届きます。その間も相談できます。": "The result will appear here when it finishes. You can keep chatting meanwhile.",
+"（図）": "(diagram)",
+"考えています": "Thinking",
+"考え直しています": "Rethinking",
+"まだ会話がありません。下の欄に書くか、「AI から問いかけてもらう」を押してください。": "No conversation yet. Write below, or tap \"Ask me a question\".",
+"チャートを読み込んでいます…": "Loading the chart…",
+"図を読み込んでいます…": "Loading the diagram…",
+"この図は表示しませんでした。": "This diagram was not shown.",
+"図を読み込めませんでした。": "Could not load the diagram.",
+"この期間のデータがありません。": "No data for this period.",
+"チャートを読み込めませんでした。": "Could not load the chart.",
+"いまは釣り合っている": "Balanced for now",
+"いまは「{x}」が重い": "\"{x}\" weighs more now",
+"いま": "Now",
+"チャート": "Chart",
+"返事を作っているところです。少しお待ちください。": "A reply is being written. Please wait a moment.",
+"市場の状態を確認しています": "Checking the market session",
+"記録を読んでいます": "Reading the journal",
+"週次レビューを作っています": "Building the weekly review",
+"持ち越しの質問を見ています": "Looking at follow-ups",
+"集中度を確認しています": "Checking concentration",
+"Lab の結果を読んでいます": "Reading the Lab results",
+"相場の数字を見ています": "Looking at market numbers",
+"ニュースを調べています": "Looking at the news",
+"これまでの相場メモを読んでいます": "Reading earlier market notes",
+"相場環境（FTD・ブレッドス）を確認しています": "Checking the market environment (FTD, breadth)",
+"経済指標と決算の予定を見ています": "Looking at the economic and earnings calendar",
+"ニュースを検索しています": "Searching the news",
+"過去の値動きを計算しています": "Calculating past price moves",
+"企業の情報を見ています": "Looking up the company",
+"株価を見ています": "Looking at the price",
+"予約しています": "Scheduling",
+"予約を見ています": "Looking at scheduled requests",
+"予約を取り消しています": "Cancelling the request",
+"チャートを作っています": "Making a chart",
+"図解を作っています": "Making a diagram",
+"相場環境はまだ集めていません。": "The market environment has not been collected yet.",
+"{n} 売りが目立った日（25日）": "{n} distribution days (25d)",
+" 日": " days",
+"反発{n}日目": "rally day {n}",
+"相場環境 ・ {d} 終値 ・ 売り圧力 {p}": "Market environment · {d} close · selling pressure {p}",
+"指数 ・ FTD とディストリビューション": "Indexes · FTD and distribution",
+"直近の FTD": "Latest FTD",
+"なし": "none",
+"短期 ・ Uptrend Ratio": "Short term · Uptrend Ratio",
+"上昇トレンドの銘柄": "Stocks in an uptrend",
+"前日比": "1d",
+"10日平均": "10-day avg",
+"↗ 上向き": "↗ rising",
+"↘ 下向き": "↘ falling",
+"直近3か月。実線＝毎日の値、点線＝10日平均。": "Last 3 months. Solid = daily value, dotted = 10-day average.",
+"中長期 ・ Market Breadth": "Medium to long term · Market Breadth",
+"200日線より上（S&P 500）": "Above the 200-day line (S&P 500)",
+"8日平均 ／ 200日平均": "8-day avg / 200-day avg",
+"200日平均": "200-day avg",
+"警戒サイン": "warning",
+"点灯中": "on",
+"直近3か月。実線＝8日平均、点線＝200日平均。": "Last 3 months. Solid = 8-day average, dotted = 200-day average.",
+"強気に変わる3つの条件": "Three conditions for turning bullish",
+"上向きのセクター": "Sectors rising",
+"棒＝上昇トレンドの銘柄の割合（0〜40%）、紫の線＝10日平均。": "Bar = share of stocks in an uptrend (0-40%), purple line = 10-day average.",
+"公開ダッシュボードの集計で、売買のシグナルではありません。最終取得 {a}。": "Aggregated from public dashboards; not a trading signal. Fetched {a}.",
+" 今日": " today",
+"予定は BLS・BEA・Census・FRB・Nasdaq の公表から。結果はニュース検索の要約で、公式の数字ではありません。": "Schedules from BLS, BEA, Census, the Fed and Nasdaq. Results are summaries of news searches, not official figures.",
+"予定はまだありません。": "Nothing scheduled yet.",
+"{a}にまとめたメモ。AI が数字とニュースから書いたもので、予想や助言ではありません。": "Written {a} by the AI from the numbers and news. Not a forecast or advice.",
+"まだメモがありません。収集は3時間ごとです。": "No note yet. Data is collected every 3 hours.",
+"値": "Last",
+"5日": "5d",
+"出典 {s}。最終収集 {a}。": "Source: {s}. Last collected {a}.",
+"まだ数字がありません。": "No numbers yet.",
+"まだニュースがありません。": "No news yet.",
+"通知を受け取るには、https のアドレスで開いてホーム画面に追加してください。": "To get notifications, open the https address and add it to your Home Screen.",
+"通知を受け取るには、共有ボタンから「ホーム画面に追加」して、そのアイコンから開いてください。": "To get notifications, tap Share, choose \"Add to Home Screen\", and open the app from that icon.",
+"🔔 この端末に通知が届きます": "🔔 Notifications are on for this device",
+"テスト": "Test",
+"送りました": "Sent",
+"送れませんでした": "Not sent",
+"通知がオフになっています。iPhone の設定で、このアプリの通知を許可してください。": "Notifications are off. Allow them for this app in the iPhone Settings.",
+"通知を受け取る": "Get notifications",
+"予約した依頼や相場メモが届いたら知らせます": "when a scheduled request or a market note arrives",
+"通知を設定できませんでした: ": "Could not set up notifications: ",
+"通知の準備に失敗しました: ": "Notification setup failed: "
+};
+// Japanese text is the key; in English mode the English text is used. {name} fills a value.
+function t(s, vars = {}) {
+  let r = (LANG === "en" && EN[s]) || s;
+  for (const [k, v] of Object.entries(vars)) r = r.split("{" + k + "}").join(v);
+  return r;
+}
+function applyStatic() {
+  document.documentElement.lang = LANG;
+  $("#langBtn").textContent = LANG === "en" ? "日本語" : "English";
+  if (LANG !== "en") return;
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n; (n = walk.nextNode());) {
+    const k = n.nodeValue.trim();
+    if (k && EN[k]) n.nodeValue = n.nodeValue.replace(k, EN[k]);
+  }
+  document.querySelectorAll("[placeholder],[data-q]").forEach(el => {
+    for (const a of ["placeholder", "data-q"]) { const v = el.getAttribute(a); if (v && EN[v]) el.setAttribute(a, EN[v]); }
+  });
+}
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function api(path, opts = {}) {
+  const r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts});
+  if (r.status === 403) { location.reload(); throw new Error("gate"); }
+  const d = await r.json().catch(() => ({error: r.statusText || String(r.status)}));
+  if (!r.ok) throw new Error(r.status === 409 ? "Conflict" : d.error);
+  return d;
+}
+// Minimal Markdown: headings, lists, bold, code, tables. Everything is escaped first.
+function md(text) {
+  const out = []; let list = false, table = false;
+  const inline = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  const close = () => { if (list) { out.push("</ul>"); list = false; } if (table) { out.push("</table>"); table = false; } };
+  for (let line of text.split("\n")) {
+    let m;
+    if (/^\s+\|/.test(line)) line = line.trim();  // a table indented under a list item
+    if ((m = line.match(/^(#{1,3}) (.*)/))) { close(); out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); }
+    else if ((m = line.match(/^\s*[-*] (.*)/))) { if (table) close(); if (!list) { out.push("<ul>"); list = true; } out.push(`<li>${inline(m[1])}</li>`); }
+    else if (/^\|/.test(line)) { if (list) close(); if (/^\|[\s:|-]+\|$/.test(line)) continue;
+      if (!table) { out.push("<table>"); table = true; }
+      out.push("<tr>" + line.replace(/^\||\|$/g, "").split("|").map(c => `<td>${inline(c.trim())}</td>`).join("") + "</tr>"); }
+    else if (line.trim() === "") { close(); }
+    else { close(); out.push(`<p>${inline(line)}</p>`); }
+  }
+  close(); return out.join("");
+}
+const PHASE = {pre_open: "寄り付き前", open: "取引時間中", after_close: "引け後", closed_day: "休場日"};
+const DEC = {enter: "エントリー", wait: "様子見", pass: "見送り"};
+
+// tabs
+let reviewSub = "journal";
+function showSection(id) {
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === id));
+  ({today: () => { loadToday(); loadCompass(); loadCalendar(); loadMarket(); }, chat: openChat, journal: loadReviews,
+    library: loadLibrary}[id] || (() => {}))();
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  const tab = b.dataset.tab;
+  document.body.classList.toggle("review", tab === "review");
+  document.body.classList.toggle("nocompose", !chatEnabled || tab === "review");
+  showSection(tab === "review" ? reviewSub : tab);
+  scrollTo(0, 0);
+});
+document.querySelectorAll("#reviewNav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#reviewNav button").forEach(x => x.classList.toggle("on", x === b));
+  reviewSub = b.dataset.sub; showSection(reviewSub); scrollTo(0, 0);
+});
+function seg(id, onchange) {
+  const el = $(id);
+  el.querySelectorAll("button").forEach(b => b.onclick = () => {
+    el.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); onchange && onchange(b.dataset.v);
+  });
+  return () => el.querySelector("button.on").dataset.v;
+}
+
+// today
+async function loadToday() {
+  try {
+    const d = await api("/api/today"); const s = d.session;
+    const last = s.last_completed ? s.last_completed.date : "-";
+    $("#todayBody").className = "";
+    $("#todayBody").innerHTML = `<dl class="kv">
+      <dt>${t("状態")}</dt><dd>${s.status === "ok" ? t("取得できました") : t("取得できません") + " (" + esc(s.reason) + ")"}</dd>
+      <dt>${t("市場日")}</dt><dd>${esc(s.market_date || "-")}</dd>
+      <dt>${t("局面")}</dt><dd>${esc(t(PHASE[s.phase] || "") || s.phase || "-")}</dd>
+      <dt>${t("直近の終了セッション")}</dt><dd>${esc(last)}</dd>
+      <dt>${t("取得元")}</dt><dd class="muted">${esc(s.provider || "-")}</dd></dl>`;
+  } catch (e) { $("#todayBody").textContent = t("読み込めませんでした: ") + e.message; }
+}
+
+// review: weeks built from the chat
+let wkLoaded = null;
+function wkName(w, last) {
+  const f = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`;
+  return t("{a}〜{b} の週", {a: f(w), b: f(last)});
+}
+function wkRecords(rs) {
+  return rs.map(r => `<div class="wkrec"><span class="pill ${esc(r.decision)}">${esc(t(DEC[r.decision] || "") || r.decision)}</span>
+    <b>${esc(r.ticker)}</b> <span class="muted">${esc(r.setup || "")} ・ ${esc(r.decision_date)}</span>
+    <div class="muted">${esc(r.rationale || "")}${r.skip_reason ? "<br>" + t("見送り理由: ") + esc(r.skip_reason) : ""}</div></div>`).join("");
+}
+async function loadReviews() {
+  const box = $("#wkList");
+  try {
+    const d = await api("/api/reviews"); wkLoaded = d; box.className = "";
+    box.innerHTML = d.weeks.map(w => {
+      const now = w.week === d.this_week;
+      const head = `<h2>${esc(wkName(w.week, w.last))}${now ? ` <span class="muted">${t("今週")}</span>` : ""}</h2>`;
+      const body = w.summary ? `<div class="md">${md(w.summary.text.replace(/^[・•]\s*/gm, "- "))}</div>`
+        : `<div class="muted">${t(now && chatEnabled ? "土曜の朝に、この週のまとめを書きます。" : "この週のまとめはまだありません。")}</div>
+           ${chatEnabled && (w.journals.length || w.records.length) ? `<button class="wkmake" data-week="${esc(w.week)}">${t(now ? "今の分でまとめる" : "まとめる")}</button>` : ""}`;
+      const days = w.journals.length ? `<details><summary>${t("日々の日記")} (${w.journals.length})</summary>
+        ${w.journals.map(j => `<div class="jday"><b>${esc(j.day)}</b>${esc(j.text)}</div>`).join("")}</details>` : "";
+      const recs = w.records.length ? `<details><summary>${t("判断の記録")} (${w.records.length})</summary>${wkRecords(w.records)}</details>` : "";
+      return `<div class="card">${head}${body}${days}${recs}</div>`;
+    }).join("");
+    box.querySelectorAll(".wkmake").forEach(b => b.onclick = () => makeWeek(b));
+  } catch (e) { box.textContent = t("読み込めませんでした: ") + e.message; }
+}
+async function makeWeek(b) {
+  b.disabled = true; b.textContent = t("まとめています…");
+  try { await api("/api/reviews", {method: "POST", body: JSON.stringify({week: b.dataset.week})}); await loadReviews(); }
+  catch (e) { b.disabled = false; b.textContent = t("まとめられませんでした。もう一度押してください。"); }
+}
+
+// checks
+$("#cap").oninput = () => $("#capVal").textContent = $("#cap").value;
+$("#runCap").onclick = async () => {
+  const b = $("#capBody"); b.innerHTML = `<span class="spin">${t("確認中…")}</span>`;
+  try { const d = await api("/api/portfolio?cap=" + $("#cap").value); b.innerHTML = md(d.markdown); }
+  catch (e) { b.innerHTML = `<span class="msg err">${esc(e.message)}</span>`; }
+};
+async function lab(opts, q = "") {
+  const b = $("#labBody"); b.innerHTML = `<span class="spin">${t("確認中…")}</span>`;
+  try {
+    const d = await api("/api/lab" + q, opts);
+    b.innerHTML = (d.valid ? `<div class="msg ok">${t("形式は正しいです。")}</div>` : `<div class="msg err">${t("形式に問題があります。")}</div>`) + md(d.markdown);
+  } catch (e) { b.innerHTML = `<span class="msg err">${esc(e.message)}</span>`; }
+}
+$("#labEn").onclick = () => lab({}, "?lang=en");
+$("#labJa").onclick = () => lab({}, "?lang=ja");
+$("#labPaste").onclick = () => lab({method: "POST", body: JSON.stringify({json: $("#labJson").value})});
+
+// chat
+let chatTimer = null, chatSeen = -1, bgOpen = false;
+document.addEventListener("click", e => {
+  if (e.target.closest("#bgBtn")) { bgOpen = !bgOpen; pollChat(); }
+  else if (bgOpen && !e.target.closest(".bgpop")) { bgOpen = false; pollChat(); }
+});
+function renderChat(d) {
+  const log = $("#chatLog");
+  const near = innerHeight + scrollY >= document.body.scrollHeight - 120;
+  const items = d.messages.map(m => `<div class="bubble ${m.role}${m.origin === "hello" || m.origin === "task" || m.origin === "skill" ? " hello" : ""}">${
+    m.origin === "hello" ? `<span class="tag">${t("AI からの問いかけ")}</span>` : m.origin === "task" ? `<span class="tag">${t("予約した依頼")}</span>` : m.origin === "skill" ? `<span class="tag">${t("裏で実行した結果")}</span>` : ""}${
+    m.files && m.files.length ? fileList(m.files) : ""}${m.role === "agent" ? withCharts(m.text) : esc(m.text)}</div>`);
+  if (d.busy) {
+    if (d.partial) items.push(`<div class="bubble agent">${esc(d.partial.replace(BLOCK_RE, t("（図）")))}</div>`);
+    items.push(`<div class="step">${esc(t(d.step || "考えています"))}…</div>`);
+  }
+  const runs = d.running || [];
+  const think = d.busy && d.thinking >= 20;  // a long reply shows in the same pill as background runs
+  const label = [think ? (d.thinking < 60 ? t("考え中") : t("考え中 · {m}分", {m: Math.floor(d.thinking / 60)})) : "", runs.length ? t("{n}件 実行中", {n: runs.length}) : ""].filter(Boolean).join("・");
+  $("#bgBar").innerHTML = label ? `<button id="bgBtn" aria-expanded="${bgOpen}"><span class="spinner"></span>${esc(label)}</button>`
+    + (bgOpen ? `<div class="bgpop">${think ? `<div class="bgrow"><b>${esc(t("返事を作っています"))}</b>
+        ${d.thinking >= 60 ? `<div class="muted">${Math.floor(d.thinking / 60)}${esc(t("分経過"))}</div>` : ""}<code>${esc(t(d.step || "考えています"))}…</code></div>` : ""}${runs.map(r => `<div class="bgrow"><b>${esc(r.skill)}</b> <span class="muted">${esc(r.script)}</span>
+        <div class="muted">${esc(t("開始"))} ${esc(r.started)} ・ ${r.minutes}${esc(t("分経過"))}</div>${r.progress ? `<code>${esc(r.progress)}</code>` : ""}</div>`).join("")}
+        <div class="muted">${esc(t(runs.length ? "終わったら結果がチャットに届きます。その間も相談できます。" : "返事ができたらチャットに出ます。その間も送れます。"))}</div></div>` : "") : "";
+  if (!d.messages.length && !d.busy) items.push(`<div class="muted">${t("まだ会話がありません。下の欄に書くか、「AI から問いかけてもらう」を押してください。")}</div>`);
+  log.innerHTML = items.join("");
+  const n = d.messages.length + (d.busy ? 0.5 : 0);
+  if (n !== chatSeen && (near || chatSeen < 0)) scrollTo(0, document.body.scrollHeight);
+  chatSeen = n;
+}
+// Charts: the agent writes [[chart SYMS FROM TO]] on its own line; the page draws it from /api/chart.
+const CHART_RE = /\[\[chart ([\^A-Z0-9.,=-]{1,60}) (\d{4}-\d{2}-\d{2}) (\d{4}-\d{2}-\d{2})\]\]/g;
+const EXPLAIN_RE = /\[\[explain (\d{1,9})\]\]/g;
+const RECORD_RE = /\[\[record (\d{1,9})\]\]/g;
+const REPORT_RE = /\[\[report (\d{1,9})\]\]/g;
+const BLOCK_RE = new RegExp(CHART_RE.source + "|" + EXPLAIN_RE.source + "|" + RECORD_RE.source + "|" + REPORT_RE.source, "g");
+const chartCache = {};
+const COLORS = ["#6ea8fe", "#f0b35a", "#7bd88f", "#e58ac9"];
+function withCharts(text) {
+  let out = "", last = 0;
+  for (const m of text.matchAll(BLOCK_RE)) {
+    out += esc(text.slice(last, m.index).replace(/\s+$/, ""));
+    if (m[1]) {
+      const key = `${m[1]}|${m[2]}|${m[3]}`;
+      out += `<div class="chart" data-k="${esc(key)}">${chartCache[key] || `<div class="muted">${t("チャートを読み込んでいます…")}</div>`}</div>`;
+      if (!(key in chartCache)) loadChart(key);
+    } else if (m[6]) {
+      out += `<div class="repcard"><div class="rt">📄 ${t("レポートを保存しました")}</div>${dlLinks("report", m[6])}<button class="btn ghost" data-open-report="${m[6]}">${t("ライブラリで開く")}</button></div>`;
+    } else if (m[5]) {
+      const key = "r" + m[5];
+      out += `<div class="draft" data-k="${key}">${chartCache[key] || `<div class="muted">${t("記録の下書きを読み込んでいます…")}</div>`}</div>`;
+      if (!(key in chartCache)) loadDraft(m[5]);
+    } else {
+      const key = "x" + m[4];
+      out += `<div class="explain" data-k="${key}">${chartCache[key] || `<div class="muted">${t("図を読み込んでいます…")}</div>`}</div>`;
+      if (!(key in chartCache)) loadExplainer(m[4]);
+    }
+    last = m.index + m[0].length;
+  }
+  return out + esc(text.slice(last).replace(/^\s+/, ""));
+}
+function dlLinks(kind, key) {
+  const u = `/api/library/${kind}/${encodeURIComponent(key)}`;
+  return `<div class="dl"><a href="${u}?fmt=pdf" download>PDF</a><a href="${u}?fmt=md" download>Markdown</a></div>`;
+}
+// Library: everything the chat made, newest first, with a filter and a search box.
+let libItems = [], libKind = "", libOpen = "";
+const LIBKIND = {report: "レポート", run: "スキル", explainer: "図解", chart: "チャート"};
+async function loadLibrary() {
+  try { libItems = (await api("/api/library")).items; drawLibrary(); }
+  catch (e) { $("#libList").innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
+}
+function drawLibrary() {
+  const q = $("#libQ").value.trim().toLowerCase();
+  const rows = libItems.filter(i => (!libKind || i.kind === libKind) && (!q || i.title.toLowerCase().includes(q)));
+  $("#libList").classList.remove("spin");
+  $("#libList").innerHTML = rows.length ? rows.map(i => {
+    const key = `${i.kind}:${i.id}`;
+    const when = new Date(i.created * 1000).toLocaleString(LANG === "en" ? "en-US" : "ja-JP", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
+    return `<button class="libitem" data-lib="${esc(key)}"><div class="k">${esc(t(LIBKIND[i.kind]))} ・ ${esc(when)}</div>${esc(i.title)}</button>`
+      + (libOpen === key ? `<div class="libview" id="libView">${t("読み込み中…")}</div>` : "");
+  }).join("") : `<div class="muted">${t("まだありません。チャットで「レポートにまとめて」やスキルの実行を頼むと、ここに残ります。")}</div>`;
+  if (libOpen) openLib(libOpen);
+}
+async function openLib(key) {
+  const [kind, ...rest] = key.split(":"), id = rest.join(":");
+  const box = $("#libView");
+  if (!box) return;
+  try {
+    if (kind === "report" || kind === "run") {
+      const d = await api(`/api/library/${kind}/${encodeURIComponent(id)}`);
+      box.innerHTML = d.blocked ? t("この内容は表示しませんでした。") : dlLinks(kind, id) + `<div class="md">${md(d.body)}</div>`;
+    } else if (kind === "explainer") {
+      const d = await api(`/api/explainer/${id}`);
+      box.innerHTML = `<div class="explain">${d.blocked ? t("この図は表示しませんでした。") : drawExplainer(d)}</div>`;
+    } else {
+      const [syms, from, to] = id.split("|");
+      box.innerHTML = withCharts(`[[chart ${syms} ${from} ${to}]]`);
+    }
+  } catch (e) { box.textContent = e.message; }
+}
+$("#libList").addEventListener("click", e => {
+  const b = e.target.closest("button[data-lib]");
+  if (!b) return;
+  libOpen = libOpen === b.dataset.lib ? "" : b.dataset.lib;
+  drawLibrary();
+});
+$("#libQ").addEventListener("input", drawLibrary);
+document.querySelectorAll("#libKinds button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#libKinds button").forEach(x => x.classList.toggle("on", x === b));
+  libKind = b.dataset.k; drawLibrary();
+});
+document.addEventListener("click", e => {
+  const b = e.target.closest("button[data-open-report]");
+  if (!b) return;
+  libOpen = `report:${b.dataset.openReport}`;
+  libKind = ""; $("#libQ").value = "";
+  document.querySelectorAll("#libKinds button").forEach(x => x.classList.toggle("on", !x.dataset.k));
+  document.querySelector("nav button[data-tab=library]").click();
+});
+async function loadDraft(id) {
+  const key = "r" + id;
+  chartCache[key] = `<div class="muted">${t("記録の下書きを読み込んでいます…")}</div>`;
+  try { chartCache[key] = drawDraft(await api(`/api/draft/${id}`)); }
+  catch (e) { chartCache[key] = `<div class="muted">${t("下書きを読み込めませんでした。")}</div>`; }
+  document.querySelectorAll(`.draft[data-k="${key}"]`).forEach(el => el.innerHTML = chartCache[key]);
+}
+function drawDraft(d) {
+  if (d.blocked) return `<div class="muted">${t("この下書きは表示しませんでした。")}</div>`;
+  const body = `<div class="dh">${t("判断の記録（下書き）")}</div>
+    <span class="pill ${esc(d.decision)}">${esc(t(DEC[d.decision] || d.decision))}</span> <b>${esc(d.ticker)}</b>
+    <span class="muted">${esc(d.setup)} ・ ${esc(d.decision_date)}</span>
+    <div style="margin-top:6px">${esc(d.rationale)}</div>
+    ${d.skip_reason ? `<div class="muted">${t("見送り理由: ")}${esc(d.skip_reason)}</div>` : ""}`;
+  if (d.status === "saved") return body + `<div class="msg ok">${t("保存しました: ")}${esc(d.record_id || "")}</div>`;
+  if (d.status === "saving") return body + `<div class="muted" style="margin-top:8px">${t("保存しています…")}</div>`;
+  if (d.status === "discarded") return body + `<div class="muted" style="margin-top:8px">${t("この下書きは破棄しました。")}</div>`;
+  return body + `<div class="muted" style="margin-top:8px">${t("保存すると記録になり、あとから書き換えられません。違うところがあれば、チャットで直し方を伝えてください。")}</div>
+    <div class="row"><button class="save" data-draft="${d.id}" data-act="save">${t("記録として保存")}</button><button data-draft="${d.id}" data-act="discard">${t("破棄")}</button></div>`;
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest("button[data-draft]");
+  if (!b) return;
+  const id = b.dataset.draft, key = "r" + id;
+  b.closest(".row").querySelectorAll("button").forEach(x => x.disabled = true);
+  try { chartCache[key] = drawDraft(await api(`/api/draft/${id}`, {method: "POST", body: JSON.stringify({action: b.dataset.act})})); }
+  catch (err) { await loadDraft(id); return; }
+  document.querySelectorAll(`.draft[data-k="${key}"]`).forEach(el => el.innerHTML = chartCache[key]);
+});
+async function loadExplainer(id) {
+  const key = "x" + id;
+  chartCache[key] = `<div class="muted">${t("図を読み込んでいます…")}</div>`;
+  try {
+    const d = await api(`/api/explainer/${id}`);
+    chartCache[key] = d.blocked ? `<div class="muted">${t("この図は表示しませんでした。")}</div>` : drawExplainer(d);
+  } catch (e) { chartCache[key] = `<div class="muted">${t("図を読み込めませんでした。")}</div>`; }
+  document.querySelectorAll(`.explain[data-k="${key}"]`).forEach(el => el.innerHTML = chartCache[key]);
+}
+function drawExplainer(d) {
+  const P = d.panels;
+  const card = (p, i) => `<div class="xp" style="--c:${COLORS[i % 4]}"><div class="xi">${esc(p.icon || "•")}</div><div class="xl">${esc(p.label)}</div>${p.text ? `<div class="xt">${esc(p.text)}</div>` : ""}</div>`;
+  let body = "";
+  if (d.kind === "steps") {
+    const row = (p, i) => `<div class="xrow" style="--c:${COLORS[i % 4]}"><div class="xi">${esc(p.icon || "•")}</div><div><div class="xl">${esc(p.label)}</div>${p.text ? `<div class="xt">${esc(p.text)}</div>` : ""}</div></div>`;
+    body = `<div class="xsteps">${P.map((p, i) => row(p, i)).join('<div class="xarrow">↓</div>')}</div>`;
+  } else if (d.kind === "compare") {
+    body = `<div class="xcompare n${P.length}">${P.map((p, i) => card(p, i)).join("")}</div>`;
+  } else if (d.kind === "cycle") {
+    const n = P.length, R = 92, C = 130;
+    const pos = P.map((_, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / n; return [C + R * Math.cos(a), C + R * Math.sin(a)]; });
+    let arcs = "";
+    for (let i = 0; i < n; i++) {
+      const a0 = -Math.PI / 2 + (i + 0.28) * 2 * Math.PI / n, a1 = -Math.PI / 2 + (i + 0.72) * 2 * Math.PI / n;
+      const [x0, y0, x1, y1] = [C + R * Math.cos(a0), C + R * Math.sin(a0), C + R * Math.cos(a1), C + R * Math.sin(a1)];
+      arcs += `<path d="M${x0.toFixed(1)},${y0.toFixed(1)} A${R},${R} 0 0 1 ${x1.toFixed(1)},${y1.toFixed(1)}" fill="none" stroke="#56627f" stroke-width="2" marker-end="url(#xa)"/>`;
+    }
+    const nodes = P.map((p, i) => `<circle cx="${pos[i][0]}" cy="${pos[i][1]}" r="27" fill="#1b2540" stroke="${COLORS[i % 4]}" stroke-width="2"/><text x="${pos[i][0]}" y="${pos[i][1] + 8}" font-size="24" text-anchor="middle">${esc(p.icon || "•")}</text>`).join("");
+    body = `<svg viewBox="0 0 260 260" class="xcycle"><defs><marker id="xa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#56627f"/></marker></defs>${arcs}${nodes}</svg>
+      <ol class="xlist">${P.map((p, i) => `<li style="--c:${COLORS[i % 4]}"><b>${esc(p.icon || "")} ${esc(p.label)}</b>${p.text ? " " + esc(p.text) : ""}</li>`).join("")}</ol>`;
+  } else if (d.kind === "balance") {
+    const deg = {left: -8, right: 8, even: 0}[d.tilt] || 0;
+    body = `<div class="xbal"><div class="xbeam" style="transform:rotate(${deg}deg)">${card(P[0], 0)}${card(P[1], 1)}</div><div class="xpivot">▲</div>
+      <div class="xtilt">${d.tilt === "even" ? t("いまは釣り合っている") : t("いまは「{x}」が重い", {x: esc(P[d.tilt === "left" ? 0 : 1].label)})}</div></div>`;
+  } else if (d.kind === "gauge") {
+    // Low to high reads as calm to hot; when zones carry text, the list below names them, so the row shows icons only.
+    const HEAT = {3: ["#5fbf7f", "#e0b85a", "#e0705f"], 4: ["#5fbf7f", "#a8c45a", "#e0b85a", "#e0705f"], 5: ["#5fbf7f", "#a8c45a", "#e0b85a", "#e8925a", "#e0705f"]}[P.length];
+    const listed = P.some(p => p.text);
+    const zones = P.map(p => `<div class="xz"><div class="xi">${esc(p.icon || "")}</div>${listed ? "" : `<div class="xl">${esc(p.label)}</div>`}</div>`).join("");
+    body = `<div class="xgauge"><div class="xbar">${P.map((_, i) => `<span style="background:${HEAT[i]}"></span>`).join("")}<em style="left:${d.position}%"></em></div>
+      <div class="xmark" style="left:${d.position}%">${esc(d.marker || t("いま"))}</div><div class="xzones">${zones}</div>
+      ${listed ? `<ul class="xlist">${P.map((p, i) => `<li style="--c:${HEAT[i]}">${esc(p.icon || "")} <b>${esc(p.label)}</b> ${esc(p.text)}</li>`).join("")}</ul>` : ""}</div>`;
+  }
+  return `<div class="xtitle">${esc(d.title)}</div>${body}${d.so_what ? `<div class="xso">💡 ${esc(d.so_what)}</div>` : ""}`;
+}
+async function loadChart(key) {
+  chartCache[key] = `<div class="muted">${t("チャートを読み込んでいます…")}</div>`;
+  const [syms, from, to] = key.split("|");
+  try {
+    const d = await api(`/api/chart?s=${encodeURIComponent(syms)}&from=${from}&to=${to}&l=${LANG}`);
+    chartCache[key] = d.series.length ? drawChart(d) : `<div class="muted">${t("この期間のデータがありません。")}</div>`;
+  } catch (e) { chartCache[key] = `<div class="muted">${t("チャートを読み込めませんでした。")}</div>`; }
+  document.querySelectorAll(`.chart[data-k="${CSS.escape(key)}"]`).forEach(el => el.innerHTML = chartCache[key]);
+}
+function drawChart(d) {
+  const W = 320, H = 170, L = 6, R = 44, T = 10, B = 22;
+  const rel = d.series.length > 1;
+  const ser = d.series.map(s => ({...s, ys: s.points.map(p => rel ? (p[1] / s.points[0][1] - 1) * 100 : p[1])}));
+  const all = ser.flatMap(s => s.ys); let lo = Math.min(...all), hi = Math.max(...all);
+  if (hi === lo) { hi += 1; lo -= 1; }
+  const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+  const t0 = Date.parse(d.from), t1 = Date.parse(ser[0].points.at(-1)[0]);
+  const x = day => L + (W - L - R) * Math.max(0, (Date.parse(day) - t0) / Math.max(1, t1 - t0));
+  const y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const fmt = v => rel ? `${v >= 0 ? "+" : ""}${v.toFixed(1)}%` : (v >= 1000 ? v.toFixed(0) : v.toFixed(2));
+  let g = "";
+  for (let i = 0; i <= 3; i++) {
+    const v = lo + (hi - lo) * i / 3, yy = y(v).toFixed(1);
+    g += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="#2a3550" stroke-width="1"/><text x="${W - R + 4}" y="${+yy + 4}" font-size="10" fill="#8b98b8">${fmt(v)}</text>`;
+  }
+  if (rel && lo < 0 && hi > 0) g += `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="#56627f" stroke-dasharray="3 3"/>`;
+  ser.forEach((s, i) => {
+    const pts = s.points.map((p, j) => `${x(p[0]).toFixed(1)},${y(s.ys[j]).toFixed(1)}`).join(" ");
+    if (!rel) g += `<polygon points="${x(s.points[0][0])},${H - B} ${pts} ${x(s.points.at(-1)[0])},${H - B}" fill="${COLORS[i]}" opacity="0.12"/>`;
+    g += `<polyline points="${pts}" fill="none" stroke="${COLORS[i]}" stroke-width="1.8" stroke-linejoin="round"/>`;
+  });
+  const long = t1 - t0 > 400 * 864e5;
+  const md = s => long ? s.slice(0, 7).replace("-", "/") : s.slice(5).replace("-", "/");
+  g += `<text x="${L}" y="${H - 6}" font-size="10" fill="#8b98b8">${esc(md(ser[0].points[0][0]))}</text>`;
+  g += `<text x="${W - R}" y="${H - 6}" font-size="10" fill="#8b98b8" text-anchor="end">${esc(md(ser[0].points.at(-1)[0]))}</text>`;
+  const legend = ser.map((s, i) => {
+    const a = s.points[0][1], b = s.points.at(-1)[1], ch = (b / a - 1) * 100;
+    return `<span><i style="background:${COLORS[i]}"></i>${esc(s.symbol)}${s.name ? " " + esc(s.name) : ""} ${rel ? "" : esc(fmt(b)) + " "}<b class="${ch >= 0 ? "up" : "down"}">${ch >= 0 ? "+" : ""}${ch.toFixed(1)}%</b></span>`;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${t("チャート")}">${g}</svg><div class="legend">${legend}</div>`;
+}
+async function pollChat() {
+  if (!chatEnabled) return;
+  clearTimeout(chatTimer);
+  try {
+    const d = await api("/api/chat"); renderChat(d);
+    const live = d.busy || (d.running || []).length;
+    if (live || $("#chat").classList.contains("on")) chatTimer = setTimeout(pollChat, d.busy ? 1000 : live ? 5000 : 8000);
+  } catch (e) { chatTimer = setTimeout(pollChat, 5000); }
+}
+async function openChat() {
+  chatSeen = -1;
+  try { await api("/api/chat/hello", {method: "POST", body: "{}"}); } catch (e) {}
+  pollChat();
+}
+// Attachments: picked files and long pastes are uploaded and read into text before the message is sent.
+const LONG_PASTE = 1500;
+let pending = [];  // {key, name, kind, id?, note?, error?, thumb?}
+function fileList(files) {
+  return `<div class="files">${files.map(f => f.kind === "image"
+    ? `<a href="/api/attach/${f.id}" target="_blank" rel="noopener"><img class="fimg" src="/api/attach/${f.id}" alt="${esc(f.name)}"></a>`
+    : `<a class="fchip" href="/api/attach/${f.id}" target="_blank" rel="noopener">📄 <span class="fn">${esc(f.name)}</span></a>`).join("")}</div>`;
+}
+function drawPending() {
+  $("#pending").innerHTML = pending.map(f => `<span class="fchip${f.error ? " err" : ""}">${f.thumb ? `<img src="${f.thumb}" alt="">` : "📄"}
+    <span class="fn">${esc(f.name)}</span><span class="fs">${esc(f.error || (f.id ? f.note || "" : t("読み込み中…")))}</span>
+    <button data-rm="${f.key}" aria-label="remove">×</button></span>`).join("");
+  sendState();
+}
+// The right button is the microphone while the box is empty, and the send arrow once there is something to send.
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+function sendState() {
+  const has = $("#chatIn").value.trim() || pending.length;
+  $("#chatSend").style.display = has || !Speech ? "flex" : "none";
+  $("#micBtn").style.display = has || !Speech ? "none" : "flex";
+  $("#chatSend").disabled = pending.some(f => !f.id && !f.error);
+}
+$("#chatIn").addEventListener("input", sendState);
+let rec = null;
+$("#micBtn").onclick = () => {
+  if (rec) { rec.stop(); return; }
+  rec = new Speech();
+  rec.lang = LANG === "en" ? "en-US" : "ja-JP";
+  rec.interimResults = true;
+  const before = $("#chatIn").value;
+  rec.onresult = e => { $("#chatIn").value = before + [...e.results].map(r => r[0].transcript).join(""); growInput(); };
+  rec.onend = () => { rec = null; $("#micBtn").classList.remove("rec"); sendState(); };
+  rec.onerror = rec.onend;
+  $("#micBtn").classList.add("rec");
+  rec.start();
+};
+$("#pending").addEventListener("click", e => {
+  const b = e.target.closest("button[data-rm]");
+  if (b) { pending = pending.filter(f => String(f.key) !== b.dataset.rm); drawPending(); }
+});
+async function upload(entry, payload, file) {
+  pending.push(entry); drawPending();
+  try {
+    if (file) payload.data = await readAsBase64(file);
+    const d = await api("/api/attach", {method: "POST", body: JSON.stringify(payload)});
+    Object.assign(entry, {id: d.id, note: d.note, kind: d.kind});
+  } catch (e) { entry.error = e.message; }
+  drawPending();
+}
+function readAsBase64(file) {
+  return new Promise((ok, ng) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = ng; r.readAsDataURL(file); });
+}
+$("#clipBtn").onclick = () => $("#fileIn").click();
+$("#fileIn").onchange = async () => {
+  for (const file of [...$("#fileIn").files].slice(0, 5)) {
+    const entry = {key: Date.now() + Math.random(), name: file.name, thumb: file.type.startsWith("image/") ? URL.createObjectURL(file) : ""};
+    if (file.size > 10 * 1024 * 1024) { entry.error = t("10MB までです"); pending.push(entry); drawPending(); continue; }
+    upload(entry, {name: file.name, type: file.type}, file);
+  }
+  $("#fileIn").value = "";
+};
+$("#chatIn").addEventListener("paste", e => {
+  const text = e.clipboardData && e.clipboardData.getData("text/plain");
+  const items = e.clipboardData ? [...e.clipboardData.items] : [];
+  const images = items.filter(i => i.kind === "file" && i.type.startsWith("image/")).map(i => i.getAsFile()).filter(Boolean);
+  if (images.length) {
+    e.preventDefault();
+    images.slice(0, 5).forEach(file => upload({key: Date.now() + Math.random(), name: t("貼り付けた画像"), thumb: URL.createObjectURL(file)},
+      {name: t("貼り付けた画像"), type: file.type || "image/png"}, file));
+  } else if (text && text.length >= LONG_PASTE) {
+    e.preventDefault();
+    const name = t("貼り付けたテキスト");
+    upload({key: Date.now() + Math.random(), name}, {name, text});
+  }
+});
+async function sendChat(text) {
+  text = text.trim();
+  const files = pending.filter(f => f.id).map(f => f.id);
+  if (!text && !files.length) return;
+  if (!$("#chat").classList.contains("on")) document.querySelector("nav button[data-tab=chat]").click();
+  const kept = {value: $("#chatIn").value, pending};
+  $("#chatIn").value = ""; growInput(); pending = []; drawPending();
+  // Show the message at once; the next poll replaces it with the stored one.
+  $("#chatLog").querySelectorAll(".muted").forEach(el => el.remove());
+  $("#chatLog").insertAdjacentHTML("beforeend", `<div class="bubble user">${kept.pending.length
+    ? `<div class="files">${kept.pending.map(f => `<span class="fchip">${f.thumb ? `<img src="${f.thumb}" alt="">` : "📄"} <span class="fn">${esc(f.name)}</span></span>`).join("")}</div>` : ""}${esc(text)}</div>
+    <div class="step">${esc(t("考えています"))}…</div>`);
+  scrollTo(0, document.body.scrollHeight);
+  try { await api("/api/chat", {method: "POST", body: JSON.stringify({text, files})}); }
+  catch (e) {
+    $("#chatIn").value = kept.value; growInput(); pending = kept.pending; drawPending();
+    alert(e.message);
+  }
+  pollChat();
+}
+$("#chatSend").onclick = () => sendChat($("#chatIn").value);
+// The input grows with its text, up to 40% of the screen, then scrolls inside.
+function growInput() {
+  const t = $("#chatIn");
+  t.style.height = "auto";
+  t.style.height = Math.min(t.scrollHeight + 2, innerHeight * 0.4) + "px";
+}
+$("#chatIn").addEventListener("input", growInput);
+$("#chatIn").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendChat($("#chatIn").value); };
+document.querySelectorAll(".chips button[data-q]").forEach(b => b.onclick = () => sendChat(b.dataset.q));
+$("#askMe").onclick = async () => {
+  try { await api("/api/chat/hello", {method: "POST", body: JSON.stringify({force: true})}); } catch (e) {}
+  pollChat();
+};
+document.querySelectorAll(".chips button[data-r]").forEach(b => b.onclick = async () => {
+  try { await api("/api/chat/routine", {method: "POST", body: JSON.stringify({kind: b.dataset.r})}); }
+  catch (e) { alert(e.message === "Conflict" ? t("返事を作っているところです。少しお待ちください。") : e.message); }
+  pollChat();
+});
+// unread dot on the chat tab, for messages the agent sent while another tab was open
+async function checkUnread() {
+  try {
+    const d = await api("/api/chat");
+    const last = d.messages.filter(m => m.role === "agent").map(m => m.at).pop() || 0;
+    const open = $("#chat").classList.contains("on");
+    if (open) localStorage.seenChat = last;
+    const btn = document.querySelector('nav button[data-tab=chat]');
+    const dot = btn.querySelector("i.dot");
+    if (!open && last > +(localStorage.seenChat || 0)) { if (!dot) btn.insertAdjacentHTML("beforeend", '<i class="dot"></i>'); }
+    else if (dot) dot.remove();
+  } catch (e) {}
+}
+
+const fmt = (v, d = 2) => v == null ? "-" : (v > 0 ? "+" : "") + v.toFixed(d) + "%";
+const cls = v => v == null ? "" : v > 0 ? "up" : v < 0 ? "dn" : "";
+const ago = iso => { const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (LANG === "en") return m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago";
+  return m < 60 ? m + "分前" : m < 1440 ? Math.round(m / 60) + "時間前" : Math.round(m / 1440) + "日前"; };
+function spark(points, keys, colors, lo, hi) {
+  const W = 320, H = 70, n = points.length; if (n < 2) return "";
+  const x = i => (i / (n - 1) * W).toFixed(1), y = v => (H - 4 - (v - lo) / (hi - lo) * (H - 8)).toFixed(1);
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">` + keys.map((k, j) =>
+    `<path d="${points.map((p, i) => (i ? "L" : "M") + x(i) + " " + y(p[k])).join("")}" fill="none" stroke="${colors[j]}" stroke-width="${j ? 1.2 : 2}" ${j ? 'stroke-dasharray="3 3"' : ""} vector-effect="non-scaling-stroke"/>`).join("") + "</svg>";
+}
+async function loadCompass() {
+  try {
+    const e = await api("/api/compass");
+    if (!e.as_of) { $("#env").innerHTML = `<div class="card muted">${t("相場環境はまだ集めていません。")}</div>`; return; }
+    const sp = e.sp500, nq = e.nasdaq, u = e.uptrend, b = e.breadth;
+    const route = e.stages.map((n, i) => {
+      const pins = [sp.stage === i ? "S&P" : "", nq.stage === i ? "NASDAQ" : ""].filter(Boolean);
+      const cls = pins.length ? "now" : i < e.stage ? "done" : "";
+      return `<div class="st ${cls}">${pins.length ? `<span class="pin">${pins.join("・")}</span>` : ""}<i></i>${esc(n)}</div>`;
+    }).join("");
+    const dd = (name, I) => `<div class="kpi"><small>${t("{n} 売りが目立った日（25日）", {n: name})}</small><b>${esc(I.dd_25)}<small style="display:inline">${t(" 日")}</small></b>
+      <small>${esc(I.state)} ・ ${t("反発{n}日目", {n: esc(I.rally_day)})}</small><div class="ddots">${I.active_dd_days.map(() => "<i></i>").join("")}</div></div>`;
+    const lo = Math.min(...e.uptrend_series.flatMap(p => [p.r, p.m])), hi = Math.max(...e.uptrend_series.flatMap(p => [p.r, p.m]));
+    const blo = Math.min(...e.breadth_series.flatMap(p => [p.raw, p.m8, p.m200])), bhi = Math.max(...e.breadth_series.flatMap(p => [p.raw, p.m8, p.m200]));
+    $("#env").innerHTML = `
+    <div class="card env-hero">
+      <div class="muted" style="color:#9fb1c9">${t("相場環境 ・ {d} 終値 ・ 売り圧力 {p}", {d: esc(e.as_of), p: esc(e.selling_pressure_ja)})}</div>
+      <h2>${esc(e.headline)}</h2>
+      <div class="route">${route}</div>
+      <div class="qs">${e.questions.map(q => `<div><i class="t-${q.tone}"></i><span><small>${esc(q.q)}</small>${esc(q.a)}</span></div>`).join("")}</div>
+    </div>
+    <div class="card"><h2>${t("指数 ・ FTD とディストリビューション")}</h2><div class="kpis">${dd("S&P 500", sp)}${dd("NASDAQ", nq)}</div>
+      <div class="muted" style="margin-top:8px">${t("直近の FTD")}: S&P 500 ${esc(sp.last_ftd || t("なし"))} ／ NASDAQ ${esc(nq.last_ftd || t("なし"))}</div></div>
+    <div class="card"><h2>${t("短期 ・ Uptrend Ratio")}</h2>
+      <div class="kpis"><div class="kpi"><small>${t("上昇トレンドの銘柄")}</small><b>${esc(u.ratio)}%</b><small>${u.count.toLocaleString()} / ${u.total.toLocaleString()} ・ ${t("前日比")} ${u.chg_pt > 0 ? "+" : ""}${esc(u.chg_pt)}pt</small></div>
+      <div class="kpi"><small>${t("10日平均")}</small><b>${esc(u.ma10)}%</b><small class="${u.rising ? "up" : "dn"}">${t(u.rising ? "↗ 上向き" : "↘ 下向き")}</small></div></div>
+      ${spark(e.uptrend_series, ["r", "m"], [u.rising ? "#7ee0a1" : "#ff7b72", "#9fb1c9"], lo, hi)}<div class="muted">${t("直近3か月。実線＝毎日の値、点線＝10日平均。")}</div></div>
+    <div class="card"><h2>${t("中長期 ・ Market Breadth")}</h2>
+      <div class="kpis"><div class="kpi"><small>${t("200日線より上（S&P 500）")}</small><b>${esc(b.raw)}%</b><small>${esc(b.above)} / ${esc(b.eligible)} ・ ${t("前日比")} ${b.chg_pt > 0 ? "+" : ""}${esc(b.chg_pt)}pt</small></div>
+      <div class="kpi"><small>${t("8日平均 ／ 200日平均")}</small><b>${esc(b.ma8)}%</b><small>${t("200日平均")} ${esc(b.ma200)}% ・ ${t("警戒サイン")} <span class="${b.bearish ? "dn" : "up"}">${t(b.bearish ? "点灯中" : "なし")}</span></small></div></div>
+      ${spark(e.breadth_series, ["m8", "m200"], ["#a999ff", "#9fb1c9"], blo, bhi)}<div class="muted">${t("直近3か月。実線＝8日平均、点線＝200日平均。")}</div></div>
+    <div class="card"><h2>${t("強気に変わる3つの条件")} ・ ${esc(e.conditions_met)} / 3</h2>
+      <ul class="cond">${e.conditions.map(c => `<li class="${c.met ? "ok" : ""}">${esc(c.name)}</li>`).join("")}</ul></div>
+    <div class="card"><h2>${t("上向きのセクター")} ${esc(e.sectors_rising)} / ${e.sectors.length}</h2>
+      ${e.sectors.map(x => `<div class="sr"><span>${esc(x.name)}</span><div class="bar"><b style="width:${Math.min(100, x.ratio / 40 * 100)}%"></b><u style="left:${Math.min(99, x.ma10 / 40 * 100)}%"></u></div><span style="text-align:right">${x.ratio.toFixed(1)}%</span><span class="${x.rising ? "up" : "dn"}">${x.rising ? "↑" : "↓"}</span></div>`).join("")}
+      <div class="muted" style="margin-top:6px">${t("棒＝上昇トレンドの銘柄の割合（0〜40%）、紫の線＝10日平均。")}</div>
+      <div class="links" style="margin-top:8px"><a href="${esc(e.sources.compass)}" target="_blank" rel="noopener">Monty Market Compass</a><a href="${esc(e.sources.ftd_dd)}" target="_blank" rel="noopener">FTD/DD</a><a href="${esc(e.sources.uptrend)}" target="_blank" rel="noopener">Uptrend</a><a href="${esc(e.sources.breadth)}" target="_blank" rel="noopener">Breadth</a></div>
+      <div class="muted">${t("公開ダッシュボードの集計で、売買のシグナルではありません。最終取得 {a}。", {a: ago(e.fetched_at)})}</div></div>`;
+  } catch (err) { $("#env").innerHTML = `<div class="card msg err">${esc(err.message)}</div>`; }
+}
+async function loadCalendar() {
+  try {
+    const d = await api("/api/calendar");
+    const today = new Intl.DateTimeFormat("en-CA", {timeZone: "America/New_York"}).format(new Date());
+    const wd = s => (LANG === "en" ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] : [..."日月火水木金土"])[new Date(s + "T12:00:00Z").getUTCDay()];
+    let last = "", html = "";
+    for (const e of d.events) {
+      if (e.day !== last) { html += `<div class="calday">${esc(e.day.slice(5).replace("-", "/"))}${LANG === "en" ? ` (${wd(e.day)})` : `（${wd(e.day)}）`}${e.day === today ? t(" 今日") : ""}</div>`; last = e.day; }
+      html += `<div class="ev ${e.day < today ? "past" : e.day === today ? "today" : ""}"><span class="imp ${esc(e.importance)}">${esc(e.importance)}</span>${esc(e.name)}
+        <span class="when">${esc(e.time_et)}${/^\d/.test(e.time_et) ? " ET" : ""} ・ ${esc(e.period)}</span>
+        ${!e.result && e.forecast ? `<div class="when" style="margin-top:2px">${esc(e.forecast)}</div>` : ""}
+        ${e.result ? `<div class="res">${esc(e.result)}${e.result_sources.length ? ` <span class="when">（${e.result_sources.map(u => esc(new URL(u).hostname.replace("www.", ""))).join("、")}）</span>` : ""}</div>` : ""}</div>`;
+    }
+    $("#cal").className = ""; $("#cal").innerHTML = html ? html + `<div class="muted" style="margin-top:6px">${t("予定は BLS・BEA・Census・FRB・Nasdaq の公表から。結果はニュース検索の要約で、公式の数字ではありません。")}</div>`
+      : `<div class="muted">${t("予定はまだありません。")}</div>`;
+  } catch (e) { $("#cal").textContent = e.message; }
+}
+async function loadMarket() {
+  try {
+    const d = await api("/api/market");
+    const n = d.notes[0];
+    $("#mNote").className = ""; $("#mNote").innerHTML = n
+      ? `<div style="white-space:pre-wrap">${esc(n.text)}</div><div class="muted" style="margin-top:6px">${t("{a}にまとめたメモ。AI が数字とニュースから書いたもので、予想や助言ではありません。", {a: ago(n.at)})}</div>`
+      : `<div class="muted">${t("まだメモがありません。収集は3時間ごとです。")}</div>`;
+    let g = "", rows = [];
+    for (const q of d.quotes) {
+      if (q.group !== g) { rows.push(`<tr class="g"><td colspan="4">${esc(q.group)}</td></tr>`); g = q.group; }
+      rows.push(`<tr><td>${esc(q.name)}${q.stale ? `<div class="muted">${t("更新失敗")}<br>${esc(q.as_of_ny)}</div>` : ""}</td><td class="n">${q.price.toLocaleString(undefined, {maximumFractionDigits: 2})}</td>
+        <td class="n ${cls(q.chg_1d_pct)}">${fmt(q.chg_1d_pct)}</td><td class="n ${cls(q.chg_5d_pct)}">${fmt(q.chg_5d_pct)}</td></tr>`);
+    }
+    $("#mQuotes").className = ""; $("#mQuotes").innerHTML = d.quotes.length
+      ? `<table class="qt"><tr class="g"><td></td><td class="n">${t("値")}</td><td class="n">${t("前日比")}</td><td class="n">${t("5日")}</td></tr>${rows.join("")}</table>
+         <div class="muted" style="margin-top:6px">${t("出典 {s}。最終収集 {a}。", {s: esc(d.source), a: d.last_run ? ago(d.last_run.at) : "-"})}</div>`
+      : `<div class="muted">${t("まだ数字がありません。")}</div>`;
+    $("#mNews").className = "news"; $("#mNews").innerHTML = d.news.length ? d.news.map(h =>
+      `<div><span class="imp ${esc(h.importance || "B")}">${esc(h.importance || "B")}</span><a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer">${esc(LANG === "en" ? h.title : (h.gist || h.title))}</a>
+       <small>${esc(h.source)} ・ ${ago(h.at)}${h.gist && LANG !== "en" ? " ・ " + esc(h.title) : ""}</small></div>`).join("")
+      : `<div class="muted">${t("まだニュースがありません。")}</div>`;
+  } catch (e) { $("#mNote").textContent = e.message; }
+}
+
+// push notifications: needs HTTPS and, on iPhone, the page opened from the Home Screen
+function b64ToBytes(s) {
+  const b = atob((s + "=".repeat((4 - s.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(b, c => c.charCodeAt(0));
+}
+async function pushState() {
+  const bar = $("#pushBar");
+  if (!window.isSecureContext || !("serviceWorker" in navigator)) {
+    bar.innerHTML = t("通知を受け取るには、https のアドレスで開いてホーム画面に追加してください。");
+    return;
+  }
+  const reg = await navigator.serviceWorker.register("/sw.js");
+  if (!("PushManager" in window) || !("Notification" in window)) {
+    bar.innerHTML = t("通知を受け取るには、共有ボタンから「ホーム画面に追加」して、そのアイコンから開いてください。");
+    return;
+  }
+  const sub = await reg.pushManager.getSubscription();
+  if (sub && Notification.permission === "granted") {
+    // Keep the server's copy current; it may have been dropped.
+    api("/api/push/subscribe", {method: "POST", body: JSON.stringify(sub.toJSON())}).catch(() => {});
+    bar.innerHTML = `${t("🔔 この端末に通知が届きます")} <button id="pushTest">${t("テスト")}</button>`;
+    $("#pushTest").onclick = async () => {
+      const d = await api("/api/push/test", {method: "POST", body: "{}"});
+      $("#pushTest").textContent = t(d.sent ? "送りました" : "送れませんでした");
+    };
+    return;
+  }
+  if (Notification.permission === "denied") {
+    bar.innerHTML = t("通知がオフになっています。iPhone の設定で、このアプリの通知を許可してください。");
+    return;
+  }
+  bar.innerHTML = `<button id="pushOn">${t("通知を受け取る")}</button> ${t("予約した依頼や相場メモが届いたら知らせます")}`;
+  $("#pushOn").onclick = async () => {
+    try {
+      if (await Notification.requestPermission() !== "granted") return pushState();
+      const {key} = await api("/api/push/key");
+      const s = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64ToBytes(key)});
+      await api("/api/push/subscribe", {method: "POST", body: JSON.stringify(s.toJSON())});
+      await api("/api/push/test", {method: "POST", body: "{}"});
+    } catch (e) { bar.textContent = t("通知を設定できませんでした: ") + e.message; return; }
+    pushState();
+  };
+}
+$("#langBtn").onclick = async () => {
+  await api("/api/settings", {method: "POST", body: JSON.stringify({lang: LANG === "en" ? "ja" : "en"})});
+  location.reload();
+};
+(async () => {
+  let checks = false;
+  try {
+    const st = await api("/api/settings"); LANG = st.lang; checks = !!st.checks;
+    chatEnabled = st.chat === true;
+  } catch (_) { /* keep Japanese */ }
+  if (!checks) { $("#reviewNav").remove(); $("#checks").remove(); }
+  applyStatic();
+  const chatTab = $('nav button[data-tab=chat]');
+  if (chatEnabled) {
+    chatTab.disabled = false;
+    setInterval(checkUnread, 30000);
+    checkUnread();
+    pushState().catch(e => { $("#pushBar").textContent = t("通知の準備に失敗しました: ") + e.message; });
+    chatTab.click();
+    sendState();
+  } else {
+    chatTab.remove();
+    $("#composer").remove();
+    $("#chat").remove();
+    $(".wkintro").remove();
+    $('nav button[data-tab=today]').click();
+  }
+})();
+</script>
+</body>
+</html>

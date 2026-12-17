@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-16T21:05:00-08:00",
+  "title": "Design System: Monty Trading Research",
+  "extensions": {
+    "colorMeta": {
+      "night-ink": {"role": "neutral", "displayName": "Night Ink", "canonical": "#0f1b2d"},
+      "desk-card": {"role": "neutral", "displayName": "Desk Card", "canonical": "#16243a"},
+      "composer-glass": {"role": "neutral", "displayName": "Composer Glass", "canonical": "#1a2740"},
+      "hairline": {"role": "neutral", "displayName": "Hairline", "canonical": "#2a3c55"},
+      "paper-white": {"role": "neutral", "displayName": "Paper White", "canonical": "#e8eef7"},
+      "slate-note": {"role": "neutral", "displayName": "Slate Note", "canonical": "#9fb1c9"},
+      "signal-blue": {"role": "primary", "displayName": "Signal Blue", "canonical": "#4f8cff"},
+      "signal-blue-deep": {"role": "primary", "displayName": "Signal Blue Deep", "canonical": "#2563d4"},
+      "calm-green": {"role": "semantic", "displayName": "Calm Green", "canonical": "#7ee0a1"},
+      "amber-caution": {"role": "semantic", "displayName": "Amber Caution", "canonical": "#ffc56b"},
+      "coral-alert": {"role": "semantic", "displayName": "Coral Alert", "canonical": "#ff7b72"},
+      "hero-navy": {"role": "neutral", "displayName": "Hero Navy", "canonical": "#0b1f4b"},
+      "chart-well": {"role": "neutral", "displayName": "Chart Well", "canonical": "#0f1626"}
+    },
+    "typographyMeta": {
+      "title": {"displayName": "Title", "purpose": "The app name in the header only."},
+      "headline": {"displayName": "Headline", "purpose": "Card and report section headings."},
+      "body": {"displayName": "Body", "purpose": "Chat bubbles, report text, page default."},
+      "label": {"displayName": "Label", "purpose": "Chips, sub-tabs, form labels, muted notes."},
+      "caption": {"displayName": "Caption", "purpose": "Timestamps, kinds, legends."},
+      "kpi": {"displayName": "KPI", "purpose": "Big compared numbers on Today."}
+    },
+    "shadows": [
+      {"name": "float-composer", "value": "0 6px 24px rgba(0,0,0,.35)", "purpose": "The floating composer."},
+      {"name": "float-popover", "value": "0 8px 24px rgba(0,0,0,.4)", "purpose": "The background-run details popover."}
+    ],
+    "motion": [
+      {"name": "spin", "value": "1s linear infinite", "purpose": "Background-run spinner only."}
+    ],
+    "breakpoints": [{"name": "column", "value": "720px"}]
+  },
+  "components": [
+    {"name": "Primary Button", "kind": "button", "refersTo": "button-primary", "description": "Full-width main action.",
+     "html": "<button class=\"ds-btn\">保存する</button>",
+     "css": ".ds-btn{display:block;width:100%;font:700 16px -apple-system,'Hiragino Sans',sans-serif;padding:12px;border:0;border-radius:14px;background:#4f8cff;color:#fff}.ds-btn:hover{background:#3f7cf0}.ds-btn:focus-visible{outline:2px solid #e8eef7;outline-offset:2px}.ds-btn:active{background:#2563d4}"},
+    {"name": "Ghost Button", "kind": "button", "refersTo": "button-ghost", "description": "Secondary action.",
+     "html": "<button class=\"ds-ghost\">あとで</button>",
+     "css": ".ds-ghost{display:block;width:100%;font:700 16px -apple-system,'Hiragino Sans',sans-serif;padding:12px;border:1px solid #2a3c55;border-radius:14px;background:none;color:#e8eef7}.ds-ghost:hover{background:#16243a}.ds-ghost:focus-visible{outline:2px solid #4f8cff;outline-offset:2px}.ds-ghost:active{background:#1e2c44}"},
+    {"name": "Chip", "kind": "chip", "refersTo": "chip", "description": "Filter or suggestion pill; selected state fills deep blue.",
+     "html": "<button class=\"ds-chip\">すべて</button><button class=\"ds-chip ds-on\">レポート</button>",
+     "css": ".ds-chip{font:13px -apple-system,'Hiragino Sans',sans-serif;padding:6px 12px;margin-right:6px;border-radius:999px;border:1px solid #2a3c55;background:none;color:#9fb1c9}.ds-chip:hover{color:#e8eef7}.ds-chip:focus-visible{outline:2px solid #4f8cff;outline-offset:2px}.ds-chip:active{background:#1e2c44}.ds-chip.ds-on{background:#2563d4;border-color:#2563d4;color:#fff}"},
+    {"name": "Chat Bubbles", "kind": "custom", "refersTo": "bubble-agent", "description": "Agent left on card, user right in blue.",
+     "html": "<div class=\"ds-log\"><div class=\"ds-b ds-a\">VIX は 23.77 です。</div><div class=\"ds-b ds-u\">ありがとう</div></div>",
+     "css": ".ds-log{display:flex;flex-direction:column;gap:10px;background:#0f1b2d;padding:12px}.ds-b{max-width:86%;padding:10px 13px;border-radius:18px;font:15px/1.6 -apple-system,'Hiragino Sans',sans-serif}.ds-a{align-self:flex-start;background:#16243a;border:1px solid #2a3c55;border-bottom-left-radius:6px;color:#e8eef7}.ds-u{align-self:flex-end;background:#4f8cff;color:#fff;border-bottom-right-radius:6px}"},
+    {"name": "Composer", "kind": "input", "refersTo": "composer", "description": "Floating pill with attach, text and mic/send.",
+     "html": "<div class=\"ds-comp\"><button class=\"ds-ic\" aria-label=\"添付\">+</button><input class=\"ds-in\" placeholder=\"相談したいこと\"><button class=\"ds-ic ds-send\" aria-label=\"送信\">↑</button></div>",
+     "css": ".ds-comp{display:flex;align-items:center;gap:4px;padding:5px 6px;background:#1a2740;border:1px solid #33496b;border-radius:28px;box-shadow:0 6px 24px rgba(0,0,0,.35)}.ds-in{flex:1;border:0;background:transparent;color:#e8eef7;font:16px -apple-system,'Hiragino Sans',sans-serif;outline:none}.ds-ic{width:42px;height:42px;border:0;border-radius:50%;background:transparent;color:#e8eef7;font-size:22px}.ds-ic:focus-visible{outline:2px solid #4f8cff}.ds-ic:active{background:#1e2c44}.ds-send{background:#4f8cff;color:#fff}"},
+    {"name": "Card", "kind": "card", "refersTo": "card", "description": "Default content surface.",
+     "html": "<div class=\"ds-card\"><h2>今日のマーケット</h2><p>S&amp;P 500 は小幅高。</p></div>",
+     "css": ".ds-card{background:#16243a;border:1px solid #2a3c55;border-radius:16px;padding:14px;color:#e8eef7;font:15px/1.6 -apple-system,'Hiragino Sans',sans-serif}.ds-card h2{font-size:16px;margin:0 0 8px}.ds-card p{margin:0}"}
+  ],
+  "narrative": {
+    "northStar": "The Night Research Desk",
+    "overview": "A dark navy desk under a single lamp. Cards and notes lie side by side, and nothing on the desk shouts. The owner comes here to think, look things up, and write down why they made a decision, usually on an iPhone, often before the US open or after the close. The interface stays quiet so that the research, not the chrome, holds the attention.\n\nThe product is a research and process assistant, never a signal service. The look must never resemble a trading terminal that urges action: no flashing tickers, no red/green as decoration, no buy/sell buttons. Color appears where it carries meaning: an action, a selection, or a state the owner must notice.",
+    "keyCharacteristics": [
+      "Calm and restrained; one blue accent, used only for actions and selection.",
+      "Dark, layered navy surfaces separated by thin hairlines rather than shadows.",
+      "Chat first: the conversation is the start screen, with a floating pill composer.",
+      "Rounded, soft forms (12–18px corners, full pills for chips and the composer).",
+      "System Japanese sans at product sizes; numbers set in tabular figures."
+    ],
+    "rules": [
+      {"name": "The One Lamp Rule", "body": "Signal Blue is the only accent. If something blue is not an action, a link or a current selection, it is wrong.", "section": "colors"},
+      {"name": "The Meaning-Only Color Rule", "body": "Green, amber and coral appear only to state a condition. Never use them to decorate or to make a ticker feel exciting.", "section": "colors"},
+      {"name": "The Tabular Numbers Rule", "body": "Any column or figure that is compared (prices, percentages, counts) uses `font-variant-numeric: tabular-nums`.", "section": "typography"},
+      {"name": "The Float-Only Shadow Rule", "body": "A shadow means \"this floats over the page\". Cards and list items never get one.", "section": "elevation"}
+    ],
+    "dos": [
+      "Do keep Signal Blue (#4f8cff) for actions, links and selection only.",
+      "Do use Signal Blue Deep (#2563d4) behind white text on selected chips and sub-tabs.",
+      "Do separate surfaces with 1px Hairline (#2a3c55) borders and tonal steps, not shadows.",
+      "Do use tabular figures for any number that is compared.",
+      "Do keep the composer and bottom nav clear of the safe area, and leave 150px at the bottom of the main column for them.",
+      "Do show long work as a quiet status (the background-run pill), never as a block in the conversation."
+    ],
+    "donts": [
+      "Don't add buy/sell-styled buttons, flashing prices or urgency colors; this is a research desk, not a terminal.",
+      "Don't use green, amber or coral as decoration.",
+      "Don't put shadows on cards or list items.",
+      "Don't set text below 11px, or secondary text on #2a3c55-level backgrounds where it loses contrast.",
+      "Don't introduce a second accent color or a display font."
+    ]
+  }
+}

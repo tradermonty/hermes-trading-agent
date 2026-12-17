@@ -12,6 +12,18 @@ A personal trading agent powered by Claude Trading Skills.
 
 > This repository was renamed from `hermes-trading-research-agent-work-package` on 2026-12-06. GitHub redirects the old repository URL, but the old landing-page URL no longer works. Existing clones keep working; to update the remote, run `git remote set-url origin https://github.com/tradermonty/hermes-trading-agent.git`. The Hermes profile name `trading-research-assistant` is unchanged.
 
+## Two ways to use it
+
+| | What you get | Start here |
+|---|---|---|
+| **Web app** | Monty Trading Research: a phone-friendly app with a research chat, today's market, a library of reports and skill results, and weekly summaries written from your chat. Runs on your own Mac or Linux next to Hermes. | [docs/13-web-app.md](docs/13-web-app.md) |
+| **Hermes profile** | The `trading-research-assistant` profile: slash-command bundles and scheduled briefs in Hermes' own chat, plus the `hermes-trading` runtime for records, reviews and read-only account observation. | [Quick Start](#quick-start-5-minutes) below |
+
+[![Watch the 1-minute demo of the web app](docs/media/web-app-demo-poster.png)](docs/media/web-app-demo.mp4)
+
+The web app is for one person on their own machine: it has no user accounts, so keep it on your machine and your
+Tailscale devices. Neither the app nor the profile places orders.
+
 ## What it does today, and where it is going
 
 The name covers the whole path the project is growing toward. What you can use is decided by the current stage, not by the name.
