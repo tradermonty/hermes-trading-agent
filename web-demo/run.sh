@@ -20,6 +20,13 @@ fi
 # Always reinstall the runtime from this checkout, so the demo runs the code you see.
 "$PY" -m pip install -q "aiohttp>=3.10" "mcp>=1.10,<2" certifi "pywebpush>=2,<3" "pypdf>=5,<7" "pillow>=11" "$REPO/runtime"
 export HERMES_TRADING_BIN="$RUN/venv/bin/hermes-trading" TRADING_DEMO_HOME="$RUN"
+# claude-trading-skills: download all skills and their libraries on first start, and refresh a week-old copy.
+stamp="$(cat "$RUN/skills-updated" 2>/dev/null || true)"
+case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
+if [ ! -d "$RUN/claude-trading-skills/skills" ] || [ $(( $(date +%s) - stamp )) -gt 604800 ]; then
+  echo "claude-trading-skills を準備しています（初回は数分かかります）"
+  bash "$DEMO/update_skills.sh" || echo "スキルの更新に失敗しました。前の版のまま起動します。"
+fi
 [ -s "$RUN/key" ] || openssl rand -hex 24 > "$RUN/key"
 DEMO_KEY="$(cat "$RUN/key")"
 API_SERVER_KEY="$DEMO_KEY"
@@ -40,9 +47,9 @@ if [ "$CHAT" = "1" ]; then
   fi
   export TAVILY_API_KEY="${TAVILY_API_KEY:-}"
   # Optional: Financial Modeling Prep, from the environment only.
-  export FMP_API_KEY="${FMP_API_KEY:-}"
+  export FMP_API_KEY="${FMP_API_KEY:-}" FINVIZ_API_KEY="${FINVIZ_API_KEY:-}"
   env -i HOME="$HOME" PATH="$PATH" LANG="${LANG:-en_US.UTF-8}" HERMES_HOME="$RUN/hermes" \
-    OPENCODE_API_KEY="$OPENCODE_API_KEY" TAVILY_API_KEY="$TAVILY_API_KEY" FMP_API_KEY="$FMP_API_KEY" API_SERVER_ENABLED=true API_SERVER_HOST=127.0.0.1 \
+    OPENCODE_API_KEY="$OPENCODE_API_KEY" TAVILY_API_KEY="$TAVILY_API_KEY" FMP_API_KEY="$FMP_API_KEY" FINVIZ_API_KEY="$FINVIZ_API_KEY" API_SERVER_ENABLED=true API_SERVER_HOST=127.0.0.1 \
     API_SERVER_PORT=8653 API_SERVER_KEY="$API_SERVER_KEY" \
     PYTHONPATH="$HERMES_SRC" "$HERMES_SRC/venv/bin/python" hermes_api.py > "$RUN/hermes.log" 2>&1 &
   HPID=$!

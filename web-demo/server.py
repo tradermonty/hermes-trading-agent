@@ -238,6 +238,34 @@ async def api_today(req: web.Request) -> web.Response:
                               "data": "synthetic example week (fictional SYN-* symbols)"})
 
 
+async def _skills_update_loop() -> None:
+    """Refresh claude-trading-skills once a week while the server runs (run.sh does it at start)."""
+    stamp = RUN / "skills-updated"
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            age = time.time() - float(stamp.read_text().strip())
+        except (OSError, ValueError):
+            age = 1e9
+        if age < 7 * 86400:
+            continue
+        try:
+            proc = await asyncio.create_subprocess_exec("bash", str(HERE / "update_skills.sh"),
+                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            out, _ = await proc.communicate()
+            logging.info("skills update (exit %s): %s", proc.returncode, out.decode(errors="replace")[-600:])
+            ok = proc.returncode == 0
+        except Exception:  # noqa: BLE001
+            logging.exception("skills update failed")
+            ok = False
+        if not ok:
+            stamp.write_text(str(int(time.time() - 6 * 86400)))  # try again in a day, not every hour
+
+
+async def _start_skills_update(app_: web.Application) -> None:
+    app_["skills_update"] = asyncio.create_task(_skills_update_loop())
+
+
 def _records() -> list[dict]:
     out = []
     for path in sorted((WEEK / "state" / "reviews" / "records").glob("*.json"), reverse=True)[:30]:
@@ -505,6 +533,7 @@ def make_app() -> web.Application:
         web.get("/api/followups", api_followups), web.post("/api/followups/{fid}", api_followup_act),
         web.get("/api/portfolio", api_portfolio), web.get("/api/lab", api_lab), web.post("/api/lab", api_lab),
     ])
+    app.on_startup.append(_start_skills_update)
     if os.environ.get("CHAT", "1") == "1":
         chat.routes(app)
     return app

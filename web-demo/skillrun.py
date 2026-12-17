@@ -1,0 +1,157 @@
+"""Find, read and run the skills of a claude-trading-skills checkout for the chat agent.
+
+The agent never gets a shell. It may only run a .py file inside skills/<id>/scripts/ of the checkout, with plain
+arguments, in a fresh folder under ~/.trading-demo/skill-runs, with market-data keys only (never broker keys),
+and with a time limit. update_skills.sh keeps the checkout current.
+"""
+import os
+import re
+import signal
+import subprocess
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import yaml
+
+RUN = Path(os.environ.get("TRADING_DEMO_HOME", Path.home() / ".trading-demo"))
+REPO = Path(os.environ.get("SKILLS_REPO", RUN / "claude-trading-skills"))
+PY = Path(os.environ.get("SKILLS_PY", RUN / "skills-venv/bin/python"))
+RUNS = RUN / "skill-runs"
+WAIT = 100  # seconds to wait in the chat turn (which has 180 in all); longer runs carry on
+LIMIT = 30 * 60  # a run is stopped after this
+READ_MAX = 20000
+OUT_MAX = 16000
+# Skills that start another AI agent or write outside their own run are left out.
+BLOCKED = {"skill-idea-miner", "dual-axis-skill-reviewer"}
+KEYS = ("FMP_API_KEY", "FINVIZ_API_KEY")  # broker keys are never passed
+ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
+READABLE = {".md", ".yaml", ".yml", ".json", ".txt", ".csv"}
+
+
+def _index() -> list[dict]:
+    try:
+        data = yaml.safe_load((REPO / "skills-index.yaml").read_text("utf-8"))
+    except FileNotFoundError:
+        raise RuntimeError("The skills checkout is missing; run update_skills.sh.") from None
+    return [s for s in data.get("skills", []) if s.get("id") not in BLOCKED]
+
+
+def _skill_dir(skill: str) -> Path:
+    skill = (skill or "").strip()
+    if not ID.match(skill) or skill in BLOCKED or not (REPO / "skills" / skill / "SKILL.md").is_file():
+        raise RuntimeError(f"No usable skill named {skill!r}. Use find_skills to see the names.")
+    return REPO / "skills" / skill
+
+
+def find(query: str = "") -> str:
+    words = [w for w in re.split(r"\W+", (query or "").lower()) if w]
+    rows = []
+    for s in _index():
+        text = " ".join(str(s.get(k, "")) for k in ("id", "display_name", "category", "summary")).lower()
+        if words and not any(w in text for w in words):
+            continue
+        keys = sorted({i["id"] for i in s.get("integrations", []) if i.get("requirement") == "required"})
+        rows.append(f"{s['id']} [{s.get('category', '')}] {s.get('summary', '')}" + (f" (needs: {', '.join(keys)})" if keys else ""))
+    head = f"{len(rows)} skills" + (f" matching {query!r}" if words else "") + ". Read one with read_skill before running it."
+    return head + "\n" + "\n".join(rows) if rows else f"No skill matches {query!r}. Call find_skills with no query for all."
+
+
+def read(skill: str, path: str = "SKILL.md") -> str:
+    base = _skill_dir(skill)
+    target = (base / (path or "SKILL.md")).resolve()
+    if base.resolve() not in target.parents or target.suffix.lower() not in READABLE or not target.is_file():
+        files = sorted(str(p.relative_to(base)) for p in base.rglob("*") if p.suffix.lower() in READABLE
+                       and "tests" not in p.parts)[:60]
+        return f"Cannot read {path!r}. Readable files: " + ", ".join(files)
+    text = target.read_text("utf-8", errors="replace")
+    scripts = sorted(p.name for p in (base / "scripts").glob("*.py") if not p.name.startswith("_")) if (base / "scripts").is_dir() else []
+    tail = "\n\n[Runnable scripts: " + (", ".join(scripts) or "none") + "]" if path in ("", "SKILL.md") else ""
+    return (text[:READ_MAX] + ("\n…(cut)" if len(text) > READ_MAX else "")) + tail
+
+
+def _arg_ok(a: str) -> bool:
+    # Plain options and values only: no absolute paths, home or parent folders, so output stays in the run folder.
+    value = re.sub(r"https?://", "", a)
+    return (len(a) <= 300 and ".." not in a and "\n" not in a
+            and not re.search(r"(^|[=,:]|^-[A-Za-z])[/~]", value))
+
+
+def run(skill: str, script: str, args: list[str]) -> str:
+    base = _skill_dir(skill)
+    target = (base / "scripts" / (script or "")).resolve()
+    if (base / "scripts").resolve() != target.parent or target.suffix != ".py" or not target.is_file():
+        return f"No script {script!r} in {skill}/scripts. Use read_skill to see the runnable scripts."
+    args = [str(a) for a in (args or [])]
+    if len(args) > 40 or not all(_arg_ok(a) for a in args):
+        return "Arguments must be plain options and values (no absolute paths, ~ or ..), at most 40."
+    if not PY.is_file():
+        return "The skills environment is not installed; run update_skills.sh."
+    rid = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(2).hex()}-{skill}"
+    work = RUNS / rid
+    work.mkdir(parents=True)
+    env = {"PATH": f"{PY.parent}:/usr/bin:/bin", "HOME": str(work), "LANG": "en_US.UTF-8",
+           "PYTHONPATH": f"{target.parent}:{REPO}", "MPLBACKEND": "Agg", "SSL_CERT_FILE": os.environ.get("SSL_CERT_FILE", "")}
+    env.update({k: os.environ[k] for k in KEYS if os.environ.get(k)})
+    # The shell only records the exit code, so a run that outlives this call can still be read later.
+    with open(work / ".stdout", "w") as out, open(work / ".stderr", "w") as err:
+        p = subprocess.Popen(["/bin/sh", "-c", '"$0" "$@"; echo $? > .exit', str(PY), str(target), *args],
+                             cwd=work, env=env, stdout=out, stderr=err, start_new_session=True)
+    timer = threading.Timer(LIMIT, _stop, (p,))
+    timer.daemon = True
+    timer.start()
+    try:
+        p.wait(timeout=WAIT)
+    except subprocess.TimeoutExpired:
+        return (f"Still running as run {rid!r}; long screens take several minutes. Tell the user it is running and "
+                f"will report when done, and call schedule_task with run_at_et {_et_in(6)!r} and the request "
+                f"'skill_result {rid} の結果を報告する'. Do not start it again.")
+    return result(rid)
+
+
+def _et_in(minutes: int) -> str:
+    return (datetime.now(ZoneInfo("America/New_York")) + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M")
+
+
+def _stop(p: subprocess.Popen) -> None:
+    if p.poll() is None:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def result(rid: str) -> str:
+    """What a run printed and the reports it wrote, or that it is still running."""
+    m = re.match(r"^\d{8}-\d{6}-(?:[0-9a-f]{4}-)?([a-z0-9-]+)$", rid or "")
+    if not m or not (RUNS / rid).is_dir():
+        return f"No skill run {rid!r}."
+    work = RUNS / rid
+    skill = m.group(1)
+    if not (work / ".exit").exists():
+        age = time.time() - time.mktime(time.strptime(rid[:15], "%Y%m%d-%H%M%S"))
+        if age > LIMIT + 60:
+            return f"Run {rid} was stopped (over {LIMIT // 60} minutes, or the server restarted) without a result."
+        return f"Run {rid} is still running ({int(age) // 60} min so far). Check again in a few minutes with schedule_task."
+    code = (work / ".exit").read_text().strip()
+    out = (work / ".stdout").read_text("utf-8", errors="replace")
+    err = (work / ".stderr").read_text("utf-8", errors="replace")
+    files = sorted(f for f in work.rglob("*") if f.is_file() and not f.name.startswith(".")
+                   and f.suffix.lower() in {".md", ".json", ".csv", ".txt"})
+    files.sort(key=lambda f: {".md": 0, ".json": 1}.get(f.suffix.lower(), 2))
+    parts = [f"[{skill} run {rid}, exit {code}. Data from the skill's own sources; check freshness in the output.]"]
+    if out.strip():
+        parts.append("stdout:\n" + out.strip()[-6000:])
+    if code != "0" and err.strip():
+        parts.append("stderr (end):\n" + err.strip()[-2000:])
+    left = OUT_MAX - sum(map(len, parts))
+    for f in files:  # markdown reports first, then json
+        if left <= 500:
+            parts.append(f"(more files not shown: {f.name} …)")
+            break
+        body = f.read_text("utf-8", errors="replace")[: left - 200]
+        parts.append(f"file {f.relative_to(work)}:\n{body}")
+        left -= len(body) + 50
+    return "\n\n".join(parts)

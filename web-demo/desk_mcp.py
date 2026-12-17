@@ -29,6 +29,7 @@ import history
 import journal
 import explainers
 import market
+import skillrun
 import tasks
 
 RUN = Path(os.environ.get("TRADING_DEMO_HOME", Path.home() / ".trading-demo"))
@@ -409,6 +410,48 @@ def draft_record(ticker: str, decision: str, setup: str, rationale: str, skip_re
     if isinstance(spec, str):
         return spec
     return f"Put this line, exactly, on its own line in the reply: [[record {journal.save_draft(spec)}]]"
+
+
+@mcp.tool()
+def find_skills(query: str = "") -> str:
+    """List the claude-trading-skills skills that can be run here (screeners, market regime, earnings, dividends,
+    position sizing...), one line each with what it does and any key it needs. query: words to filter by, such as
+    "vcp", "breadth" or "dividend"; empty for all."""
+    try:
+        return skillrun.find(query)
+    except Exception as e:  # noqa: BLE001
+        return _err(e)
+
+
+@mcp.tool()
+def read_skill(skill: str, path: str = "SKILL.md") -> str:
+    """Read a skill's instructions (SKILL.md, the default) or one of its reference files, before running it.
+    The SKILL.md answer ends with the list of runnable scripts."""
+    try:
+        return skillrun.read(skill, path)
+    except Exception as e:  # noqa: BLE001
+        return _err(e)
+
+
+@mcp.tool()
+async def run_skill(skill: str, script: str, args: list[str] | None = None) -> str:
+    """Run one script of a skill, as its SKILL.md describes, and get its output and the reports it wrote.
+    script: a file name from the runnable scripts list, e.g. "screen_vcp.py". args: its command-line options as a list,
+    e.g. ["--max-candidates", "20"]. Use relative output folders such as "reports". Waits up to 100 seconds; a longer
+    run carries on (up to 30 minutes) and is read later with skill_result. Market-data keys only; nothing can trade."""
+    try:
+        return await asyncio.to_thread(skillrun.run, skill, script, list(args or []))
+    except Exception as e:  # noqa: BLE001
+        return _err(e)
+
+
+@mcp.tool()
+def skill_result(run_id: str) -> str:
+    """The output of a skill run that was still running, by the run id run_skill gave."""
+    try:
+        return skillrun.result(run_id)
+    except Exception as e:  # noqa: BLE001
+        return _err(e)
 
 
 if __name__ == "__main__":
