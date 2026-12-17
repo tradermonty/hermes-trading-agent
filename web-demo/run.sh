@@ -18,7 +18,7 @@ if [ ! -x "$PY" ]; then
   "$PY" -m pip install -q --upgrade pip
 fi
 # Always reinstall the runtime from this checkout, so the demo runs the code you see.
-"$PY" -m pip install -q "aiohttp>=3.10" "mcp>=1.10,<2" certifi "pywebpush>=2,<3" "pypdf>=5,<7" "pillow>=11" "$REPO/runtime"
+"$PY" -m pip install -q "aiohttp>=3.10" "mcp>=1.10,<2" certifi "pywebpush>=2,<3" "pypdf>=5,<7" "pillow>=11" "reportlab>=4,<5" "$REPO/runtime"
 export HERMES_TRADING_BIN="$RUN/venv/bin/hermes-trading" TRADING_DEMO_HOME="$RUN"
 # claude-trading-skills: download all skills and their libraries on first start, and refresh a week-old copy.
 stamp="$(cat "$RUN/skills-updated" 2>/dev/null || true)"

@@ -6,11 +6,11 @@
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#0f1b2d">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Monty">
+<meta name="apple-mobile-web-app-title" content="Monty Trading Research">
 <title>Monty Trading Research</title>
 <link rel="icon" href="/favicon.png" type="image/png">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<link rel="manifest" href="/manifest.webmanifest">
+<link rel="manifest" href="/manifest.webmanifest?v=3">
 <style>
 :root{color-scheme:dark;--bg:#0f1b2d;--card:#16243a;--line:#2a3c55;--ink:#e8eef7;--sub:#9fb1c9;--accent:#4f8cff;--ok:#7ee0a1;--warn:#ffc56b;--bad:#ff7b72}
 *{box-sizing:border-box;min-width:0}
@@ -18,13 +18,18 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,
 header{position:sticky;top:0;z-index:2;background:var(--bg);padding:max(10px,env(safe-area-inset-top)) 16px 8px;border-bottom:1px solid var(--line)}
 header h1{font-size:18px;margin:0}
 .banner{font-size:12px;color:var(--warn);margin-top:2px}
-main{max-width:720px;margin:auto;padding:12px 14px calc(84px + env(safe-area-inset-bottom))}
-nav{position:fixed;bottom:0;left:0;right:0;z-index:2;display:flex;background:#0b1524;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
-nav button{flex:1;font:inherit;font-size:12px;color:var(--sub);background:none;border:0;padding:8px 0 10px;display:flex;flex-direction:column;align-items:center;gap:2px}
-nav button b{font-size:19px;line-height:1;height:19px;display:flex;align-items:center}
-nav button b svg{display:block}
-nav button.on{color:var(--ink)}
-nav button.on b{color:var(--accent)}
+main{max-width:720px;margin:auto;padding:12px 14px calc(150px + env(safe-area-inset-bottom))}
+body.nocompose main{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+nav{position:fixed;bottom:0;left:0;right:0;z-index:3;display:flex;justify-content:space-around;background:var(--bg);padding:6px 18px calc(6px + env(safe-area-inset-bottom))}
+nav button{flex:0 0 76px;height:50px;color:var(--sub);background:none;border:0;border-radius:25px;display:flex;align-items:center;justify-content:center}
+nav button svg{display:block}
+nav button img{width:30px;height:30px;border-radius:50%;opacity:.75}
+nav button.on{color:var(--ink);background:#1e2c44}
+nav button.on img{opacity:1}
+.subnav{display:none;position:sticky;top:52px;z-index:2;background:var(--bg);padding:4px 0 10px;gap:6px}
+body.review .subnav{display:flex}
+.subnav button{flex:1;font:inherit;font-size:14px;padding:7px 0;border-radius:999px;border:1px solid var(--line);background:none;color:var(--sub)}
+.subnav button.on{background:var(--accent);border-color:var(--accent);color:#fff}
 section{display:none}
 section.on{display:block}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px}
@@ -149,15 +154,31 @@ nav button i.dot{position:absolute;top:6px;left:58%;width:9px;height:9px;border-
 .explain .xz .xi{font-size:22px}.explain .xz .xl{font-size:12px}
 .explain .xso{margin-top:10px;font-size:13.5px;line-height:1.5;background:#1b2540;border-radius:8px;padding:8px 10px}
 .step{align-self:flex-start;color:var(--sub);font-size:13px}
-.composer{position:fixed;left:0;right:0;bottom:calc(58px + env(safe-area-inset-bottom));z-index:2;background:var(--bg);border-top:1px solid var(--line);padding:8px 12px;display:flex;gap:8px;max-width:720px;margin:auto}
-.composer{align-items:flex-end}
-.composer textarea{min-height:42px;height:42px;max-height:40vh;resize:none;padding:9px 12px;border-radius:20px;line-height:1.45;overflow-y:auto}
-.composer button{flex:none;height:42px;font:inherit;font-weight:700;border:0;border-radius:20px;background:var(--accent);color:#fff;padding:0 16px}
-.composer button:disabled{opacity:.5}
-.composer .clip{background:transparent;border:1px solid var(--line);color:var(--sub);width:42px;padding:0;display:flex;align-items:center;justify-content:center}
+.bgrun{align-self:stretch;border:1px dashed var(--line);border-radius:12px;padding:8px 12px;font-size:13px;color:var(--sub)}
+.bgrun small{font-size:12px}
+.spin{display:inline-block;width:10px;height:10px;margin-right:8px;border:2px solid var(--accent);border-right-color:transparent;border-radius:50%;animation:spin 1s linear infinite;vertical-align:-1px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.composer{position:fixed;left:12px;right:12px;bottom:calc(64px + env(safe-area-inset-bottom));z-index:3;max-width:696px;margin:auto;
+  display:flex;align-items:flex-end;gap:4px;padding:5px 6px;background:#1a2740;border:1px solid #33496b;border-radius:28px;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+body.nocompose .composer{display:none}
+.composer textarea{flex:1;width:100%;box-sizing:border-box;min-height:42px;height:42px;max-height:40vh;resize:none;padding:9px 6px;border:0;background:transparent;color:var(--ink);font:inherit;line-height:1.45;overflow-y:auto;outline:none}
 .composer .col{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0}
-.composer textarea{width:100%;box-sizing:border-box}
+.composer .ic{flex:none;width:42px;height:42px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink);display:flex;align-items:center;justify-content:center}
+.composer .ic:disabled{opacity:.4}
+.composer #chatSend{background:var(--accent);color:#fff}
+.composer #micBtn.rec{background:var(--bad);color:#fff}
 .files{display:flex;flex-wrap:wrap;gap:6px}
+.libtools{display:flex;gap:6px;overflow-x:auto;padding-bottom:8px}
+.libtools button{flex:none;font:inherit;font-size:13px;padding:5px 12px;border-radius:999px;border:1px solid var(--line);background:none;color:var(--sub)}
+.libtools button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+#libQ{width:100%;box-sizing:border-box;margin-bottom:10px}
+.libitem{display:block;width:100%;text-align:left;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin-bottom:8px}
+.libitem .k{font-size:12px;color:var(--sub)}
+.libview{background:var(--card);border:1px solid var(--accent);border-radius:14px;padding:12px;margin:-4px 0 10px}
+.dl{display:flex;gap:8px;margin:8px 0}
+.dl a{flex:1;text-align:center;font-size:14px;padding:8px 0;border-radius:10px;border:1px solid var(--accent);color:var(--accent);text-decoration:none}
+.repcard{border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:8px}
+.repcard .rt{font-weight:700;margin-bottom:4px}
 .files:empty{display:none}
 .fchip{display:inline-flex;align-items:center;gap:6px;max-width:100%;background:#17203a;border:1px solid var(--line);border-radius:10px;padding:4px 8px;font-size:13px;color:var(--ink)}
 .fchip img{width:34px;height:34px;object-fit:cover;border-radius:6px}
@@ -182,7 +203,17 @@ nav button i.dot{position:absolute;top:6px;left:58%;width:9px;height:9px;border-
   <h1>Monty Trading Research <button id="langBtn" class="langbtn">English</button></h1>
 </header>
 <main>
-  <section id="chat">
+  <div class="subnav" id="reviewNav">
+    <button data-sub="journal" class="on">記録</button><button data-sub="weekly">週次</button><button data-sub="questions">質問</button><button data-sub="checks">チェック</button>
+  </div>
+  <section id="library">
+    <input id="libQ" type="search" placeholder="ライブラリを検索">
+    <div class="libtools" id="libKinds">
+      <button data-k="" class="on">すべて</button><button data-k="report">レポート</button><button data-k="run">スキル</button><button data-k="explainer">図解</button><button data-k="chart">チャート</button>
+    </div>
+    <div id="libList" class="spin">読み込み中…</div>
+  </section>
+  <section id="chat" class="on">
     <div class="chips">
       <button data-q="今週の見送りで、ルールどおりだったか一緒に見てほしい">見送りの振り返り</button>
       <button data-q="集中度が上限を超えている銘柄について、確認すべきことを整理して">集中度を整理</button>
@@ -193,17 +224,9 @@ nav button i.dot{position:absolute;top:6px;left:58%;width:9px;height:9px;border-
     </div>
     <div class="pushbar" id="pushBar"></div>
     <div id="chatLog" class="chatlog"></div>
-    <div style="height:70px"></div>
-    <div class="composer" id="composer">
-      <button class="clip" id="clipBtn" aria-label="ファイルを添付"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
-      <input type="file" id="fileIn" accept="image/*,application/pdf,.pdf,.md,.txt,.csv,text/plain,text/markdown" multiple hidden>
-      <div class="col"><div class="files" id="pending"></div>
-      <textarea id="chatIn" rows="1" placeholder="相談したいこと"></textarea></div>
-      <button id="chatSend">送る</button>
-    </div>
   </section>
 
-  <section id="today" class="on">
+  <section id="today">
     <div id="env"><div class="card spin">相場環境を読み込み中…</div></div>
     <div class="card"><h2>今日のマーケット</h2><div id="todayBody" class="spin">読み込み中…</div></div>
     <div class="card"><h2>経済指標と決算の予定</h2><div id="cal" class="spin">読み込み中…</div></div>
@@ -277,13 +300,19 @@ nav button i.dot{position:absolute;top:6px;left:58%;width:9px;height:9px;border-
     </div>
   </section>
 </main>
+<div class="composer" id="composer">
+  <button class="ic" id="clipBtn" aria-label="ファイルを添付"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+  <input type="file" id="fileIn" accept="image/*,application/pdf,.pdf,.md,.txt,.csv,text/plain,text/markdown" multiple hidden>
+  <div class="col"><div class="files" id="pending"></div>
+  <textarea id="chatIn" rows="1" placeholder="相談したいこと"></textarea></div>
+  <button class="ic" id="micBtn" aria-label="音声で入力"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+  <button class="ic" id="chatSend" aria-label="送る"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+</div>
 <nav>
-  <button data-tab="today" class="on"><b>◎</b>今日</button>
-  <button data-tab="chat"><b><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H10l-5 4v-4H4z"/></svg></b>相談</button>
-  <button data-tab="journal"><b>✎</b>記録</button>
-  <button data-tab="weekly"><b>▦</b>週次</button>
-  <button data-tab="questions"><b>?</b>質問</button>
-  <button data-tab="checks"><b>⚑</b>チェック</button>
+  <button data-tab="chat" class="on" aria-label="相談" title="相談"><img src="/favicon.png" alt=""></button>
+  <button data-tab="today" aria-label="今日" title="今日"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2 3 10.4V20a1 1 0 0 0 1 1h5v-6h6v6h5a1 1 0 0 0 1-1v-9.6z"/></svg></button>
+  <button data-tab="library" aria-label="ライブラリ" title="ライブラリ"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7" cy="7" r="3"/><circle cx="17" cy="7" r="3"/><circle cx="7" cy="17" r="3"/><circle cx="17" cy="17" r="3"/></svg></button>
+  <button data-tab="review" aria-label="振り返り" title="振り返り"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h12l4 4v12H4z"/><path d="M8 12h8M8 16h5"/></svg></button>
 </nav>
 <script>
 const $ = s => document.querySelector(s);
@@ -404,6 +433,34 @@ const EN = {
 "形式に問題があります。": "The format has problems.",
 "AI からの問いかけ": "Question from the AI",
 "予約した依頼": "Scheduled request",
+"裏で実行した結果": "Background result",
+"この内容は表示しませんでした。": "This was not shown.",
+"まだありません。チャットで「レポートにまとめて」やスキルの実行を頼むと、ここに残ります。": "Nothing yet. Ask the chat for a report or to run a skill, and it is kept here.",
+"ライブラリで開く": "Open in the library",
+"レポートを保存しました": "Report saved",
+"ライブラリを検索": "Search the library",
+"すべて": "All",
+"レポート": "Reports",
+"スキル": "Skills",
+"図解": "Explainers",
+"チャート": "Charts",
+"記録": "Journal",
+"週次": "Weekly",
+"質問": "Questions",
+"チェック": "Checks",
+"相談": "Chat",
+"今日": "Today",
+"ライブラリ": "Library",
+"振り返り": "Review",
+"音声で入力": "Voice input",
+"スキルを探しています": "Finding a skill",
+"スキルの説明を読んでいます": "Reading the skill",
+"スキルを実行しています": "Running the skill",
+"スキルの結果を読んでいます": "Reading the skill result",
+"レポートを保存しています": "Saving the report",
+"裏で実行中": "Running in the background",
+"分": " min",
+"終わったら結果がここに届きます。その間も相談できます。": "The result will appear here when it finishes. You can keep chatting meanwhile.",
 "（図）": "(diagram)",
 "考えています": "Thinking",
 "考え直しています": "Rethinking",
@@ -535,12 +592,23 @@ const PHASE = {pre_open: "寄り付き前", open: "取引時間中", after_close
 const DEC = {enter: "エントリー", wait: "様子見", pass: "見送り"};
 
 // tabs
+let reviewSub = "journal";
+function showSection(id) {
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === id));
+  ({today: () => { loadToday(); loadCompass(); loadCalendar(); loadMarket(); }, chat: openChat, journal: loadRecords,
+    questions: loadQuestions, library: loadLibrary}[id] || (() => {}))();
+}
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
-  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
-  $("#composer").style.display = b.dataset.tab === "chat" ? "flex" : "none";
-  ({today: () => { loadToday(); loadCompass(); loadCalendar(); loadMarket(); }, chat: openChat, journal: loadRecords, questions: loadQuestions}[b.dataset.tab] || (() => {}))();
+  const tab = b.dataset.tab;
+  document.body.classList.toggle("review", tab === "review");
+  document.body.classList.toggle("nocompose", tab === "review");
+  showSection(tab === "review" ? reviewSub : tab);
   scrollTo(0, 0);
+});
+document.querySelectorAll("#reviewNav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#reviewNav button").forEach(x => x.classList.toggle("on", x === b));
+  reviewSub = b.dataset.sub; showSection(reviewSub); scrollTo(0, 0);
 });
 function seg(id, onchange) {
   const el = $(id);
@@ -681,16 +749,16 @@ let chatTimer = null, chatSeen = -1;
 function renderChat(d) {
   const log = $("#chatLog");
   const near = innerHeight + scrollY >= document.body.scrollHeight - 120;
-  const items = d.messages.map(m => `<div class="bubble ${m.role}${m.origin === "hello" || m.origin === "task" ? " hello" : ""}">${
-    m.origin === "hello" ? `<span class="tag">${t("AI からの問いかけ")}</span>` : m.origin === "task" ? `<span class="tag">${t("予約した依頼")}</span>` : ""}${
+  const items = d.messages.map(m => `<div class="bubble ${m.role}${m.origin === "hello" || m.origin === "task" || m.origin === "skill" ? " hello" : ""}">${
+    m.origin === "hello" ? `<span class="tag">${t("AI からの問いかけ")}</span>` : m.origin === "task" ? `<span class="tag">${t("予約した依頼")}</span>` : m.origin === "skill" ? `<span class="tag">${t("裏で実行した結果")}</span>` : ""}${
     m.files && m.files.length ? fileList(m.files) : ""}${m.role === "agent" ? withCharts(m.text) : esc(m.text)}</div>`);
   if (d.busy) {
     if (d.partial) items.push(`<div class="bubble agent">${esc(d.partial.replace(BLOCK_RE, t("（図）")))}</div>`);
     items.push(`<div class="step">${esc(t(d.step || "考えています"))}…</div>`);
   }
+  (d.running || []).forEach(r => items.push(`<div class="bgrun"><span class="spin"></span>${esc(t("裏で実行中"))}: ${esc(r.skill)} · ${r.minutes}${esc(t("分"))}<br><small>${esc(t("終わったら結果がここに届きます。その間も相談できます。"))}</small></div>`));
   if (!d.messages.length && !d.busy) items.push(`<div class="muted">${t("まだ会話がありません。下の欄に書くか、「AI から問いかけてもらう」を押してください。")}</div>`);
   log.innerHTML = items.join("");
-  $("#chatSend").disabled = d.busy;
   const n = d.messages.length + (d.busy ? 0.5 : 0);
   if (n !== chatSeen && (near || chatSeen < 0)) scrollTo(0, document.body.scrollHeight);
   chatSeen = n;
@@ -699,7 +767,8 @@ function renderChat(d) {
 const CHART_RE = /\[\[chart ([\^A-Z0-9.,=-]{1,60}) (\d{4}-\d{2}-\d{2}) (\d{4}-\d{2}-\d{2})\]\]/g;
 const EXPLAIN_RE = /\[\[explain (\d{1,9})\]\]/g;
 const RECORD_RE = /\[\[record (\d{1,9})\]\]/g;
-const BLOCK_RE = new RegExp(CHART_RE.source + "|" + EXPLAIN_RE.source + "|" + RECORD_RE.source, "g");
+const REPORT_RE = /\[\[report (\d{1,9})\]\]/g;
+const BLOCK_RE = new RegExp(CHART_RE.source + "|" + EXPLAIN_RE.source + "|" + RECORD_RE.source + "|" + REPORT_RE.source, "g");
 const chartCache = {};
 const COLORS = ["#6ea8fe", "#f0b35a", "#7bd88f", "#e58ac9"];
 function withCharts(text) {
@@ -710,6 +779,9 @@ function withCharts(text) {
       const key = `${m[1]}|${m[2]}|${m[3]}`;
       out += `<div class="chart" data-k="${esc(key)}">${chartCache[key] || `<div class="muted">${t("チャートを読み込んでいます…")}</div>`}</div>`;
       if (!(key in chartCache)) loadChart(key);
+    } else if (m[6]) {
+      out += `<div class="repcard"><div class="rt">📄 ${t("レポートを保存しました")}</div>${dlLinks("report", m[6])}
+        <button class="btn ghost" data-open-report="${m[6]}">${t("ライブラリで開く")}</button></div>`;
     } else if (m[5]) {
       const key = "r" + m[5];
       out += `<div class="draft" data-k="${key}">${chartCache[key] || `<div class="muted">${t("記録の下書きを読み込んでいます…")}</div>`}</div>`;
@@ -723,6 +795,63 @@ function withCharts(text) {
   }
   return out + esc(text.slice(last).replace(/^\s+/, ""));
 }
+function dlLinks(kind, key) {
+  const u = `/api/library/${kind}/${encodeURIComponent(key)}`;
+  return `<div class="dl"><a href="${u}?fmt=pdf" download>PDF</a><a href="${u}?fmt=md" download>Markdown</a></div>`;
+}
+// Library: everything the chat made, newest first, with a filter and a search box.
+let libItems = [], libKind = "", libOpen = "";
+const LIBKIND = {report: "レポート", run: "スキル", explainer: "図解", chart: "チャート"};
+async function loadLibrary() {
+  try { libItems = (await api("/api/library")).items; drawLibrary(); }
+  catch (e) { $("#libList").innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
+}
+function drawLibrary() {
+  const q = $("#libQ").value.trim().toLowerCase();
+  const rows = libItems.filter(i => (!libKind || i.kind === libKind) && (!q || i.title.toLowerCase().includes(q)));
+  $("#libList").classList.remove("spin");
+  $("#libList").innerHTML = rows.length ? rows.map(i => {
+    const key = `${i.kind}:${i.id}`;
+    const when = new Date(i.created * 1000).toLocaleString(LANG === "en" ? "en-US" : "ja-JP", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
+    return `<button class="libitem" data-lib="${esc(key)}"><div class="k">${esc(t(LIBKIND[i.kind]))} ・ ${esc(when)}</div>${esc(i.title)}</button>`
+      + (libOpen === key ? `<div class="libview" id="libView">${t("読み込み中…")}</div>` : "");
+  }).join("") : `<div class="muted">${t("まだありません。チャットで「レポートにまとめて」やスキルの実行を頼むと、ここに残ります。")}</div>`;
+  if (libOpen) openLib(libOpen);
+}
+async function openLib(key) {
+  const [kind, ...rest] = key.split(":"), id = rest.join(":");
+  const box = $("#libView");
+  if (!box) return;
+  try {
+    if (kind === "report" || kind === "run") {
+      const d = await api(`/api/library/${kind}/${encodeURIComponent(id)}`);
+      box.innerHTML = d.blocked ? t("この内容は表示しませんでした。") : dlLinks(kind, id) + `<div class="md">${md(d.body)}</div>`;
+    } else if (kind === "explainer") {
+      const d = await api(`/api/explainer/${id}`);
+      box.innerHTML = `<div class="explain">${d.blocked ? t("この図は表示しませんでした。") : drawExplainer(d)}</div>`;
+    } else {
+      const [syms, from, to] = id.split("|");
+      box.innerHTML = withCharts(`[[chart ${syms} ${from} ${to}]]`);
+    }
+  } catch (e) { box.textContent = e.message; }
+}
+$("#libList").addEventListener("click", e => {
+  const b = e.target.closest("button[data-lib]");
+  if (!b) return;
+  libOpen = libOpen === b.dataset.lib ? "" : b.dataset.lib;
+  drawLibrary();
+});
+$("#libQ").addEventListener("input", drawLibrary);
+document.querySelectorAll("#libKinds button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#libKinds button").forEach(x => x.classList.toggle("on", x === b));
+  libKind = b.dataset.k; drawLibrary();
+});
+document.addEventListener("click", e => {
+  const b = e.target.closest("button[data-open-report]");
+  if (!b) return;
+  libOpen = `report:${b.dataset.openReport}`;
+  document.querySelector("nav button[data-tab=library]").click();
+});
 async function loadDraft(id) {
   const key = "r" + id;
   chartCache[key] = `<div class="muted">${t("記録の下書きを読み込んでいます…")}</div>`;
@@ -842,7 +971,8 @@ async function pollChat() {
   clearTimeout(chatTimer);
   try {
     const d = await api("/api/chat"); renderChat(d);
-    if (d.busy || $("#chat").classList.contains("on")) chatTimer = setTimeout(pollChat, d.busy ? 1000 : 8000);
+    const live = d.busy || (d.running || []).length;
+    if (live || $("#chat").classList.contains("on")) chatTimer = setTimeout(pollChat, d.busy ? 1000 : live ? 5000 : 8000);
   } catch (e) { chatTimer = setTimeout(pollChat, 5000); }
 }
 async function openChat() {
@@ -862,8 +992,30 @@ function drawPending() {
   $("#pending").innerHTML = pending.map(f => `<span class="fchip${f.error ? " err" : ""}">${f.thumb ? `<img src="${f.thumb}" alt="">` : "📄"}
     <span class="fn">${esc(f.name)}</span><span class="fs">${esc(f.error || (f.id ? f.note || "" : t("読み込み中…")))}</span>
     <button data-rm="${f.key}" aria-label="remove">×</button></span>`).join("");
+  sendState();
+}
+// The right button is the microphone while the box is empty, and the send arrow once there is something to send.
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+function sendState() {
+  const has = $("#chatIn").value.trim() || pending.length;
+  $("#chatSend").style.display = has || !Speech ? "flex" : "none";
+  $("#micBtn").style.display = has || !Speech ? "none" : "flex";
   $("#chatSend").disabled = pending.some(f => !f.id && !f.error);
 }
+$("#chatIn").addEventListener("input", sendState);
+let rec = null;
+$("#micBtn").onclick = () => {
+  if (rec) { rec.stop(); return; }
+  rec = new Speech();
+  rec.lang = LANG === "en" ? "en-US" : "ja-JP";
+  rec.interimResults = true;
+  const before = $("#chatIn").value;
+  rec.onresult = e => { $("#chatIn").value = before + [...e.results].map(r => r[0].transcript).join(""); growInput(); };
+  rec.onend = () => { rec = null; $("#micBtn").classList.remove("rec"); sendState(); };
+  rec.onerror = rec.onend;
+  $("#micBtn").classList.add("rec");
+  rec.start();
+};
 $("#pending").addEventListener("click", e => {
   const b = e.target.closest("button[data-rm]");
   if (b) { pending = pending.filter(f => String(f.key) !== b.dataset.rm); drawPending(); }
@@ -907,13 +1059,20 @@ async function sendChat(text) {
   text = text.trim();
   const files = pending.filter(f => f.id).map(f => f.id);
   if (!text && !files.length) return;
-  $("#chatSend").disabled = true;
-  try {
-    await api("/api/chat", {method: "POST", body: JSON.stringify({text, files})});
-    $("#chatIn").value = ""; growInput(); pending = []; drawPending();
+  if (!$("#chat").classList.contains("on")) document.querySelector("nav button[data-tab=chat]").click();
+  const kept = {value: $("#chatIn").value, pending};
+  $("#chatIn").value = ""; growInput(); pending = []; drawPending();
+  // Show the message at once; the next poll replaces it with the stored one.
+  $("#chatLog").querySelectorAll(".muted").forEach(el => el.remove());
+  $("#chatLog").insertAdjacentHTML("beforeend", `<div class="bubble user">${kept.pending.length
+    ? `<div class="files">${kept.pending.map(f => `<span class="fchip">${f.thumb ? `<img src="${f.thumb}" alt="">` : "📄"} <span class="fn">${esc(f.name)}</span></span>`).join("")}</div>` : ""}${esc(text)}</div>
+    <div class="step">${esc(t("考えています"))}…</div>`);
+  scrollTo(0, document.body.scrollHeight);
+  try { await api("/api/chat", {method: "POST", body: JSON.stringify({text, files})}); }
+  catch (e) {
+    $("#chatIn").value = kept.value; growInput(); pending = kept.pending; drawPending();
+    alert(e.message);
   }
-  catch (e) { alert(e.message === "Conflict" ? t("返事を作っているところです。少しお待ちください。") : e.message); }
-  $("#chatSend").disabled = false;
   pollChat();
 }
 $("#chatSend").onclick = () => sendChat($("#chatIn").value);
@@ -930,7 +1089,6 @@ $("#askMe").onclick = async () => {
   try { await api("/api/chat/hello", {method: "POST", body: JSON.stringify({force: true})}); } catch (e) {}
   pollChat();
 };
-$("#composer").style.display = "none";
 document.querySelectorAll(".chips button[data-r]").forEach(b => b.onclick = async () => {
   try { await api("/api/chat/routine", {method: "POST", body: JSON.stringify({kind: b.dataset.r})}); }
   catch (e) { alert(e.message === "Conflict" ? t("返事を作っているところです。少しお待ちください。") : e.message); }
@@ -1093,8 +1251,8 @@ $("#langBtn").onclick = async () => {
   try { LANG = (await api("/api/settings")).lang; } catch (_) { /* keep Japanese */ }
   applyStatic();
   pushState().catch(e => { $("#pushBar").textContent = t("通知の準備に失敗しました: ") + e.message; });
-  loadToday(); loadCompass(); loadCalendar(); loadMarket();
-  if (location.hash === "#chat") document.querySelector("nav button[data-tab=chat]").click();
+  document.querySelector("nav button[data-tab=chat]").click();
+  sendState();
 })();
 </script>
 </body>

@@ -28,6 +28,7 @@ import fmp
 import history
 import journal
 import explainers
+import library
 import market
 import skillrun
 import tasks
@@ -410,6 +411,19 @@ def draft_record(ticker: str, decision: str, setup: str, rationale: str, skip_re
     if isinstance(spec, str):
         return spec
     return f"Put this line, exactly, on its own line in the reply: [[record {journal.save_draft(spec)}]]"
+
+
+@mcp.tool()
+def save_report(title: str, markdown: str) -> str:
+    """Save a research report to the user's library, where they can read it and download it as PDF or Markdown.
+    Use it when the user asks for a report, a write-up or 「レポートにまとめて」. Gather the facts with the other tools
+    first. markdown: the full report, in the user's language, with ## sections: 要点 (3-5 bullets), the findings with
+    numbers and their dates, リスクと反対材料, データの日付と出典 (with links), 次に確かめること. Tables are fine.
+    No buy/sell advice. Returns one line, [[report N]], to copy as is onto its own line in the reply."""
+    out = library.save_report(title, markdown)
+    if isinstance(out, str):
+        return out
+    return f"Put this line, exactly, on its own line in the reply: [[report {out}]]"
 
 
 @mcp.tool()

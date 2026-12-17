@@ -20,7 +20,7 @@ RUN = Path(os.environ.get("TRADING_DEMO_HOME", Path.home() / ".trading-demo"))
 REPO = Path(os.environ.get("SKILLS_REPO", RUN / "claude-trading-skills"))
 PY = Path(os.environ.get("SKILLS_PY", RUN / "skills-venv/bin/python"))
 RUNS = RUN / "skill-runs"
-WAIT = 100  # seconds to wait in the chat turn (which has 180 in all); longer runs carry on
+WAIT = 15  # seconds to wait in the chat turn; longer runs carry on in the background
 LIMIT = 30 * 60  # a run is stopped after this
 READ_MAX = 20000
 OUT_MAX = 16000
@@ -105,10 +105,39 @@ def run(skill: str, script: str, args: list[str]) -> str:
     try:
         p.wait(timeout=WAIT)
     except subprocess.TimeoutExpired:
-        return (f"Still running as run {rid!r}; long screens take several minutes. Tell the user it is running and "
-                f"will report when done, and call schedule_task with run_at_et {_et_in(6)!r} and the request "
-                f"'skill_result {rid} の結果を報告する'. Do not start it again.")
+        (work / ".background").write_text(script)
+        return (f"Running in the background as run {rid!r}. In one or two sentences, tell the user it is running and "
+                "that the result will be posted to this chat automatically when it finishes, and that they can keep "
+                "talking meanwhile. Do not schedule a check and do not start it again.")
     return result(rid)
+
+
+def _age(rid: str) -> float:
+    return time.time() - time.mktime(time.strptime(rid[:15], "%Y%m%d-%H%M%S"))
+
+
+def running() -> list[dict]:
+    """Background runs not finished yet, for the chat screen."""
+    out = []
+    for d in sorted(RUNS.glob("*/.background")) if RUNS.is_dir() else []:
+        rid = d.parent.name
+        if not (d.parent / ".exit").exists() and _age(rid) < LIMIT + 60:
+            m = re.match(r"^\d{8}-\d{6}-(?:[0-9a-f]{4}-)?([a-z0-9-]+)$", rid)
+            out.append({"run": rid, "skill": m.group(1) if m else rid, "minutes": int(_age(rid)) // 60})
+    return out
+
+
+def finished_unreported() -> list[str]:
+    """Background runs that ended (or were stopped) and have not been reported in the chat; marks them reported."""
+    out = []
+    for d in sorted(RUNS.glob("*/.background")) if RUNS.is_dir() else []:
+        work = d.parent
+        if (work / ".reported").exists():
+            continue
+        if (work / ".exit").exists() or _age(work.name) >= LIMIT + 60:
+            (work / ".reported").touch()
+            out.append(work.name)
+    return out
 
 
 def _et_in(minutes: int) -> str:
@@ -131,7 +160,7 @@ def result(rid: str) -> str:
     work = RUNS / rid
     skill = m.group(1)
     if not (work / ".exit").exists():
-        age = time.time() - time.mktime(time.strptime(rid[:15], "%Y%m%d-%H%M%S"))
+        age = _age(rid)
         if age > LIMIT + 60:
             return f"Run {rid} was stopped (over {LIMIT // 60} minutes, or the server restarted) without a result."
         return f"Run {rid} is still running ({int(age) // 60} min so far). Check again in a few minutes with schedule_task."

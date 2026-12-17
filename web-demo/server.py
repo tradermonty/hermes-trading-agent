@@ -24,11 +24,12 @@ if not os.environ.get("SSL_CERT_FILE"):
         pass
 import asyncio
 import hashlib
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 import hmac
 import ipaddress
 import json
 import logging
+import re
 import secrets
 import tempfile
 import time
@@ -466,7 +467,7 @@ PUBLIC_FILES = {"/favicon.png": ("favicon.png", "image/png"), "/icon-180.png": (
 
 async def public_file(req: web.Request) -> web.Response:
     name, kind = PUBLIC_FILES[req.path]
-    cache = "no-cache" if name == "sw.js" else "max-age=3600"
+    cache = "no-cache" if name in ("sw.js", "manifest.webmanifest") else "max-age=3600"
     return web.Response(body=(STATIC / name).read_bytes(), content_type=kind, headers={"Cache-Control": cache})
 
 
@@ -504,6 +505,46 @@ async def api_chart(req: web.Request) -> web.Response:
     return web.json_response(i18n.chart(d) if i18n.lang() == "en" else d, headers={"Cache-Control": "max-age=3600"})
 
 
+def app_chat_messages(app: web.Application) -> list[dict]:
+    chat_ = app.get("chat")
+    return chat_.state["messages"] if chat_ else []
+
+
+async def api_library(req: web.Request) -> web.Response:
+    """Everything the chat made: reports, skill run reports, explainers and charts."""
+    import library
+    return web.json_response({"items": library.items(app_chat_messages(req.app))})
+
+
+async def api_library_doc(req: web.Request) -> web.Response:
+    """One report or skill run report: JSON to read, or ?fmt=md / ?fmt=pdf to download."""
+    import library
+    kind, key = req.match_info["kind"], req.match_info["key"]
+    if kind == "report":
+        try:
+            doc = library.report(int(key))
+        except ValueError:
+            doc = None
+    elif kind == "run":
+        doc = library.run_doc(key)
+    else:
+        doc = None
+    if not doc:
+        return _error("not found", 404)
+    if chat.Chat._blocked(doc["body"]):
+        return web.json_response({"blocked": True})
+    fmt = req.query.get("fmt", "")
+    stem = re.sub(r"[^\w.-]+", "_", doc["title"]).strip("_")[:60] or "report"
+    if fmt == "md":
+        return web.Response(body=doc["body"].encode("utf-8"), content_type="text/markdown", charset="utf-8",
+                            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(stem)}.md"})
+    if fmt == "pdf":
+        body = await asyncio.to_thread(library.pdf, doc["title"], doc["body"], doc["created"])
+        return web.Response(body=body, content_type="application/pdf",
+                            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(stem)}.pdf"})
+    return web.json_response(doc)
+
+
 async def api_explainer(req: web.Request) -> web.Response:
     """One stored explainer spec. Checked again for buy/sell wording before it is shown."""
     try:
@@ -523,6 +564,7 @@ def make_app() -> web.Application:
         web.get("/", index), web.get("/healthz", healthz), web.post("/enter", enter),
         *[web.get(path, public_file) for path in PUBLIC_FILES],
         web.get("/api/draft/{did}", api_draft), web.post("/api/draft/{did}", api_draft),
+        web.get("/api/library", api_library), web.get("/api/library/{kind}/{key}", api_library_doc),
         web.get("/api/journal", api_journal), web.post("/api/journal", api_journal),
         web.post("/api/attach", api_attach), web.get("/api/attach/{aid}", api_attach),
         web.get("/api/settings", api_settings), web.post("/api/settings", api_settings),
