@@ -154,8 +154,12 @@ nav button i.dot{position:absolute;top:6px;left:58%;width:9px;height:9px;border-
 .explain .xz .xi{font-size:22px}.explain .xz .xl{font-size:12px}
 .explain .xso{margin-top:10px;font-size:13.5px;line-height:1.5;background:#1b2540;border-radius:8px;padding:8px 10px}
 .step{align-self:flex-start;color:var(--sub);font-size:13px}
-#bgBar{font-size:12px;color:var(--sub);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bgBar{position:absolute;right:16px;bottom:-14px;z-index:3;font-size:12px}
 #bgBar:empty{display:none}
+#bgBtn{font:inherit;font-size:12px;color:var(--sub);background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:2px 10px}
+.bgpop{position:absolute;right:0;top:28px;width:min(320px,80vw);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.4);font-size:13px;line-height:1.5}
+.bgrow{padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--line)}
+.bgrow code{display:block;margin-top:4px;font-size:11px;color:var(--sub);white-space:pre-wrap;word-break:break-all}
 .spinner{display:inline-block;width:8px;height:8px;margin-right:6px;border:2px solid var(--accent);border-right-color:transparent;border-radius:50%;animation:spin 1s linear infinite;vertical-align:-1px}
 @keyframes spin{to{transform:rotate(360deg)}}
 .composer{position:fixed;left:12px;right:12px;bottom:calc(64px + env(safe-area-inset-bottom));z-index:3;max-width:696px;margin:auto;
@@ -454,6 +458,10 @@ const EN = {
 "ライブラリ": "Library",
 "振り返り": "Review",
 "音声で入力": "Voice input",
+"{n}件 実行中": "{n} running",
+"開始": "Started",
+"分経過": " min so far",
+"終わったら結果がチャットに届きます。その間も相談できます。": "The result will be posted to the chat when it finishes. You can keep chatting meanwhile.",
 "スキルを探しています": "Finding a skill",
 "スキルの説明を読んでいます": "Reading the skill",
 "スキルを実行しています": "Running the skill",
@@ -746,7 +754,11 @@ $("#labJa").onclick = () => lab({}, "?lang=ja");
 $("#labPaste").onclick = () => lab({method: "POST", body: JSON.stringify({json: $("#labJson").value})});
 
 // chat
-let chatTimer = null, chatSeen = -1;
+let chatTimer = null, chatSeen = -1, bgOpen = false;
+document.addEventListener("click", e => {
+  if (e.target.closest("#bgBtn")) { bgOpen = !bgOpen; pollChat(); }
+  else if (bgOpen && !e.target.closest(".bgpop")) { bgOpen = false; pollChat(); }
+});
 function renderChat(d) {
   const log = $("#chatLog");
   const near = innerHeight + scrollY >= document.body.scrollHeight - 120;
@@ -757,7 +769,11 @@ function renderChat(d) {
     if (d.partial) items.push(`<div class="bubble agent">${esc(d.partial.replace(BLOCK_RE, t("（図）")))}</div>`);
     items.push(`<div class="step">${esc(t(d.step || "考えています"))}…</div>`);
   }
-  $("#bgBar").innerHTML = (d.running || []).map(r => `<span class="spinner"></span>${esc(r.skill)} ${r.minutes}${esc(t("分"))}`).join("　");
+  const runs = d.running || [];
+  $("#bgBar").innerHTML = runs.length ? `<button id="bgBtn" aria-expanded="${bgOpen}"><span class="spinner"></span>${esc(t("{n}件 実行中", {n: runs.length}))}</button>`
+    + (bgOpen ? `<div class="bgpop">${runs.map(r => `<div class="bgrow"><b>${esc(r.skill)}</b> <span class="muted">${esc(r.script)}</span>
+        <div class="muted">${esc(t("開始"))} ${esc(r.started)} ・ ${r.minutes}${esc(t("分経過"))}</div>${r.progress ? `<code>${esc(r.progress)}</code>` : ""}</div>`).join("")}
+        <div class="muted">${esc(t("終わったら結果がチャットに届きます。その間も相談できます。"))}</div></div>` : "") : "";
   if (!d.messages.length && !d.busy) items.push(`<div class="muted">${t("まだ会話がありません。下の欄に書くか、「AI から問いかけてもらう」を押してください。")}</div>`);
   log.innerHTML = items.join("");
   const n = d.messages.length + (d.busy ? 0.5 : 0);

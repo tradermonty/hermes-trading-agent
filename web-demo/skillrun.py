@@ -123,8 +123,23 @@ def running() -> list[dict]:
         rid = d.parent.name
         if not (d.parent / ".exit").exists() and _age(rid) < LIMIT + 60:
             m = re.match(r"^\d{8}-\d{6}-(?:[0-9a-f]{4}-)?([a-z0-9-]+)$", rid)
-            out.append({"run": rid, "skill": m.group(1) if m else rid, "minutes": int(_age(rid)) // 60})
+            out.append({"run": rid, "skill": m.group(1) if m else rid, "minutes": int(_age(rid)) // 60,
+                        "script": d.read_text().strip()[:80], "started": rid[9:11] + ":" + rid[11:13],
+                        "progress": _last_line(d.parent)})
     return out
+
+
+def _last_line(work: Path) -> str:
+    """The newest line the run printed, keys masked: shows how far it got."""
+    from redact import redact
+    newest = max((work / ".stdout", work / ".stderr"), key=lambda f: f.stat().st_mtime if f.exists() else 0)
+    try:
+        with open(newest, "rb") as f:
+            f.seek(max(0, f.seek(0, 2) - 2000))
+            lines = [ln.strip() for ln in f.read().decode("utf-8", "replace").splitlines() if ln.strip()]
+    except OSError:
+        return ""
+    return redact(lines[-1])[:120] if lines else ""
 
 
 def finished_unreported() -> list[str]:
