@@ -1,6 +1,6 @@
 """The app's language (ja or en) and the English labels for data the server stores in Japanese.
 
-One setting for the whole app: the demo has one operator, and the agent's own messages
+One setting for the whole app: the app has one owner, and the agent's own messages
 (notes, opening questions, scheduled results) are written in it.
 Stored data keeps the language it was written in; only labels are translated when read.
 """
@@ -11,7 +11,7 @@ import os
 import re
 from pathlib import Path
 
-RUN = Path(os.environ.get("TRADING_DEMO_HOME", Path.home() / ".trading-demo"))
+RUN = Path(os.environ.get("TRADING_APP_HOME", Path.home() / ".trading-app"))
 SETTINGS = RUN / "settings.json"
 LANGS = ("ja", "en")
 

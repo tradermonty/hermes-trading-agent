@@ -1,6 +1,6 @@
 """Run only Hermes' chat API: no gateway, so no task dispatcher, cron or messaging.
 
-Run with the Hermes virtualenv's Python and HERMES_HOME set to the demo's own folder.
+Run with the Hermes virtualenv's Python and HERMES_HOME set to the app's own folder.
 """
 import asyncio
 import logging
@@ -12,7 +12,7 @@ from pathlib import Path
 HOME = Path(os.environ.get("HERMES_HOME") or "/nonexistent").resolve()
 _USER = (Path.home() / ".hermes").resolve()
 if HOME.name != "hermes" or HOME == _USER or _USER in HOME.parents or not (HOME.parent / "key").is_file():
-    sys.exit("HERMES_HOME must be the demo's own folder")
+    sys.exit("HERMES_HOME must be the app's own folder")
 
 from gateway.config import PlatformConfig  # noqa: E402
 from gateway.platforms.api_server import APIServerAdapter  # noqa: E402

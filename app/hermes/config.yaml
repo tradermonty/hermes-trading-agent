@@ -1,4 +1,4 @@
-# Isolated Hermes for the trading web demo. The agent may use the read-only desk tools and nothing else.
+# Isolated Hermes for the trading web app. The agent may use the read-only desk tools and nothing else.
 model:
   default: glm-5.3
   provider: custom:opencode
@@ -24,9 +24,9 @@ platform_toolsets:
 mcp_servers:
   desk:
     command: __PY__
-    args: [__DEMO__/desk_mcp.py]
+    args: [__APP__/desk_mcp.py]
     env:
-      TRADING_DEMO_HOME: __RUN__
+      TRADING_APP_HOME: __RUN__
       TAVILY_API_KEY: ${TAVILY_API_KEY}
       FMP_API_KEY: ${FMP_API_KEY}
       FINVIZ_API_KEY: ${FINVIZ_API_KEY}

@@ -1,4 +1,4 @@
-"""Record the README video from a second copy of the app on its own data folder and ports (see run.sh: TRADING_DEMO_HOME, PORT=8767, HERMES_PORT=8654), English UI.
+"""Record the README video from a second copy of the app on its own data folder and ports (see run.sh: TRADING_APP_HOME, PORT=8767, HERMES_PORT=8654), English UI.
 Frames are sharp screenshots (2x) with their times; build.py turns them into an mp4, speeding up the waits."""
 import json
 import os

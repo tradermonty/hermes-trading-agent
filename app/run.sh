@@ -1,14 +1,16 @@
 #!/bin/bash
-# Start the mobile web demo on synthetic data: Hermes' chat API only (8653) and the web front (8766).
+# Start the web app: Hermes' chat API only (8653) and the web front (8766).
 # Ctrl-C stops both.
-#   web-demo/run.sh               this machine only (http://127.0.0.1:8766)
-#   web-demo/run.sh --tailscale   also on this machine's Tailscale address (Tailscale devices only)
-#   CHAT=0 web-demo/run.sh        without the chat (no Hermes, no model calls)
+#   app/run.sh               this machine only (http://127.0.0.1:8766)
+#   app/run.sh --tailscale   also on this machine's Tailscale address (Tailscale devices only)
+#   CHAT=0 app/run.sh        without the chat (no Hermes, no model calls)
 set -euo pipefail
 cd "$(dirname "$0")"
-DEMO="$PWD"
+APP="$PWD"
 REPO="$(cd .. && pwd)"
-RUN="${TRADING_DEMO_HOME:-$HOME/.trading-demo}"  # runtime files live outside the repo
+RUN="${TRADING_APP_HOME:-$HOME/.trading-app}"  # runtime files live outside the repo
+# Installs from before the rename keep their folder: a Python environment cannot be moved.
+if [ -z "${TRADING_APP_HOME:-}" ] && [ ! -e "$RUN" ] && [ -d "$HOME/.trading-demo" ]; then RUN="$HOME/.trading-demo"; fi
 PY="$RUN/venv/bin/python"
 HERMES_SRC="${HERMES_SRC:-$HOME/.hermes/hermes-agent}"
 umask 077
@@ -17,25 +19,25 @@ if [ ! -x "$PY" ]; then
   python3 -m venv "$RUN/venv"
   "$PY" -m pip install -q --upgrade pip
 fi
-# Always reinstall the runtime from this checkout, so the demo runs the code you see.
+# Always reinstall the runtime from this checkout, so the app runs the code you see.
 "$PY" -m pip install -q "aiohttp>=3.10" "mcp>=1.10,<2" certifi "pywebpush>=2,<3" "pypdf>=5,<7" "pillow>=11" "reportlab>=4,<5" "$REPO/runtime"
-export HERMES_TRADING_BIN="$RUN/venv/bin/hermes-trading" TRADING_DEMO_HOME="$RUN"
+export HERMES_TRADING_BIN="$RUN/venv/bin/hermes-trading" TRADING_APP_HOME="$RUN"
 # claude-trading-skills: download all skills and their libraries on first start, and refresh a week-old copy.
 stamp="$(cat "$RUN/skills-updated" 2>/dev/null || true)"
 case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
 if [ ! -d "$RUN/claude-trading-skills/skills" ] || [ $(( $(date +%s) - stamp )) -gt 604800 ]; then
   echo "claude-trading-skills を準備しています（初回は数分かかります）"
-  bash "$DEMO/update_skills.sh" || echo "スキルの更新に失敗しました。前の版のまま起動します。"
+  bash "$APP/update_skills.sh" || echo "スキルの更新に失敗しました。前の版のまま起動します。"
 fi
 [ -s "$RUN/key" ] || openssl rand -hex 24 > "$RUN/key"
-DEMO_KEY="$(cat "$RUN/key")"
-API_SERVER_KEY="$DEMO_KEY"
+APP_KEY="$(cat "$RUN/key")"
+API_SERVER_KEY="$APP_KEY"
 HERMES_PORT="${HERMES_PORT:-8653}"  # set both ports to run a second copy beside the first
-export DEMO_KEY API_SERVER_KEY CHAT="${CHAT:-1}" HERMES_URL="http://127.0.0.1:$HERMES_PORT"
+export APP_KEY API_SERVER_KEY CHAT="${CHAT:-1}" HERMES_URL="http://127.0.0.1:$HERMES_PORT"
 
 if [ "$CHAT" = "1" ]; then
   mkdir -p "$RUN/hermes"
-  sed -e "s#__PY__#$PY#" -e "s#__DEMO__#$DEMO#" -e "s#__RUN__#$RUN#" hermes/config.yaml > "$RUN/hermes/config.yaml"
+  sed -e "s#__PY__#$PY#" -e "s#__APP__#$APP#" -e "s#__RUN__#$RUN#" hermes/config.yaml > "$RUN/hermes/config.yaml"
   cp "$REPO/SOUL.md" "$RUN/hermes/SOUL.md"
   # The model key comes from the environment or OpenCode's own sign-in; it is never written to disk here.
   if [ -z "${OPENCODE_API_KEY:-}" ]; then
@@ -71,7 +73,7 @@ if [ "${1:-}" = "--tailscale" ]; then
   HOSTS="127.0.0.1,$TS"
 fi
 # No passphrase by default: the server only answers this machine and Tailscale devices.
-# Set DEMO_PASS to add one.
-export DEMO_PASS="${DEMO_PASS:-}" HOSTS PORT="${PORT:-8766}"
-[ -n "$DEMO_PASS" ] && echo "合言葉: $DEMO_PASS"
+# Set APP_PASS to add one.
+export APP_PASS="${APP_PASS:-}" HOSTS PORT="${PORT:-8766}"
+[ -n "$APP_PASS" ] && echo "合言葉: $APP_PASS"
 "$PY" server.py

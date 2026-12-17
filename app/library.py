@@ -1,7 +1,7 @@
 """The library: research reports the chat wrote, skill run reports, explainers and charts, to browse and download.
 
 Reports are saved by the chat agent's save_report tool as Markdown in market.db. Skill runs are read from
-~/.trading-demo/skill-runs, explainers from market.db, charts from the [[chart ...]] lines in the chat.
+~/.trading-app/skill-runs, explainers from market.db, charts from the [[chart ...]] lines in the chat.
 Downloads are the Markdown itself or a PDF made here with ReportLab's built-in Japanese font (no font files).
 """
 from __future__ import annotations

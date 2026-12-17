@@ -28,10 +28,10 @@ AI は会話の始めに、直近の週のまとめと最近のレポートの�
   macOS に最初から入っているものは古いことがあります。
 - Hermes。中の `venv/` に仮想環境があるソースのチェックアウトが要ります。既定の場所は、Hermes のインストーラーが作る
   `~/.hermes/hermes-agent` です。インストールは [クイックスタート](../README.ja.md#クイックスタート-5分) を見てください。
-  別の場所なら `HERMES_SRC` で指定します。動作を確かめている Hermes は 0.17.0 です。アプリは専用のフォルダ `~/.trading-demo/hermes` で
+  別の場所なら `HERMES_SRC` で指定します。動作を確かめている Hermes は 0.17.0 です。アプリは専用のフォルダ `~/.trading-app/hermes` で
   自分の Hermes を動かし、`~/.hermes` は変更しません。読むのは、環境変数にないときの `~/.hermes/.env` の `TAVILY_API_KEY` だけです。
 - チャットのモデルのキー。初期設定は OpenCode 経由の `glm-5.3` です。`OPENCODE_API_KEY` を設定するか、その機械で一度
-  OpenCode にサインインしてください。ほかの OpenAI 互換のサービスを使うときは、`web-demo/hermes/config.yaml` の `model` と
+  OpenCode にサインインしてください。ほかの OpenAI 互換のサービスを使うときは、`app/hermes/config.yaml` の `model` と
   `custom_providers` を書き換えます。
 - 任意のキー
 
@@ -51,20 +51,20 @@ cd hermes-trading-agent
 export OPENCODE_API_KEY=...      # または一度 OpenCode にサインイン
 export FMP_API_KEY=...           # 任意
 export TAVILY_API_KEY=...        # 任意
-web-demo/run.sh                  # http://127.0.0.1:8766
+app/run.sh                  # http://127.0.0.1:8766
 ```
 
 あとは `run.sh` がすべて行います。
 
-- `~/.trading-demo/venv` に Python の環境を作り、アプリと `hermes-trading` ランタイムをこのチェックアウトから入れます。
+- `~/.trading-app/venv` に Python の環境を作り、アプリと `hermes-trading` ランタイムをこのチェックアウトから入れます。
   起動のたびに入れ直すので、いつも手元のコードで動きます。
 - 初回は、[claude-trading-skills](https://github.com/tradermonty/claude-trading-skills) の全スキルを
-  `~/.trading-demo/claude-trading-skills` に、必要なライブラリを `~/.trading-demo/skills-venv` に入れます。数分かかるのは
+  `~/.trading-app/claude-trading-skills` に、必要なライブラリを `~/.trading-app/skills-venv` に入れます。数分かかるのは
   この初回だけです。スキルは週に一度更新されます。
 - Hermes の API サーバーを `127.0.0.1:8653` で、ウェブアプリを `127.0.0.1:8766` で起動します。Ctrl-C で両方止まります。
 
-チャット、日記とまとめ、レポート、添付、スキルの実行結果は、すべて `~/.trading-demo` に置かれます。別のフォルダにするときは
-`TRADING_DEMO_HOME` を設定します。
+チャット、日記とまとめ、レポート、添付、スキルの実行結果は、すべて `~/.trading-app` に置かれます。別のフォルダにするときは
+`TRADING_APP_HOME` を設定します。
 
 ## スマホで開く
 
@@ -72,7 +72,7 @@ web-demo/run.sh                  # http://127.0.0.1:8766
 ユーザーアカウントがないので、インターネットには公開しないでください。
 
 ```bash
-web-demo/run.sh --tailscale      # http://<この機械の Tailscale の IP>:8766 でも開けます
+app/run.sh --tailscale      # http://<この機械の Tailscale の IP>:8766 でも開けます
 ```
 
 iPhone で通知を受けるには、HTTPS とホーム画面への追加が要ります。Tailscale で、tailnet の中だけの HTTPS のアドレスを作れます。
@@ -80,20 +80,20 @@ iPhone で通知を受けるには、HTTPS とホーム画面への追加が要�
 ```bash
 tailscale serve --bg --https=8443 http://127.0.0.1:8766
 export PUBLIC_ORIGIN=https://<機械名>.<tailnet>.ts.net:8443
-web-demo/run.sh --tailscale
+app/run.sh --tailscale
 ```
 
 tailnet で MagicDNS と HTTPS 証明書を有効にしておく必要があります。Tailscale の管理画面の DNS で設定します。
 アドレスは `tailscale serve status` で確かめられます。`PUBLIC_ORIGIN` はそのアドレスと完全に同じにしてください。違うと、
 そのアドレスからの操作をアプリが受け付けません。
-Safari でそのアドレスを開き、共有からホーム画面に追加します。ホーム画面から開き、アプリの中のボタンで通知をオンにしてください。合言葉も足すときは `DEMO_PASS` を設定します。
+Safari でそのアドレスを開き、共有からホーム画面に追加します。ホーム画面から開き、アプリの中のボタンで通知をオンにしてください。合言葉も足すときは `APP_PASS` を設定します。
 
 ## 常に動かしておく（macOS）
 
-先に一度 `web-demo/run.sh` を手で起動し、`~/.trading-demo` と最初のスキルのダウンロードを済ませておきます。そのうえで、キーと設定を
+先に一度 `app/run.sh` を手で起動し、`~/.trading-app` と最初のスキルのダウンロードを済ませておきます。そのうえで、キーと設定を
 起動スクリプトにまとめ、launchd でログイン時に起動し、止まったら立ち上げ直すようにします。
 
-キーは権限 600 の `~/.trading-demo/secrets.env` に、1行に1つ `KEY=value` の形で書きます。
+キーは権限 600 の `~/.trading-app/secrets.env` に、1行に1つ `KEY=value` の形で書きます。
 
 ```bash
 OPENCODE_API_KEY=...
@@ -101,14 +101,14 @@ FMP_API_KEY=...
 TAVILY_API_KEY=...
 ```
 
-`~/.trading-demo/start.sh` を権限 700 で作ります。パスは、このリポジトリを clone した場所に合わせてください。
+`~/.trading-app/start.sh` を権限 700 で作ります。パスは、このリポジトリを clone した場所に合わせてください。
 
 ```bash
 #!/bin/bash
 set -euo pipefail
-set -a; . "$HOME/.trading-demo/secrets.env"; set +a
+set -a; . "$HOME/.trading-app/secrets.env"; set +a
 export PUBLIC_ORIGIN=https://<機械名>.<tailnet>.ts.net:8443
-exec "$HOME/hermes-trading-agent/web-demo/run.sh" --tailscale
+exec "$HOME/hermes-trading-agent/app/run.sh" --tailscale
 ```
 
 `~/Library/LaunchAgents/com.example.trading-app.plist`:
@@ -118,15 +118,15 @@ exec "$HOME/hermes-trading-agent/web-demo/run.sh" --tailscale
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>com.example.trading-app</string>
-  <key>ProgramArguments</key><array><string>/bin/bash</string><string>/Users/YOU/.trading-demo/start.sh</string></array>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>/Users/YOU/.trading-app/start.sh</string></array>
   <key>EnvironmentVariables</key><dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>LANG</key><string>en_US.UTF-8</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>
-  <key>StandardOutPath</key><string>/Users/YOU/.trading-demo/server.log</string>
-  <key>StandardErrorPath</key><string>/Users/YOU/.trading-demo/server.log</string>
+  <key>StandardOutPath</key><string>/Users/YOU/.trading-app/server.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/.trading-app/server.log</string>
 </dict></plist>
 ```
 
@@ -142,38 +142,38 @@ systemd のユーザーサービスで動かせば同じことができます。
 
 | 変数 | 既定 | 意味 |
 |---|---|---|
-| `TRADING_DEMO_HOME` | `~/.trading-demo` | データを置く場所 |
+| `TRADING_APP_HOME` | `~/.trading-app` | データを置く場所 |
 | `HERMES_SRC` | `~/.hermes/hermes-agent` | 動かす Hermes のチェックアウト |
-| `PORT`, `HERMES_PORT` | `8766`, `8653` | ウェブアプリと、その Hermes のポート。2つ目を並べて動かすときは、両方を変え、`TRADING_DEMO_HOME` も別にします |
+| `PORT`, `HERMES_PORT` | `8766`, `8653` | ウェブアプリと、その Hermes のポート。2つ目を並べて動かすときは、両方を変え、`TRADING_APP_HOME` も別にします |
 | `PUBLIC_ORIGIN` | なし | スマホが使う HTTPS のアドレス。通知に要ります |
-| `DEMO_PASS` | なし | アプリの前に置く合言葉 |
-| `DEMO_SCHEDULER` | オフ | `1` にすると、平日に寄り付き前メモと引け後メモを AI がチャットに送ります。ニューヨーク時間9時と18時から始まる3時間の枠で、相場メモが最初に書かれたときに送ります |
-| `DEMO_VISION_MODEL` | `glm-5.3-flash` | 添付の画像を読む OpenCode のモデル |
+| `APP_PASS` | なし | アプリの前に置く合言葉 |
+| `APP_SCHEDULER` | オフ | `1` にすると、平日に寄り付き前メモと引け後メモを AI がチャットに送ります。ニューヨーク時間9時と18時から始まる3時間の枠で、相場メモが最初に書かれたときに送ります |
+| `APP_VISION_MODEL` | `glm-5.3-flash` | 添付の画像を読む OpenCode のモデル |
 | `CHAT` | `1` | `0` にするとチャットなしで起動します。Hermes もモデルも呼びません |
-| `DEMO_CHECKS` | オフ | `1` にすると「振り返り > チェック」（集中度と Lab の結果）を表示します。中身は架空の SYN- 銘柄による例の1週間で、自分の口座ではありません。まだ試している途中の機能です |
+| `APP_CHECKS` | オフ | `1` にすると「振り返り > チェック」（集中度と Lab の結果）を表示します。中身は架空の SYN- 銘柄による例の1週間で、自分の口座ではありません。まだ試している途中の機能です |
 
 ## チャットでのスキルの実行
 
 AI がスキルを探し、SKILL.md を読んで、スクリプトを実行します。スキルが動かせるのは自分のスクリプトだけで、
-`~/.trading-demo/skill-runs` の下の新しいフォルダの中で、FMP と FinViz のキーだけを持って動きます。別の AI を起動するスキルは
-対象外です。15秒ほどで終わらない実行は裏で続き、終わるとチャットに結果が届きます。30分で止まります。すぐにスキルを更新するときは `web-demo/update_skills.sh` を
+`~/.trading-app/skill-runs` の下の新しいフォルダの中で、FMP と FinViz のキーだけを持って動きます。別の AI を起動するスキルは
+対象外です。15秒ほどで終わらない実行は裏で続き、終わるとチャットに結果が届きます。30分で止まります。すぐにスキルを更新するときは `app/update_skills.sh` を
 実行します。
 
 ## 更新する
 
 ```bash
 git pull
-web-demo/run.sh            # または: launchctl kickstart -k gui/$(id -u)/com.example.trading-app
+app/run.sh            # または: launchctl kickstart -k gui/$(id -u)/com.example.trading-app
 ```
 
-`~/.trading-demo` のデータはそのまま残ります。
+`~/.trading-app` のデータはそのまま残ります。
 
 ## うまく動かないとき
 
-- ウェブアプリのログは、ターミナルか、launchd なら `~/.trading-demo/server.log` です。Hermes のログは
-  `~/.trading-demo/hermes.log` です。
+- ウェブアプリのログは、ターミナルか、launchd なら `~/.trading-app/server.log` です。Hermes のログは
+  `~/.trading-app/hermes.log` です。
 - スキルのダウンロードに失敗すると、`run.sh` はその旨を表示して、スキルなしか前の版のまま起動します。
-  `web-demo/update_skills.sh` でやり直せます。
+  `app/update_skills.sh` でやり直せます。
 
 ## 制限
 

@@ -2,7 +2,7 @@
 # Update the claude-trading-skills checkout the chat runs skills from, and the libraries those skills need.
 # run.sh runs it at start when the copy is missing or a week old, and the web server once a week; safe by hand.
 set -euo pipefail
-RUN="${TRADING_DEMO_HOME:-$HOME/.trading-demo}"
+RUN="${TRADING_APP_HOME:-$HOME/.trading-app}"
 # Its own copy, not a checkout you develop in: the update only fast-forwards it.
 SKILLS="${SKILLS_REPO:-$RUN/claude-trading-skills}"
 VENV="${SKILLS_VENV:-$RUN/skills-venv}"

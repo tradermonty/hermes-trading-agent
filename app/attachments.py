@@ -21,7 +21,7 @@ import aiohttp
 import market
 
 DIR = market.RUN / "attachments"
-VISION_MODEL = os.environ.get("DEMO_VISION_MODEL", "glm-5.3-flash")
+VISION_MODEL = os.environ.get("APP_VISION_MODEL", "glm-5.3-flash")
 OPENCODE = "https://opencode.ai/inference/openai/v1/chat/completions"
 MAX_BYTES = 10 * 1024 * 1024
 MAX_TEXT = 20000  # characters of one attachment given to the model
@@ -93,7 +93,7 @@ async def _read_image(http: aiohttp.ClientSession, jpeg: bytes) -> str:
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}}]}]}
     try:
         async with http.post(OPENCODE, json=body, timeout=aiohttp.ClientTimeout(total=120),
-                             headers={"Authorization": "Bearer " + key, "User-Agent": "trading-demo/1"}) as r:
+                             headers={"Authorization": "Bearer " + key, "User-Agent": "trading-app/1"}) as r:
             if r.status != 200:
                 raise AttachError(f"画像を読めませんでした（HTTP {r.status}）。")
             d = await r.json()

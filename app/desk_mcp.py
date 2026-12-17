@@ -1,9 +1,9 @@
-"""MCP tools the demo's chat agent may use. All read, except the task tools, which only add or cancel the user's own
+"""MCP tools the app's chat agent may use. All read, except the task tools, which only add or cancel the user's own
 scheduled requests in market.db. Journal tools read the synthetic
 example week; market tools read what market.py collected.
 
-Journal tools run the public `hermes-trading` CLI against ~/.trading-demo/week, so the
-agent sees exactly what the screens show. Market tools only read ~/.trading-demo/market.db.
+Journal tools run the public `hermes-trading` CLI against ~/.trading-app/week, so the
+agent sees exactly what the screens show. Market tools only read ~/.trading-app/market.db.
 No tool reaches a broker, the network or the normal state directory.
 """
 import os
@@ -33,7 +33,7 @@ import market
 import skillrun
 import tasks
 
-RUN = Path(os.environ.get("TRADING_DEMO_HOME", Path.home() / ".trading-demo"))
+RUN = Path(os.environ.get("TRADING_APP_HOME", Path.home() / ".trading-app"))
 LINK_MAX = 24000  # characters of a linked page given to the model
 
 

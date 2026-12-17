@@ -109,7 +109,7 @@ components:
 
 # Design System: Monty Trading Research
 
-Captured from the shipped UI in `web-demo/static/index.html` (2026-12-16). Tokens above are what the code uses today; the prose says where and why.
+Captured from the shipped UI in `app/static/index.html` (2026-12-16). Tokens above are what the code uses today; the prose says where and why.
 
 ## Overview
 

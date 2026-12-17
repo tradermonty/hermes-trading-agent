@@ -1,13 +1,13 @@
-"""Mobile web demo for the trading research runtime.
+"""Mobile web app for the trading research runtime.
 
 Serves one page that runs the public `hermes-trading` CLI on synthetic data:
-the `example week` working directory under ~/.trading-demo/week. It never
+the `example week` working directory under ~/.trading-app/week. It never
 reads the normal state directory, never calls a broker or a model, and
 places no orders. Every screen is research output with a human decision gate.
 
 Access: with no passphrase set, only this machine and devices on the
 Tailscale network (100.64.0.0/10, fd7a:115c:a1e0::/48) may look. Set
-DEMO_PASS to add a passphrase gate (cookie). Bind addresses come from
+APP_PASS to add a passphrase gate (cookie). Bind addresses come from
 HOSTS (comma separated).
 """
 from __future__ import annotations
@@ -46,15 +46,15 @@ import history
 
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
-RUN = Path(os.environ.get("TRADING_DEMO_HOME", Path.home() / ".trading-demo"))
-CHECKS = os.environ.get("DEMO_CHECKS") == "1"  # Review > Checks (concentration, Lab results): off until tried out
+RUN = Path(os.environ.get("TRADING_APP_HOME", Path.home() / ".trading-app"))
+CHECKS = os.environ.get("APP_CHECKS") == "1"  # Review > Checks (concentration, Lab results): off until tried out
 WEEK = RUN / "week"
 BIN = os.environ.get("HERMES_TRADING_BIN", "hermes-trading")
-BY = "Demo Operator"
+BY = "Owner"
 NY = ZoneInfo("America/New_York")
 DEMO_WEEK = ("2026-12-07", "2026-12-11", "2026-12-12T10:00:00-05:00")
-PASS = os.environ.get("DEMO_PASS", "")
-KEY = os.environ.get("DEMO_KEY") or secrets.token_hex(24)
+PASS = os.environ.get("APP_PASS", "")
+KEY = os.environ.get("APP_KEY") or secrets.token_hex(24)
 TOKEN = hmac.new(KEY.encode(), b"gate:" + PASS.encode(), hashlib.sha256).hexdigest()
 fails: list[float] = []
 lock = asyncio.Lock()  # one CLI run at a time: the state files are shared

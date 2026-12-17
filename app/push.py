@@ -2,7 +2,7 @@
 
 The notification says only what arrived ("ご依頼の件の結果が出ました"); the content stays in the app.
 Push payloads are encrypted end to end, but the text is kept short anyway.
-The VAPID key pair lives in the demo's runtime folder (mode 600), never in the repo.
+The VAPID key pair lives in the app's data folder (mode 600), never in the repo.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 log = logging.getLogger("push")
 
-RUN = Path(os.environ.get("TRADING_DEMO_HOME", Path.home() / ".trading-demo"))
+RUN = Path(os.environ.get("TRADING_APP_HOME", Path.home() / ".trading-app"))
 DB = RUN / "market.db"
 KEY = RUN / "vapid.pem"
 # The server POSTs to the subscription's endpoint, so only the browsers' own push services are accepted.

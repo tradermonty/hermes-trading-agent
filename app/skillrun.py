@@ -1,7 +1,7 @@
 """Find, read and run the skills of a claude-trading-skills checkout for the chat agent.
 
 The agent never gets a shell. It may only run a .py file inside skills/<id>/scripts/ of the checkout, with plain
-arguments, in a fresh folder under ~/.trading-demo/skill-runs, with market-data keys only (never broker keys),
+arguments, in a fresh folder under ~/.trading-app/skill-runs, with market-data keys only (never broker keys),
 and with a time limit. update_skills.sh keeps the checkout current.
 """
 import os
@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-RUN = Path(os.environ.get("TRADING_DEMO_HOME", Path.home() / ".trading-demo"))
+RUN = Path(os.environ.get("TRADING_APP_HOME", Path.home() / ".trading-app"))
 REPO = Path(os.environ.get("SKILLS_REPO", RUN / "claude-trading-skills"))
 PY = Path(os.environ.get("SKILLS_PY", RUN / "skills-venv/bin/python"))
 RUNS = RUN / "skill-runs"

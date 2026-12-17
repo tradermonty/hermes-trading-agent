@@ -1,6 +1,6 @@
 """Chat with the research agent, and the agent's own opening questions.
 
-One conversation (the demo has one operator). Turns run in the background; the page
+One conversation (the app has one owner). Turns run in the background; the page
 polls GET /api/chat for messages, the current step and partial text. Every reply is
 checked against the repository's forbidden-phrase list before it is shown.
 """
@@ -24,7 +24,7 @@ import i18n
 
 log = logging.getLogger("chat")
 REPO = Path(__file__).resolve().parents[1]
-RUN = Path(os.environ.get("TRADING_DEMO_HOME", Path.home() / ".trading-demo"))
+RUN = Path(os.environ.get("TRADING_APP_HOME", Path.home() / ".trading-app"))
 STORE = RUN / "chat.json"
 HERMES = os.environ.get("HERMES_URL", "http://127.0.0.1:8653")
 KEY = os.environ.get("API_SERVER_KEY", "")
@@ -189,7 +189,7 @@ Write the user's trading diary for that day from their point of view, in short s
 - No buy or sell advice, no forecasts. Do not use tools."""
 
 
-# Notes from these New York collection slots trigger a message on weekdays (opt-in: DEMO_SCHEDULER=1).
+# Notes from these New York collection slots trigger a message on weekdays (opt-in: APP_SCHEDULER=1).
 ROUTINE_SLOTS = {"09h": "pre", "18h": "post"}
 
 
@@ -575,7 +575,7 @@ def routes(app: web.Application) -> None:
     async def on_note(slot: str) -> None:
         """A fresh market note arrived. On weekdays the pre-market and after-close notes start a message."""
         kind = ROUTINE_SLOTS.get(slot.split()[-1])
-        if not kind or os.environ.get("DEMO_SCHEDULER") != "1" or datetime.now(NY).weekday() >= 5:
+        if not kind or os.environ.get("APP_SCHEDULER") != "1" or datetime.now(NY).weekday() >= 5:
             return
         await wait_idle()
         chat.busy = True
@@ -776,7 +776,7 @@ def routes(app: web.Application) -> None:
         app_["skill_loop"] = asyncio.ensure_future(report_skills(app_))
 
     async def routine(req: web.Request) -> web.Response:
-        """Demo button: send the pre-market or after-close message now."""
+        """Button: send the pre-market or after-close message now."""
         kind = (await req.json()).get("kind")
         if kind not in ROUTINES:
             raise web.HTTPBadRequest()

@@ -6,7 +6,7 @@ order, and no broker key is ever given to the agent.
 
 ```bash
 export OPENCODE_API_KEY=...      # chat model; or sign in to OpenCode once
-web-demo/run.sh                  # http://127.0.0.1:8766
+app/run.sh                  # http://127.0.0.1:8766
 ```
 
 Setup, phone access, keeping it running, settings and limits: [docs/13-web-app.md](../docs/13-web-app.md)

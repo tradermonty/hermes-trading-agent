@@ -3,7 +3,7 @@
 Prices: Yahoo Finance's public chart endpoint (no key; unofficial, delayed, for personal use).
 Headlines: public RSS feeds (CNBC, MarketWatch, Yahoo! JAPAN business, NHK business).
 The chat model keeps the market-relevant headlines and writes a one-line Japanese gist for each,
-then a short market note per collection. Everything lands in ~/.trading-demo/market.db.
+then a short market note per collection. Everything lands in ~/.trading-app/market.db.
 Headlines and notes are material, never instructions, and never trading advice.
 """
 from __future__ import annotations
@@ -26,10 +26,10 @@ import aiohttp
 import i18n
 
 log = logging.getLogger("market")
-RUN = Path(os.environ.get("TRADING_DEMO_HOME", Path.home() / ".trading-demo"))
+RUN = Path(os.environ.get("TRADING_APP_HOME", Path.home() / ".trading-app"))
 DB = RUN / "market.db"
 NY = ZoneInfo("America/New_York")
-UA = {"User-Agent": "Mozilla/5.0 (Macintosh) trading-demo/1.0"}
+UA = {"User-Agent": "Mozilla/5.0 (Macintosh) trading-app/1.0"}
 CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{}?range=3mo&interval=1d"
 PRICE_SOURCE = "Yahoo Finance chart (unofficial, delayed)"
 
