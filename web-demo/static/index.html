@@ -459,6 +459,10 @@ const EN = {
 "振り返り": "Review",
 "音声で入力": "Voice input",
 "{n}件 実行中": "{n} running",
+"考え中 · {m}分": "Thinking · {m} min",
+"考え中": "Thinking",
+"返事を作っています": "Writing a reply",
+"返事ができたらチャットに出ます。その間も送れます。": "The reply will appear in the chat. You can keep sending meanwhile.",
 "開始": "Started",
 "分経過": " min so far",
 "終わったら結果がチャットに届きます。その間も相談できます。": "The result will be posted to the chat when it finishes. You can keep chatting meanwhile.",
@@ -770,10 +774,13 @@ function renderChat(d) {
     items.push(`<div class="step">${esc(t(d.step || "考えています"))}…</div>`);
   }
   const runs = d.running || [];
-  $("#bgBar").innerHTML = runs.length ? `<button id="bgBtn" aria-expanded="${bgOpen}"><span class="spinner"></span>${esc(t("{n}件 実行中", {n: runs.length}))}</button>`
-    + (bgOpen ? `<div class="bgpop">${runs.map(r => `<div class="bgrow"><b>${esc(r.skill)}</b> <span class="muted">${esc(r.script)}</span>
+  const think = d.busy && d.thinking >= 20;  // a long reply shows in the same pill as background runs
+  const label = [think ? (d.thinking < 60 ? t("考え中") : t("考え中 · {m}分", {m: Math.floor(d.thinking / 60)})) : "", runs.length ? t("{n}件 実行中", {n: runs.length}) : ""].filter(Boolean).join("・");
+  $("#bgBar").innerHTML = label ? `<button id="bgBtn" aria-expanded="${bgOpen}"><span class="spinner"></span>${esc(label)}</button>`
+    + (bgOpen ? `<div class="bgpop">${think ? `<div class="bgrow"><b>${esc(t("返事を作っています"))}</b>
+        ${d.thinking >= 60 ? `<div class="muted">${Math.floor(d.thinking / 60)}${esc(t("分経過"))}</div>` : ""}<code>${esc(t(d.step || "考えています"))}…</code></div>` : ""}${runs.map(r => `<div class="bgrow"><b>${esc(r.skill)}</b> <span class="muted">${esc(r.script)}</span>
         <div class="muted">${esc(t("開始"))} ${esc(r.started)} ・ ${r.minutes}${esc(t("分経過"))}</div>${r.progress ? `<code>${esc(r.progress)}</code>` : ""}</div>`).join("")}
-        <div class="muted">${esc(t("終わったら結果がチャットに届きます。その間も相談できます。"))}</div></div>` : "") : "";
+        <div class="muted">${esc(t(runs.length ? "終わったら結果がチャットに届きます。その間も相談できます。" : "返事ができたらチャットに出ます。その間も送れます。"))}</div></div>` : "") : "";
   if (!d.messages.length && !d.busy) items.push(`<div class="muted">${t("まだ会話がありません。下の欄に書くか、「AI から問いかけてもらう」を押してください。")}</div>`);
   log.innerHTML = items.join("");
   const n = d.messages.length + (d.busy ? 0.5 : 0);

@@ -347,6 +347,7 @@ class Chat:
     async def turn(self, app: web.Application, text: str, origin: str) -> bool:
         """One reply. True when the model answered; False when the user got the failure or blocked message."""
         self.busy, self.step, self.partial = True, "考えています", ""
+        self.since = time.time()
         try:
             reply = await self._ask(app["http"], text)
             if self._garbled(reply):
@@ -380,7 +381,8 @@ class Chat:
     def view(self) -> dict:
         import skillrun
         return {"messages": self.state["messages"][-60:], "busy": self.busy, "step": self.step, "running": skillrun.running(),
-                "partial": self.partial}
+                "partial": self.partial,
+                "thinking": int(time.time() - getattr(self, "since", time.time())) if self.busy else 0}
 
 
 def routes(app: web.Application) -> None:
