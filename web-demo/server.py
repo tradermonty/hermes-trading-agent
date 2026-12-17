@@ -531,9 +531,9 @@ async def api_library_doc(req: web.Request) -> web.Response:
         doc = None
     if not doc:
         return _error("not found", 404)
-    if chat.Chat._blocked(doc["body"]):
-        return web.json_response({"blocked": True})
     fmt = req.query.get("fmt", "")
+    if kind == "report" and chat.Chat._blocked(doc["body"]):
+        return _error("blocked", 422) if fmt else web.json_response({"blocked": True})
     stem = re.sub(r"[^\w.-]+", "_", doc["title"]).strip("_")[:60] or "report"
     if fmt == "md":
         return web.Response(body=doc["body"].encode("utf-8"), content_type="text/markdown", charset="utf-8",

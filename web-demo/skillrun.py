@@ -128,16 +128,30 @@ def running() -> list[dict]:
 
 
 def finished_unreported() -> list[str]:
-    """Background runs that ended (or were stopped) and have not been reported in the chat; marks them reported."""
+    """Background runs that ended (or were stopped) and have not been reported in the chat yet."""
     out = []
     for d in sorted(RUNS.glob("*/.background")) if RUNS.is_dir() else []:
         work = d.parent
         if (work / ".reported").exists():
             continue
-        if (work / ".exit").exists() or _age(work.name) >= LIMIT + 60:
-            (work / ".reported").touch()
+        try:
+            done = (work / ".exit").exists() or _age(work.name) >= LIMIT + 60
+        except ValueError:
+            continue
+        if done:
             out.append(work.name)
     return out
+
+
+def mark_reported(rid: str, ok: bool) -> None:
+    """After a report: done when it worked, or after 3 failed tries."""
+    work = RUNS / rid
+    tries = work / ".tries"
+    n = int(tries.read_text() or 0) + 1 if tries.exists() else 1
+    if ok or n >= 3:
+        (work / ".reported").touch()
+    else:
+        tries.write_text(str(n))
 
 
 def _et_in(minutes: int) -> str:

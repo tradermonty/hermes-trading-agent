@@ -48,8 +48,8 @@ def report(rid: int) -> dict | None:
 
 
 def _run_report(run: str) -> Path | None:
-    if not RUN_ID.match(run or "") or not (RUNS / run).is_dir():
-        return None
+    if not RUN_ID.match(run or "") or not (RUNS / run / ".exit").exists():
+        return None  # unknown, or still running
     files = sorted((RUNS / run).rglob("*.md"), key=lambda f: f.stat().st_mtime, reverse=True)
     return files[0] if files else None
 
@@ -98,10 +98,21 @@ def _inline(s: str) -> str:
     s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     s = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", s)
     s = re.sub(r"`([^`]+)`", r"\1", s)
-    return re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<link href="\2" color="#1f5fbf">\1</link>', s)
+    return re.sub(r"\[([^\]]+)\]\((https?://[^)\s\"]+)\)", r'<link href="\2" color="#1f5fbf">\1</link>', s)
+
+
+def _plain(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def pdf(title: str, body: str, created: float) -> bytes:
+    try:
+        return _pdf(title, body, created, _inline)
+    except ValueError:  # markup ReportLab rejects, e.g. crossed bold and link: lay it out as plain text
+        return _pdf(title, body, created, _plain)
+
+
+def _pdf(title: str, body: str, created: float, _inline) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle

@@ -850,6 +850,8 @@ document.addEventListener("click", e => {
   const b = e.target.closest("button[data-open-report]");
   if (!b) return;
   libOpen = `report:${b.dataset.openReport}`;
+  libKind = ""; $("#libQ").value = "";
+  document.querySelectorAll("#libKinds button").forEach(x => x.classList.toggle("on", !x.dataset.k));
   document.querySelector("nav button[data-tab=library]").click();
 });
 async function loadDraft(id) {

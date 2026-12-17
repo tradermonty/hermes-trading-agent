@@ -365,8 +365,10 @@ class Chat:
             log.exception("chat turn failed")
             self.state["session"] = None  # a stuck or oversized session: the next turn starts fresh
             reply = FAILED_REPLY_EN if i18n.lang() == "en" else FAILED_REPLY
-        self.add("agent", reply, origin)
-        self.busy, self.step, self.partial = False, "", ""
+        try:
+            self.add("agent", reply, origin)
+        finally:
+            self.busy, self.step, self.partial = False, "", ""
         if origin in NOTIFY and reply not in CANNED:
             asyncio.get_running_loop().run_in_executor(
                 None, _notify, *(NOTIFY_EN if i18n.lang() == "en" else NOTIFY)[origin])
@@ -388,7 +390,7 @@ def routes(app: web.Application) -> None:
         app_["tasks"] = set()
 
     async def stop(app_: web.Application) -> None:
-        for name in ("market", "task_loop"):
+        for name in ("market", "task_loop", "skill_loop"):
             if name in app_:
                 app_[name].cancel()
         await app_["http"].close()
@@ -462,12 +464,12 @@ def routes(app: web.Application) -> None:
                     skill = re.sub(r"^\d{8}-\d{6}-(?:[0-9a-f]{4}-)?", "", rid)
                     await wait_idle()
                     chat.busy = True
-                    await chat.turn(app_, SKILL_DONE.format(skill=skill, run=rid), "skill")
+                    ok = await chat.turn(app_, SKILL_DONE.format(skill=skill, run=rid), "skill")
+                    skillrun.mark_reported(rid, ok)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - keep the loop alive
+            except Exception:  # noqa: BLE001 - keep the loop alive; turn() frees the chat itself
                 log.exception("skill report failed")
-                chat.busy, chat.step, chat.partial = False, "", ""
 
     async def on_note(slot: str) -> None:
         """A fresh market note arrived. On weekdays the pre-market and after-close notes start a message."""
