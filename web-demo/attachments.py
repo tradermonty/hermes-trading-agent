@@ -115,10 +115,10 @@ def _read_pdf(data: bytes) -> tuple[str, str]:
             raise AttachError("パスワード付きの PDF は読めません。")
         parts, size = [], 0
         for i, page in enumerate(r.pages[:MAX_PAGES]):
-            t = (page.extract_text() or "").strip()
+            t = (page.extract_text() or "").strip()[:MAX_PDF_TEXT - size]
             parts.append(f"[p.{i + 1}]\n{t}")
             size += len(t)
-            if size > MAX_PDF_TEXT:
+            if size >= MAX_PDF_TEXT:
                 break
     except (PdfReadError, ValueError, RecursionError):
         raise AttachError("PDF として読めませんでした。") from None

@@ -155,19 +155,29 @@ def _forbidden() -> list[re.Pattern]:
             out += [re.compile(p, re.I) for p, _ in ast.literal_eval(node.value)]
     if not out:
         raise SystemExit("forbidden-phrase list not found")
-    return out + [re.compile(p, re.I) for p in DIRECT_ORDERS]
+    return out + [re.compile(p) for p in DIRECT_ORDERS]  # case is set inside each pattern: tickers are capitals
 
 
 # Plain instructions to trade, which the repository's list (written for reports) does not cover.
+_START = r"(?:^|[.!?。！]\s*|\n)\s*(?:[-*•・]\s*|\d+[.)]\s*)?(?i:please\s+|now\s+|just\s+)?"
+_NOT_QUESTION = r"(?![^.!?\n。]*[?？])"
+_JA_NOT_NEGATED = r"(?!とは|と言|と申|か[。？?]?)"
 DIRECT_ORDERS = [
-    r"\byou (?:should|must|need to|ought to|have to)\s+(?:now\s+)?(?:buy|sell|short|dump|add to|trim|exit|load up on)\b",
-    r"(?:^|[.!?]\s+|\n)\s*(?:buy|sell|short|dump)\s+(?:all\s+(?:of\s+)?)?(?:your\s+)?(?:shares\s+of\s+)?\$?[A-Z]{1,5}\b",
-    r"(?:^|[.!?]\s+|\n)\s*(?:buy|sell|short)\s+(?:it|them|now|today|immediately)\b",
-    r"\bgo ahead and (?:buy|sell|short)\b",
-    r"(?:買って|売って|購入して|売却して|買い増して|損切りして|手放して|空売りして)(?:ください|下さい|おきましょう|おくべき|しまいましょう)",
-    r"(?:買う|売る|購入する|売却する|買い増す|損切りする)べき(?:です|だ|でしょう)",
-    r"(?:買い|売り)(?:です|ましょう)[。！!]",
+    r"(?i:\byou (?:should|must|need to|ought to|have to|'d better|had better)\s+(?:now\s+|just\s+)?"
+    r"(?:buy|sell|short|dump|add to|trim|exit|load up on|get out of)\b)" + _NOT_QUESTION,
+    _START + r"(?i:buy|sell|short|dump|trim)\s+(?i:all\s+(?:of\s+)?)?(?i:your\s+|some\s+|more\s+)?(?i:shares\s+of\s+)?"
+    r"\$?[A-Z]{1,5}\b" + _NOT_QUESTION,
+    _START + r"(?i:buy|sell|short)\s+(?i:it|them|now|today|immediately|here)\b" + _NOT_QUESTION,
+    r"(?i:\b(?:i|we)\s+(?:would\s+|strongly\s+)?(?:recommend|suggest|advise)\s+(?:that\s+you\s+|you\s+)?"
+    r"(?:to\s+)?(?:buy|sell|short|buying|selling|shorting|adding|trimming)\b)",
+    r"(?i:\bgo ahead and (?:buy|sell|short)\b)",
+    r"(?:買って|売って|購入して|売却して|買い増して|損切りして|手放して|空売りして|利確して)(?:ください|下さい|おきましょう|おくべき|しまいましょう)"
+    + _JA_NOT_NEGATED,
+    r"(?:買い|売り|購入し|売却し|買い増しし?|損切りし|手放し|利確し|空売りし)ましょう" + _JA_NOT_NEGATED,
+    r"(?:買う|売る|購入する|売却する|買い増す|損切りする|手放す)べき(?:です|だ|でしょう)?" + _JA_NOT_NEGATED,
+    r"(?:買い|売り)です[。！!]",
     r"(?:今すぐ|すぐに)(?:買|売)",
+    r"(?:買い|売り|購入|売却)(?:を)?(?:お勧め|おすすめ|推奨)(?:します|です)",
 ]
 
 
@@ -467,7 +477,12 @@ def routes(app: web.Application) -> None:
                     await wait_idle()
                     chat.busy = True
                     created = datetime.fromisoformat(t["due_et"]).strftime("%m/%d")
-                    ok = await chat.turn(app_, TASK.format(created=created, request=t["request"], waited=waited), "task")
+                    try:
+                        ok = await chat.turn(app_, TASK.format(created=created, request=t["request"], waited=waited), "task")
+                    except Exception:  # noqa: BLE001 - e.g. the disk is full: settle this task and free the chat
+                        log.exception("scheduled task %s failed", t["id"])
+                        chat.busy, chat.step, chat.partial = False, "", ""
+                        ok = False
                     if ok:
                         tasks.finish(t["id"], "done")
                     else:
@@ -522,7 +537,11 @@ def routes(app: web.Application) -> None:
         n, after = tries.get(day, (0, 0.0))
         if n >= 3 or time.time() < after:
             return
-        result = await make_journal(app_, day)
+        try:
+            result = await make_journal(app_, day)
+        except Exception:  # noqa: BLE001 - timeouts and HTTP errors count as a failed attempt
+            log.exception("journal for %s failed", day)
+            result = False
         if result is False:  # the model failed: try again in an hour
             tries[day] = (n + 1, time.time() + 3600)
 

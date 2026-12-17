@@ -15,7 +15,8 @@ import market
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS tasks(
   id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, due TEXT, symbol TEXT, request TEXT,
-  status TEXT, tries INTEGER DEFAULT 0, ran_at REAL)"""
+  status TEXT, tries INTEGER DEFAULT 0, ran_at REAL, runs INTEGER DEFAULT 0)"""
+MAX_RUNS = 3  # failed runs before a task is marked failed (separate from waiting for results)
 LA = ZoneInfo("America/Los_Angeles")
 MAX_PENDING = 10
 MAX_AHEAD = timedelta(days=14)
@@ -26,6 +27,8 @@ MAX_TRIES = 16  # about 4 hours of waiting for results
 def setup() -> None:
     with market.db() as c:
         c.execute(SCHEMA)
+        if "runs" not in {r[1] for r in c.execute("PRAGMA table_info(tasks)")}:
+            c.execute("ALTER TABLE tasks ADD COLUMN runs INTEGER DEFAULT 0")
 
 
 def _row(r) -> dict:
@@ -99,12 +102,12 @@ def claim(task_id: int) -> bool:
 def retry(task_id: int) -> None:
     """A run that failed: try again later, up to MAX_TRIES, then mark it failed."""
     with market.db() as c:
-        r = c.execute("SELECT due, tries FROM tasks WHERE id=?", (task_id,)).fetchone()
-        if r[1] + 1 >= MAX_TRIES:
+        r = c.execute("SELECT due, runs FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if (r[1] or 0) + 1 >= MAX_RUNS:
             c.execute("UPDATE tasks SET status='failed', ran_at=? WHERE id=? AND status='running'", (time.time(), task_id))
             return
         due = max(datetime.fromisoformat(r[0]), datetime.now(market.NY)) + timedelta(minutes=RETRY_MINUTES)
-        c.execute("UPDATE tasks SET status='pending', due=?, tries=tries+1 WHERE id=? AND status='running'",
+        c.execute("UPDATE tasks SET status='pending', due=?, runs=runs+1 WHERE id=? AND status='running'",
                   (due.isoformat(), task_id))
 
 

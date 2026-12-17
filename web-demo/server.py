@@ -141,15 +141,19 @@ async def api_draft(req: web.Request) -> web.Response:
         if not journal.mark_draft(did, "saving"):
             return web.json_response(journal.load_draft(did), status=409)
         fields = {k: d[k] for k in ("ticker", "decision", "decision_date", "setup", "rationale", "skip_reason")}
-        try:
-            resp = await _save_record(fields)
-        except BaseException:
-            journal.reopen_draft(did)
-            raise
-        if resp.status != 200:
-            journal.reopen_draft(did)
+
+        async def save() -> web.Response:
+            resp = await _save_record(fields)  # an exception leaves the draft 'saving': never saved twice
+            if resp.status == 200:
+                journal.finish_draft(did, json.loads(resp.body).get("record_id", ""))
+            else:
+                journal.reopen_draft(did)  # the CLI refused it: nothing was written
             return resp
-        journal.finish_draft(did, json.loads(resp.body).get("record_id", ""))
+
+        # shield: a dropped request does not stop a save half way or reopen a draft whose record exists
+        resp = await asyncio.shield(asyncio.ensure_future(save()))
+        if resp.status != 200:
+            return resp
     else:
         return _error("action must be save or discard", 400)
     return web.json_response(journal.load_draft(did))

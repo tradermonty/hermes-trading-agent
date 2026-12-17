@@ -27,5 +27,5 @@ def remember(text: str) -> None:
 def pasted(url: str) -> bool:
     with market.db() as c:
         c.execute(SCHEMA)
-        r = c.execute("SELECT at FROM user_links WHERE url=?", (_clean(url),)).fetchone()
+        r = c.execute("SELECT at FROM user_links WHERE url=?", (url.strip(),)).fetchone()
     return bool(r) and time.time() - r[0] < KEEP
