@@ -430,7 +430,7 @@ async def index(req: web.Request) -> web.Response:
 
 
 # Files a phone fetches to install the Home Screen app; they hold nothing private.
-PUBLIC_FILES = {"/icon.svg": ("icon.svg", "image/svg+xml"), "/icon-180.png": ("icon-180.png", "image/png"),
+PUBLIC_FILES = {"/favicon.png": ("favicon.png", "image/png"), "/icon-180.png": ("icon-180.png", "image/png"),
                 "/icon-512.png": ("icon-512.png", "image/png"),
                 "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
                 "/sw.js": ("sw.js", "text/javascript")}

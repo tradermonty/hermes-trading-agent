@@ -1,6 +1,6 @@
 {
-  "name": "Trading Research Demo",
-  "short_name": "Trading",
+  "name": "Monty Trading Research",
+  "short_name": "Monty",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

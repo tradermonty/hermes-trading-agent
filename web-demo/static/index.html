@@ -6,9 +6,9 @@
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#0f1b2d">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Trading Demo">
-<title>Trading Research Demo</title>
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<meta name="apple-mobile-web-app-title" content="Monty">
+<title>Monty Trading Research</title>
+<link rel="icon" href="/favicon.png" type="image/png">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <style>
@@ -179,7 +179,7 @@ nav button i.dot{position:absolute;top:6px;left:58%;width:9px;height:9px;border-
 </head>
 <body>
 <header>
-  <h1>Trading Research Demo <button id="langBtn" class="langbtn">English</button></h1>
+  <h1>Monty Trading Research <button id="langBtn" class="langbtn">English</button></h1>
 </header>
 <main>
   <section id="chat">
@@ -868,9 +868,10 @@ $("#pending").addEventListener("click", e => {
   const b = e.target.closest("button[data-rm]");
   if (b) { pending = pending.filter(f => String(f.key) !== b.dataset.rm); drawPending(); }
 });
-async function upload(entry, payload) {
+async function upload(entry, payload, file) {
   pending.push(entry); drawPending();
   try {
+    if (file) payload.data = await readAsBase64(file);
     const d = await api("/api/attach", {method: "POST", body: JSON.stringify(payload)});
     Object.assign(entry, {id: d.id, note: d.note, kind: d.kind});
   } catch (e) { entry.error = e.message; }
@@ -884,17 +885,18 @@ $("#fileIn").onchange = async () => {
   for (const file of [...$("#fileIn").files].slice(0, 5)) {
     const entry = {key: Date.now() + Math.random(), name: file.name, thumb: file.type.startsWith("image/") ? URL.createObjectURL(file) : ""};
     if (file.size > 10 * 1024 * 1024) { entry.error = t("10MB までです"); pending.push(entry); drawPending(); continue; }
-    upload(entry, {name: file.name, type: file.type, data: await readAsBase64(file)});
+    upload(entry, {name: file.name, type: file.type}, file);
   }
   $("#fileIn").value = "";
 };
 $("#chatIn").addEventListener("paste", e => {
   const text = e.clipboardData && e.clipboardData.getData("text/plain");
-  const images = [...(e.clipboardData ? e.clipboardData.files : [])].filter(f => f.type.startsWith("image/"));
+  const items = e.clipboardData ? [...e.clipboardData.items] : [];
+  const images = items.filter(i => i.kind === "file" && i.type.startsWith("image/")).map(i => i.getAsFile()).filter(Boolean);
   if (images.length) {
     e.preventDefault();
-    images.slice(0, 5).forEach(async file => upload({key: Date.now() + Math.random(), name: t("貼り付けた画像"), thumb: URL.createObjectURL(file)},
-      {name: t("貼り付けた画像"), type: file.type, data: await readAsBase64(file)}));
+    images.slice(0, 5).forEach(file => upload({key: Date.now() + Math.random(), name: t("貼り付けた画像"), thumb: URL.createObjectURL(file)},
+      {name: t("貼り付けた画像"), type: file.type || "image/png"}, file));
   } else if (text && text.length >= LONG_PASTE) {
     e.preventDefault();
     const name = t("貼り付けたテキスト");
