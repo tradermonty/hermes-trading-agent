@@ -503,7 +503,7 @@ def read_skill(skill: str, path: str = "SKILL.md") -> str:
 async def run_skill(skill: str, script: str, args: list[str] | None = None) -> str:
     """Run one script of a skill, as its SKILL.md describes, and get its output and the reports it wrote.
     script: a file name from the runnable scripts list, e.g. "screen_vcp.py". args: its command-line options as a list,
-    e.g. ["--max-candidates", "20"]. Use relative output folders such as "reports". Waits up to 100 seconds; a longer
+    e.g. ["--max-candidates", "20"]. Use relative output folders such as "reports". Waits up to 15 seconds; a longer
     run carries on (up to 30 minutes) and is read later with skill_result. Market-data keys only; nothing can trade."""
     try:
         return await asyncio.to_thread(skillrun.run, skill, script, list(args or []))

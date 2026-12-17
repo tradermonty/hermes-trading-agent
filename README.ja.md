@@ -12,6 +12,18 @@ Claude Trading Skills を使う、米国株の個人トレーダーのための�
 
 > 2026-12-06 に、リポジトリ名を `hermes-trading-research-agent-work-package` から変更しました。旧リポジトリの URL は GitHub が転送しますが、旧ランディングページの URL は使えません。既存の clone はそのまま使えます。remote を更新する場合は `git remote set-url origin https://github.com/tradermonty/hermes-trading-agent.git` を実行してください。Hermes のプロファイル名 `trading-research-assistant` は変わりません。
 
+## 2つの使い方
+
+| | 内容 | 始め方 |
+|---|---|---|
+| **ウェブアプリ** | Monty Trading Research。スマホ向けのアプリで、相談のチャット、今日の相場、レポートとスキル結果のライブラリ、チャットから自動で書く週のまとめがあります。自分の Mac か Linux で Hermes と一緒に動かします。 | [docs/13-web-app.ja.md](docs/13-web-app.ja.md) |
+| **Hermes のプロファイル** | `trading-research-assistant` プロファイル。Hermes のチャットで使うスラッシュコマンドと定期実行のブリーフ、記録・レビュー・読み取り専用の口座確認のための `hermes-trading` ランタイムです。 | 下の [クイックスタート](#クイックスタート-5分) |
+
+[![ウェブアプリの1分のデモ動画を見る](docs/media/web-app-demo-poster.png)](docs/media/web-app-demo.mp4)
+
+ウェブアプリは、1人が自分の機械で使うものです。ユーザーアカウントがないので、自分の機械と Tailscale の機器の中だけで使ってください。
+ウェブアプリもプロファイルも、注文は出しません。
+
 ## いまできることと、これからの段階
 
 名前は、このプロジェクトが目指す範囲全体を表しています。実際に使える機能は、名前ではなく現在の段階で決まります。
