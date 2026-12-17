@@ -207,7 +207,7 @@ body.nocompose .composer{display:none}
 .chips button{flex:none;font:inherit;font-size:13px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:none;color:var(--ink)}
 </style>
 </head>
-<body>
+<body class="nocompose">
 <header>
   <h1>Monty Trading Research <button id="langBtn" class="langbtn">English</button></h1>
   <div id="bgBar" title="裏で実行中"></div>
@@ -223,7 +223,7 @@ body.nocompose .composer{display:none}
     </div>
     <div id="libList" class="spin">読み込み中…</div>
   </section>
-  <section id="chat" class="on">
+  <section id="chat">
     <div class="chips">
       <button data-r="pre">寄り付き前メモ</button>
       <button data-r="post">引け後メモ</button>
@@ -276,7 +276,7 @@ body.nocompose .composer{display:none}
   <button class="ic" id="chatSend" aria-label="送る"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
 </div>
 <nav>
-  <button data-tab="chat" class="on" aria-label="相談" title="相談"><img src="/favicon.png" alt=""></button>
+  <button data-tab="chat" disabled aria-label="相談" title="相談"><img src="/favicon.png" alt=""></button>
   <button data-tab="today" aria-label="今日" title="今日"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2 3 10.4V20a1 1 0 0 0 1 1h5v-6h6v6h5a1 1 0 0 0 1-1v-9.6z"/></svg></button>
   <button data-tab="library" aria-label="ライブラリ" title="ライブラリ"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7" cy="7" r="3"/><circle cx="17" cy="7" r="3"/><circle cx="7" cy="17" r="3"/><circle cx="17" cy="17" r="3"/></svg></button>
   <button data-tab="review" aria-label="振り返り" title="振り返り"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h12l4 4v12H4z"/><path d="M8 12h8M8 16h5"/></svg></button>
@@ -284,6 +284,7 @@ body.nocompose .composer{display:none}
 <script>
 const $ = s => document.querySelector(s);
 let LANG = "ja";
+let chatEnabled = false;
 const EN = {
 "先週のまとめの「来週への問い」について、一緒に考えたい": "Let's think through the questions for this week from last week's summary.",
 "先週の問いの続き": "Last week's questions",
@@ -299,7 +300,7 @@ const EN = {
 "読み込み中…": "Loading…",
 "経済指標と決算の予定": "Economic data and earnings",
 "相場メモ": "Market note",
-"* は最後の収集で取れなかった銘柄で、前の値（{a}時点）のままです。": "* could not be fetched in the last collection and shows the earlier value (as of {a}).",
+"更新失敗": "Refresh failed",
 "相場の数字": "Market numbers",
 "ニュース": "News",
 "記録のデータ": "Journal data",
@@ -589,7 +590,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
   const tab = b.dataset.tab;
   document.body.classList.toggle("review", tab === "review");
-  document.body.classList.toggle("nocompose", tab === "review");
+  document.body.classList.toggle("nocompose", !chatEnabled || tab === "review");
   showSection(tab === "review" ? reviewSub : tab);
   scrollTo(0, 0);
 });
@@ -639,8 +640,8 @@ async function loadReviews() {
       const now = w.week === d.this_week;
       const head = `<h2>${esc(wkName(w.week, w.last))}${now ? ` <span class="muted">${t("今週")}</span>` : ""}</h2>`;
       const body = w.summary ? `<div class="md">${md(w.summary.text.replace(/^[・•]\s*/gm, "- "))}</div>`
-        : `<div class="muted">${t(now ? "土曜の朝に、この週のまとめを書きます。" : "この週のまとめはまだありません。")}</div>
-           ${w.journals.length || w.records.length ? `<button class="wkmake" data-week="${esc(w.week)}">${t(now ? "今の分でまとめる" : "まとめる")}</button>` : ""}`;
+        : `<div class="muted">${t(now && chatEnabled ? "土曜の朝に、この週のまとめを書きます。" : "この週のまとめはまだありません。")}</div>
+           ${chatEnabled && (w.journals.length || w.records.length) ? `<button class="wkmake" data-week="${esc(w.week)}">${t(now ? "今の分でまとめる" : "まとめる")}</button>` : ""}`;
       const days = w.journals.length ? `<details><summary>${t("日々の日記")} (${w.journals.length})</summary>
         ${w.journals.map(j => `<div class="jday"><b>${esc(j.day)}</b>${esc(j.text)}</div>`).join("")}</details>` : "";
       const recs = w.records.length ? `<details><summary>${t("判断の記録")} (${w.records.length})</summary>${wkRecords(w.records)}</details>` : "";
@@ -909,6 +910,7 @@ function drawChart(d) {
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${t("チャート")}">${g}</svg><div class="legend">${legend}</div>`;
 }
 async function pollChat() {
+  if (!chatEnabled) return;
   clearTimeout(chatTimer);
   try {
     const d = await api("/api/chat"); renderChat(d);
@@ -1048,7 +1050,7 @@ async function checkUnread() {
     else if (dot) dot.remove();
   } catch (e) {}
 }
-setInterval(checkUnread, 30000); checkUnread();
+
 const fmt = (v, d = 2) => v == null ? "-" : (v > 0 ? "+" : "") + v.toFixed(d) + "%";
 const cls = v => v == null ? "" : v > 0 ? "up" : v < 0 ? "dn" : "";
 const ago = iso => { const m = Math.round((Date.now() - new Date(iso)) / 60000);
@@ -1127,13 +1129,12 @@ async function loadMarket() {
     let g = "", rows = [];
     for (const q of d.quotes) {
       if (q.group !== g) { rows.push(`<tr class="g"><td colspan="4">${esc(q.group)}</td></tr>`); g = q.group; }
-      rows.push(`<tr><td>${esc(q.name)}${q.stale ? ` <span class="muted" title="${esc(q.as_of_ny)}">*</span>` : ""}</td><td class="n">${q.price.toLocaleString(undefined, {maximumFractionDigits: 2})}</td>
+      rows.push(`<tr><td>${esc(q.name)}${q.stale ? `<div class="muted">${t("更新失敗")}<br>${esc(q.as_of_ny)}</div>` : ""}</td><td class="n">${q.price.toLocaleString(undefined, {maximumFractionDigits: 2})}</td>
         <td class="n ${cls(q.chg_1d_pct)}">${fmt(q.chg_1d_pct)}</td><td class="n ${cls(q.chg_5d_pct)}">${fmt(q.chg_5d_pct)}</td></tr>`);
     }
     $("#mQuotes").className = ""; $("#mQuotes").innerHTML = d.quotes.length
       ? `<table class="qt"><tr class="g"><td></td><td class="n">${t("値")}</td><td class="n">${t("前日比")}</td><td class="n">${t("5日")}</td></tr>${rows.join("")}</table>
-         <div class="muted" style="margin-top:6px">${t("出典 {s}。最終収集 {a}。", {s: esc(d.source), a: d.last_run ? ago(d.last_run.at) : "-"})}${
-           d.quotes.some(q => q.stale) ? " " + t("* は最後の収集で取れなかった銘柄で、前の値（{a}時点）のままです。", {a: esc(d.quotes.filter(q => q.stale).map(q => q.as_of_ny).sort()[0])}) : ""}</div>`
+         <div class="muted" style="margin-top:6px">${t("出典 {s}。最終収集 {a}。", {s: esc(d.source), a: d.last_run ? ago(d.last_run.at) : "-"})}</div>`
       : `<div class="muted">${t("まだ数字がありません。")}</div>`;
     $("#mNews").className = "news"; $("#mNews").innerHTML = d.news.length ? d.news.map(h =>
       `<div><span class="imp ${esc(h.importance || "B")}">${esc(h.importance || "B")}</span><a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer">${esc(LANG === "en" ? h.title : (h.gist || h.title))}</a>
@@ -1193,13 +1194,25 @@ $("#langBtn").onclick = async () => {
   let checks = false;
   try {
     const st = await api("/api/settings"); LANG = st.lang; checks = !!st.checks;
-    if (st.chat === false) $("#clipBtn").remove();  // attachments are read by a model
+    chatEnabled = st.chat === true;
   } catch (_) { /* keep Japanese */ }
   if (!checks) { $("#reviewNav").remove(); $("#checks").remove(); }
   applyStatic();
-  pushState().catch(e => { $("#pushBar").textContent = t("通知の準備に失敗しました: ") + e.message; });
-  document.querySelector("nav button[data-tab=chat]").click();
-  sendState();
+  const chatTab = $('nav button[data-tab=chat]');
+  if (chatEnabled) {
+    chatTab.disabled = false;
+    setInterval(checkUnread, 30000);
+    checkUnread();
+    pushState().catch(e => { $("#pushBar").textContent = t("通知の準備に失敗しました: ") + e.message; });
+    chatTab.click();
+    sendState();
+  } else {
+    chatTab.remove();
+    $("#composer").remove();
+    $("#chat").remove();
+    $(".wkintro").remove();
+    $('nav button[data-tab=today]').click();
+  }
 })();
 </script>
 </body>

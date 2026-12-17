@@ -154,3 +154,35 @@ def test_run_sh_never_prints_the_passphrase():
     for ln in (APP / "run.sh").read_text().splitlines():
         if "echo" in ln:  # what is printed comes after echo; the value must never be part of it
             assert "APP_PASS" not in ln.split("echo", 1)[1], ln
+
+
+@pytest.mark.parametrize("kind", ["report", "run"])
+@pytest.mark.parametrize("fmt", ["", "md", "pdf"])
+@pytest.mark.parametrize("line", [
+    "**Buy XYZ now.**",
+    "## Buy **XYZ** now.",
+    "- `Buy XYZ now.`",
+    "| Action | **Buy XYZ now.** |",
+    "[Buy XYZ now.](https://example.org)",
+    "## XYZを買って**ください**。",
+])
+def test_formatted_orders_blocked(kind, fmt, line):
+    body = line + "\n" + "Research notes. " * 15
+    if kind == "run":
+        key = "20261216-150000-formatted"
+        _run("ok", "", body, code="0", rid=key)
+    else:
+        key = str(library.save_report("Research", body))
+    r = _call(server.api_library_doc, "GET", f"/api/library/{kind}/{key}?fmt={fmt}",
+              {"kind": kind, "key": key})
+    if fmt:
+        assert r.status == 422
+    else:
+        assert json.loads(r.body) == {"blocked": True}
+
+
+def test_library_title_guard_and_neutral_text():
+    assert not server._blocked_document("## Research\n| Name | **XYZ** |\nDo not buy XYZ.")
+    rid = library.save_report("**Buy XYZ now.**", "Research notes. " * 15)
+    items = json.loads(_call(server.api_library, "GET", "/api/library").body)["items"]
+    assert "XYZ" not in next(i["title"] for i in items if i["kind"] == "report" and i["id"] == rid)

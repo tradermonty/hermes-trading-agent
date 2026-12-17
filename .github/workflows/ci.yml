@@ -199,8 +199,15 @@ jobs:
           python -m pip install -U pip
           python -m pip install "aiohttp>=3.10" "mcp>=1.10,<2" certifi "pywebpush>=2,<3" "pypdf>=5,<7" "pillow>=11" "reportlab>=4,<5" ./runtime pytest
 
+      - name: Install browser for the mobile UI regression tests
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium --only-shell
+
       - name: Check the start scripts
-        run: bash -n app/run.sh app/update_skills.sh
+        run: |
+          bash -n app/run.sh
+          bash -n app/update_skills.sh
 
       - name: Run app tests
         run: python -m pytest -q -ra app/tests

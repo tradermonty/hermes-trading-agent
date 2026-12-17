@@ -552,12 +552,26 @@ def app_chat_messages(app: web.Application) -> list[dict]:
     return chat_.state["messages"] if chat_ else []
 
 
+def _blocked_document(text: str) -> bool:
+    """Check both source and visible text for the Markdown supported by the reader and PDF."""
+    if chat.Chat._blocked(text):
+        return True
+    visible = []
+    for line in text.splitlines():
+        line = re.sub(r"^\s*(?:#{1,3}|[-*])\s+", "", line)
+        cells = line.strip().strip("|").split("|") if line.lstrip().startswith("|") else [line]
+        for cell in cells:
+            label = re.sub(r"\[([^\]]+)\]\(https?://[^)\s]+\)", r"\1", cell)
+            visible.append(label.replace("**", "").replace("`", "").strip())
+    return chat.Chat._blocked("\n".join(visible))
+
+
 async def api_library(req: web.Request) -> web.Response:
     """Everything the chat made: reports, skill run reports, explainers and charts."""
     import library
     items = library.items(app_chat_messages(req.app))
     for i in items:
-        if chat.Chat._blocked(i["title"]):
+        if _blocked_document(i["title"]):
             i["title"] = "（表示しませんでした）" if i18n.lang() != "en" else "(not shown)"
     return web.json_response({"items": items})
 
@@ -578,7 +592,7 @@ async def api_library_doc(req: web.Request) -> web.Response:
     if not doc:
         return _error("not found", 404)
     fmt = req.query.get("fmt", "")
-    if chat.Chat._blocked(doc["title"] + "\n" + doc["body"]):
+    if _blocked_document(doc["title"]) or _blocked_document(doc["body"]):
         return _error("blocked", 422) if fmt else web.json_response({"blocked": True})
     stem = re.sub(r"[^\w.-]+", "_", doc["title"]).strip("_")[:60] or "report"
     if fmt == "md":
