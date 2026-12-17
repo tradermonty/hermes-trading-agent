@@ -195,10 +195,10 @@ nav button i.dot{position:absolute;top:6px;left:58%;width:9px;height:9px;border-
     <div id="chatLog" class="chatlog"></div>
     <div style="height:70px"></div>
     <div class="composer" id="composer">
-      <button class="clip" id="clipBtn" aria-label="添付"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/></svg></button>
+      <button class="clip" id="clipBtn" aria-label="ファイルを添付"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
       <input type="file" id="fileIn" accept="image/*,application/pdf,.pdf,.md,.txt,.csv,text/plain,text/markdown" multiple hidden>
       <div class="col"><div class="files" id="pending"></div>
-      <textarea id="chatIn" rows="1" placeholder="相談したいことを書いてください"></textarea></div>
+      <textarea id="chatIn" rows="1" placeholder="相談したいこと"></textarea></div>
       <button id="chatSend">送る</button>
     </div>
   </section>
@@ -298,7 +298,7 @@ const EN = {
 "AI から問いかけてもらう": "Ask me a question",
 "寄り付き前メモ": "Pre-market note",
 "引け後メモ": "After-close note",
-"相談したいことを書いてください": "What would you like to talk about?",
+"相談したいこと": "Ask anything",
 "送る": "Send",
 "相場環境を読み込み中…": "Loading the market environment…",
 "今日のマーケット": "Today's market",
@@ -377,7 +377,7 @@ const EN = {
 "記録として保存": "Save as record",
 "記録の下書きを作っています": "Drafting a record",
 "リンク先を読んでいます": "Reading the link",
-"添付": "Attach",
+"ファイルを添付": "Attach a file",
 "10MB までです": "Up to 10 MB",
 "貼り付けた画像": "Pasted image",
 "貼り付けたテキスト": "Pasted text",
