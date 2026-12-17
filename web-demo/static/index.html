@@ -1274,7 +1274,9 @@ $("#langBtn").onclick = async () => {
   location.reload();
 };
 (async () => {
-  try { LANG = (await api("/api/settings")).lang; } catch (_) { /* keep Japanese */ }
+  let checks = false;
+  try { const st = await api("/api/settings"); LANG = st.lang; checks = !!st.checks; } catch (_) { /* keep Japanese */ }
+  if (!checks) { document.querySelector("#reviewNav [data-sub=checks]").remove(); $("#checks").remove(); }
   applyStatic();
   pushState().catch(e => { $("#pushBar").textContent = t("通知の準備に失敗しました: ") + e.message; });
   document.querySelector("nav button[data-tab=chat]").click();

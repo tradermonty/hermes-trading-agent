@@ -36,3 +36,8 @@ without it, so they report what is missing instead of reading an account.
 claude-trading-skills changes often. The app fast-forwards its copy and refreshes the libraries once a week while it
 runs, and `run.sh` does the same at start when the copy is more than a week old. The log is in the server output
 (`skills update`). To update now: `web-demo/update_skills.sh`.
+
+## Features still being tried out
+
+Review > Checks (the concentration check and the Lab results check) is hidden unless the server starts with
+`DEMO_CHECKS=1`. It is not ready for general use yet.

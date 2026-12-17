@@ -47,6 +47,7 @@ import history
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
 RUN = Path(os.environ.get("TRADING_DEMO_HOME", Path.home() / ".trading-demo"))
+CHECKS = os.environ.get("DEMO_CHECKS") == "1"  # Review > Checks (concentration, Lab results): off until tried out
 WEEK = RUN / "week"
 BIN = os.environ.get("HERMES_TRADING_BIN", "hermes-trading")
 BY = "Demo Operator"
@@ -224,7 +225,7 @@ async def api_settings(req: web.Request) -> web.Response:
             i18n.set_lang(str((await req.json()).get("lang")))
         except ValueError:
             return _error("lang must be ja or en", 400)
-    return web.json_response({"lang": i18n.lang()})
+    return web.json_response({"lang": i18n.lang(), "checks": CHECKS})
 
 
 async def api_today(req: web.Request) -> web.Response:
@@ -343,6 +344,8 @@ async def api_followup_act(req: web.Request) -> web.Response:
 
 
 async def api_portfolio(req: web.Request) -> web.Response:
+    if not CHECKS:
+        raise web.HTTPNotFound()
     cap = req.query.get("cap", "30")
     code, out, err = await cli("portfolio", "check", "--snapshot", str(WEEK / "inputs" / "snapshot.json"),
                                "--cap-pct", cap, "--as-of", "2026-12-11T16:30:00-05:00")
@@ -352,6 +355,8 @@ async def api_portfolio(req: web.Request) -> web.Response:
 
 
 async def api_lab(req: web.Request) -> web.Response:
+    if not CHECKS:
+        raise web.HTTPNotFound()
     if req.method == "POST":
         text = (await req.json()).get("json", "")
         if len(text) > 256 * 1024:
