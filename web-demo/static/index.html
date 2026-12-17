@@ -48,6 +48,11 @@ section.on{display:block}
 .draft .row button.save{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
 .jday{padding:10px 0;border-bottom:1px solid var(--line);white-space:pre-wrap;line-height:1.6}
 .jday b{display:block;margin-bottom:2px}
+.wkintro{margin:2px 2px 10px}
+.card details{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.card summary{color:var(--sub);font-size:14px;cursor:pointer;min-height:32px;display:flex;align-items:center}
+.wkrec{padding:8px 0;border-bottom:1px solid var(--line)}
+.wkmake{margin-top:10px;font:inherit;font-size:14px;padding:9px 14px;border-radius:12px;border:1px solid var(--accent);background:none;color:var(--accent)}
 .muted{color:var(--sub);font-size:14px}
 label{display:block;font-size:14px;color:var(--sub);margin:10px 0 4px}
 input,select,textarea{width:100%;font:inherit;color:inherit;background:#0f1b2d;border:1px solid var(--line);border-radius:12px;padding:10px}
@@ -209,7 +214,7 @@ body.nocompose .composer{display:none}
 </header>
 <main>
   <div class="subnav" id="reviewNav">
-    <button data-sub="journal" class="on">記録</button><button data-sub="weekly">週次</button><button data-sub="questions">質問</button><button data-sub="checks">チェック</button>
+    <button data-sub="journal" class="on">振り返り</button><button data-sub="checks">チェック</button>
   </div>
   <section id="library">
     <input id="libQ" type="search" placeholder="ライブラリを検索">
@@ -242,49 +247,8 @@ body.nocompose .composer{display:none}
   </section>
 
   <section id="journal">
-    <div class="card">
-      <h2>日々のジャーナル</h2>
-      <div class="muted">毎日 18時 ET 以降に、その日のチャットから AI が自動で書きます。</div>
-      <div id="jList" class="spin">読み込み中…</div>
-      <button class="btn" id="jNow" style="margin-top:10px">今日の分を今すぐ書く</button>
-      <div id="jMsg" class="msg"></div>
-    </div>
-    <div class="card">
-      <h2>判断を記録する</h2>
-      <div class="seg" id="decSeg">
-        <button data-v="enter">エントリー</button><button data-v="wait">様子見</button><button data-v="pass" class="on">見送り</button>
-      </div>
-      <div class="row">
-        <div><label for="fTicker">銘柄</label><input id="fTicker" placeholder="SYN-A" autocapitalize="characters"></div>
-        <div><label for="fDate">判断日</label><input id="fDate" type="date"></div>
-      </div>
-      <label for="fSetup">セットアップ</label><input id="fSetup" placeholder="breakout / pullback など">
-      <label for="fRationale">理由</label><textarea id="fRationale" placeholder="何を見て、どう判断したか"></textarea>
-      <div id="skipWrap"><label for="fSkip">エントリーしなかった理由</label><textarea id="fSkip" placeholder="ルールのどれに当たったか"></textarea></div>
-      <button class="btn" id="saveRec">確認して保存</button>
-      <div id="recMsg" class="msg"></div>
-    </div>
-    <div class="card"><h2>最近の記録</h2><div id="recList" class="spin">読み込み中…</div></div>
-  </section>
-
-  <section id="weekly">
-    <div class="card">
-      <h2>週次レビュー</h2>
-      <div class="seg" id="modeSeg">
-        <button data-v="trade" class="on">トレード</button><button data-v="investment">長期投資</button><button data-v="both">両方</button>
-      </div>
-      <div class="row">
-        <div><label for="wFrom">開始</label><input id="wFrom" type="date" value="2026-12-07"></div>
-        <div><label for="wTo">終了</label><input id="wTo" type="date" value="2026-12-11"></div>
-      </div>
-      <button class="btn" id="runWeekly">レビューを作る</button>
-    </div>
-    <div class="card"><div id="weeklyBody" class="md muted">期間とモードを選んで「レビューを作る」を押してください。</div></div>
-  </section>
-
-  <section id="questions">
-    <div class="card"><h2>持ち越しの質問</h2><div class="muted">週次レビューから持ち越した、自分への問いです。答えが出たら完了にします。</div></div>
-    <div id="qList" class="spin">読み込み中…</div>
+    <div class="muted wkintro">チャットから自動でまとめています。毎日18時 ET 以降に日記、土曜の朝に週のまとめができます。</div>
+    <div id="wkList" class="spin">読み込み中…</div>
   </section>
 
   <section id="checks">
@@ -461,6 +425,18 @@ const EN = {
 "{n}件 実行中": "{n} running",
 "考え中 · {m}分": "Thinking · {m} min",
 "考え中": "Thinking",
+"振り返り": "Review",
+"チャットから自動でまとめています。毎日18時 ET 以降に日記、土曜の朝に週のまとめができます。": "Built from your chat automatically: a diary each day after 6 pm ET, and a weekly summary on Saturday morning.",
+"{a}〜{b} の週": "Week of {a} to {b}",
+"今週": "This week",
+"土曜の朝に、この週のまとめを書きます。": "The summary of this week is written on Saturday morning.",
+"この週のまとめはまだありません。": "No summary for this week yet.",
+"今の分でまとめる": "Summarize so far",
+"まとめる": "Summarize",
+"日々の日記": "Daily diary",
+"判断の記録": "Decision records",
+"まとめています…": "Summarizing…",
+"まとめられませんでした。もう一度押してください。": "Could not summarize. Tap again.",
 "返事を作っています": "Writing a reply",
 "返事ができたらチャットに出ます。その間も送れます。": "The reply will appear in the chat. You can keep sending meanwhile.",
 "開始": "Started",
@@ -608,8 +584,8 @@ const DEC = {enter: "エントリー", wait: "様子見", pass: "見送り"};
 let reviewSub = "journal";
 function showSection(id) {
   document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === id));
-  ({today: () => { loadToday(); loadCompass(); loadCalendar(); loadMarket(); }, chat: openChat, journal: loadRecords,
-    questions: loadQuestions, library: loadLibrary}[id] || (() => {}))();
+  ({today: () => { loadToday(); loadCompass(); loadCalendar(); loadMarket(); }, chat: openChat, journal: loadReviews,
+    library: loadLibrary}[id] || (() => {}))();
 }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
@@ -643,100 +619,43 @@ async function loadToday() {
       <dt>${t("局面")}</dt><dd>${esc(t(PHASE[s.phase] || "") || s.phase || "-")}</dd>
       <dt>${t("直近の終了セッション")}</dt><dd>${esc(last)}</dd>
       <dt>${t("取得元")}</dt><dd class="muted">${esc(s.provider || "-")}</dd></dl>`;
-    const c = d.followups || {};
-    $("#todayData").innerHTML = t("記録 {a} 件、期限が来た質問 {b} 件、まだ先の質問 {c} 件。", {a: d.records, b: c.due ?? 0, c: c.not_yet_due ?? 0}) + `<br>${esc(d.data)}`;
+    $("#todayData").innerHTML = esc(d.data);
   } catch (e) { $("#todayBody").textContent = t("読み込めませんでした: ") + e.message; }
 }
 
-// journal
-const decision = seg("#decSeg", v => { $("#skipWrap").style.display = v === "enter" ? "none" : ""; });
-$("#fDate").value = new Intl.DateTimeFormat("en-CA", {timeZone: "America/New_York"}).format(new Date());
-async function loadJournal() {
-  try {
-    const d = await api("/api/journal");
-    $("#jList").className = "";
-    $("#jList").innerHTML = d.journals.length ? d.journals.map(j => `<div class="jday"><b>${esc(j.day)}</b>${esc(j.text)}</div>`).join("")
-      : `<div class="muted">${t("まだジャーナルがありません。")}</div>`;
-  } catch (e) { $("#jList").textContent = e.message; }
+// review: weeks built from the chat
+let wkLoaded = null;
+function wkName(w, last) {
+  const f = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`;
+  return t("{a}〜{b} の週", {a: f(w), b: f(last)});
 }
-$("#jNow").onclick = async () => {
-  const msg = $("#jMsg"); msg.className = "msg"; msg.textContent = t("書いています…");
-  $("#jNow").disabled = true;
-  try {
-    const d = await api("/api/journal", {method: "POST", body: "{}"});
-    msg.className = d.made ? "msg ok" : "msg err";
-    msg.textContent = t(d.made ? "書きました。" : "今日のチャットがまだないので、書きませんでした。");
-    await loadJournal();
-  } catch (e) { msg.className = "msg err"; msg.textContent = e.message; }
-  $("#jNow").disabled = false;
-};
-async function loadRecords() {
-  loadJournal();
-  try {
-    const d = await api("/api/records");
-    $("#recList").className = "";
-    $("#recList").innerHTML = d.records.length ? d.records.map(r => `<div style="padding:8px 0;border-bottom:1px solid var(--line)">
-      <span class="pill ${esc(r.decision)}">${esc(t(DEC[r.decision] || "") || r.decision)}</span> <b>${esc(r.ticker)}</b>
-      <span class="muted">${esc(r.setup || "")} ・ ${esc(r.decision_date)}</span>
-      <div class="muted">${esc(r.rationale || "")}${r.skip_reason ? "<br>" + t("見送り理由: ") + esc(r.skip_reason) : ""}</div></div>`).join("")
-      : `<div class="muted">${t("まだ記録がありません。")}</div>`;
-  } catch (e) { $("#recList").textContent = e.message; }
+function wkRecords(rs) {
+  return rs.map(r => `<div class="wkrec"><span class="pill ${esc(r.decision)}">${esc(t(DEC[r.decision] || "") || r.decision)}</span>
+    <b>${esc(r.ticker)}</b> <span class="muted">${esc(r.setup || "")} ・ ${esc(r.decision_date)}</span>
+    <div class="muted">${esc(r.rationale || "")}${r.skip_reason ? "<br>" + t("見送り理由: ") + esc(r.skip_reason) : ""}</div></div>`).join("");
 }
-$("#saveRec").onclick = async () => {
-  const rec = {decision: decision(), ticker: $("#fTicker").value.trim().toUpperCase(), decision_date: $("#fDate").value,
-    setup: $("#fSetup").value.trim(), rationale: $("#fRationale").value.trim(),
-    skip_reason: decision() === "enter" ? "" : $("#fSkip").value.trim()};
-  const msg = $("#recMsg"); msg.className = "msg";
-  if (!rec.ticker || !rec.setup || !rec.rationale || (rec.decision !== "enter" && !rec.skip_reason)) {
-    msg.className = "msg err"; msg.textContent = t(rec.decision !== "enter" ? "銘柄、セットアップ、理由、エントリーしなかった理由を入力してください。" : "銘柄、セットアップ、理由を入力してください。"); return;
-  }
-  if (!confirm(t("{d} {t} ({day}) を保存します。保存した記録は書き換えられません。", {d: t(DEC[rec.decision]), t: rec.ticker, day: rec.decision_date}))) return;
-  $("#saveRec").disabled = true;
+async function loadReviews() {
+  const box = $("#wkList");
   try {
-    const d = await api("/api/records", {method: "POST", body: JSON.stringify(rec)});
-    msg.className = "msg ok"; msg.textContent = t("保存しました: ") + d.record_id;
-    ["#fTicker", "#fSetup", "#fRationale", "#fSkip"].forEach(s => $(s).value = "");
-    loadRecords();
-  } catch (e) { msg.className = "msg err"; msg.textContent = t("保存できませんでした: ") + e.message; }
-  $("#saveRec").disabled = false;
-};
-
-// weekly
-const mode = seg("#modeSeg");
-$("#runWeekly").onclick = async () => {
-  const b = $("#weeklyBody"); b.className = "md spin"; b.textContent = t("作成中…");
-  try {
-    const q = new URLSearchParams({mode: mode(), from: $("#wFrom").value, to: $("#wTo").value});
-    const d = await api("/api/weekly?" + q); b.className = "md"; b.innerHTML = md(d.markdown);
-  } catch (e) { b.className = "md msg err"; b.textContent = e.message; }
-};
-
-// questions
-async function loadQuestions() {
-  const box = $("#qList");
-  try {
-    const d = await api("/api/followups"); box.className = "";
-    const items = [...d.due.map(q => ({...q, isDue: true})), ...d.not_yet_due];
-    box.innerHTML = items.length ? items.map(q => `<div class="card">
-      <div><span class="pill">${t(q.review_type === "trade" ? "トレード" : "長期投資")}</span>
-        <span class="muted">${t("期限")} ${esc(q.due)}${q.isDue ? t(" (期限です)") : ""}</span></div>
-      <div style="margin:6px 0">${esc(q.question)}</div>
-      <div class="small-btns"><button data-a="complete" data-id="${esc(q.followup_id)}">${t("完了")}</button>
-        <button data-a="defer" data-id="${esc(q.followup_id)}">${t("1週間延ばす")}</button>
-        <button data-a="withdraw" data-id="${esc(q.followup_id)}">${t("取り下げ")}</button></div></div>`).join("")
-      : `<div class="card muted">${t("開いている質問はありません。")}</div>`;
-    box.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => actQuestion(b.dataset.id, b.dataset.a, items));
-  } catch (e) { box.textContent = e.message; }
+    const d = await api("/api/reviews"); wkLoaded = d; box.className = "";
+    box.innerHTML = d.weeks.map(w => {
+      const now = w.week === d.this_week;
+      const head = `<h2>${esc(wkName(w.week, w.last))}${now ? ` <span class="muted">${t("今週")}</span>` : ""}</h2>`;
+      const body = w.summary ? `<div class="md">${md(w.summary.text.replace(/^[・•]\s*/gm, "- "))}</div>`
+        : `<div class="muted">${t(now ? "土曜の朝に、この週のまとめを書きます。" : "この週のまとめはまだありません。")}</div>
+           ${w.journals.length || w.records.length ? `<button class="wkmake" data-week="${esc(w.week)}">${t(now ? "今の分でまとめる" : "まとめる")}</button>` : ""}`;
+      const days = w.journals.length ? `<details><summary>${t("日々の日記")} (${w.journals.length})</summary>
+        ${w.journals.map(j => `<div class="jday"><b>${esc(j.day)}</b>${esc(j.text)}</div>`).join("")}</details>` : "";
+      const recs = w.records.length ? `<details><summary>${t("判断の記録")} (${w.records.length})</summary>${wkRecords(w.records)}</details>` : "";
+      return `<div class="card">${head}${body}${days}${recs}</div>`;
+    }).join("");
+    box.querySelectorAll(".wkmake").forEach(b => b.onclick = () => makeWeek(b));
+  } catch (e) { box.textContent = t("読み込めませんでした: ") + e.message; }
 }
-async function actQuestion(id, action, items) {
-  const q = items.find(x => x.followup_id === id);
-  let due = null;
-  if (action === "defer") { const d = new Date(q.due + "T12:00:00"); d.setDate(d.getDate() + 7); due = d.toISOString().slice(0, 10); }
-  const ask = {complete: "「{q}」を完了にします。よろしいですか。", defer: "「{q}」の期限を {due} に延ばします。よろしいですか。",
-               withdraw: "「{q}」を取り下げます。よろしいですか。"}[action];
-  if (!confirm(t(ask, {q: q.question, due}))) return;
-  try { await api("/api/followups/" + encodeURIComponent(id), {method: "POST", body: JSON.stringify({action, due})}); loadQuestions(); }
-  catch (e) { alert(t("できませんでした: ") + e.message); }
+async function makeWeek(b) {
+  b.disabled = true; b.textContent = t("まとめています…");
+  try { await api("/api/reviews", {method: "POST", body: JSON.stringify({week: b.dataset.week})}); await loadReviews(); }
+  catch (e) { b.disabled = false; b.textContent = t("まとめられませんでした。もう一度押してください。"); }
 }
 
 // checks
@@ -1276,7 +1195,7 @@ $("#langBtn").onclick = async () => {
 (async () => {
   let checks = false;
   try { const st = await api("/api/settings"); LANG = st.lang; checks = !!st.checks; } catch (_) { /* keep Japanese */ }
-  if (!checks) { document.querySelector("#reviewNav [data-sub=checks]").remove(); $("#checks").remove(); }
+  if (!checks) { $("#reviewNav").remove(); $("#checks").remove(); }
   applyStatic();
   pushState().catch(e => { $("#pushBar").textContent = t("通知の準備に失敗しました: ") + e.message; });
   document.querySelector("nav button[data-tab=chat]").click();

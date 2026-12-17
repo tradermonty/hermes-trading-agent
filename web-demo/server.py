@@ -281,6 +281,35 @@ def _records() -> list[dict]:
     return out
 
 
+async def api_reviews(req: web.Request) -> web.Response:
+    """GET: recent weeks, newest first, each with its summary, daily diaries and decision records.
+    POST {"week": "YYYY-MM-DD"}: write that week's summary now (a Monday; default: this week)."""
+    import journal
+    from datetime import date, timedelta
+    today = datetime.now(NY).date()
+    if req.method == "POST":
+        if "make_weekly" not in req.app:
+            return _error("chat is off", 400)
+        try:
+            week = journal.monday(date.fromisoformat(str((await req.json()).get("week") or today))).isoformat()
+        except ValueError:
+            return _error("week must be YYYY-MM-DD", 400)
+        if await req.app["make_weekly"](req.app, week) is False:
+            return _error("the summary could not be written; try again later", 502)
+    folder = WEEK / "state" / "reviews" / "records"
+    weeks = {journal.monday(today).isoformat()}
+    weeks |= {w["week"] for w in journal.weeklies(26)}
+    weeks |= {journal.monday(date.fromisoformat(j["day"])).isoformat() for j in journal.journals(120)}
+    weeks |= {journal.monday(date.fromisoformat(r["decision_date"])).isoformat()
+              for r in journal.records(folder) if r.get("decision_date")}
+    out = []
+    for week in sorted(weeks, reverse=True)[:26]:
+        last = (date.fromisoformat(week) + timedelta(days=6)).isoformat()
+        out.append({"week": week, "last": last, "summary": journal.weekly(week),
+                    "journals": journal.journals_between(week, last)[::-1], "records": journal.records(folder, week, last)})
+    return web.json_response({"weeks": out, "this_week": journal.monday(today).isoformat()})
+
+
 async def api_records(req: web.Request) -> web.Response:
     return web.json_response({"records": _records()})
 
@@ -571,6 +600,7 @@ def make_app() -> web.Application:
         web.get("/api/draft/{did}", api_draft), web.post("/api/draft/{did}", api_draft),
         web.get("/api/library", api_library), web.get("/api/library/{kind}/{key}", api_library_doc),
         web.get("/api/journal", api_journal), web.post("/api/journal", api_journal),
+        web.get("/api/reviews", api_reviews), web.post("/api/reviews", api_reviews),
         web.post("/api/attach", api_attach), web.get("/api/attach/{aid}", api_attach),
         web.get("/api/settings", api_settings), web.post("/api/settings", api_settings),
         web.get("/api/push/key", api_push_key), web.post("/api/push/subscribe", api_push_subscribe),

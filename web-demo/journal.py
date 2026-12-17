@@ -9,7 +9,8 @@ import json
 import re
 import time
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import market
 
@@ -17,6 +18,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS record_drafts (id INTEGER PRIMARY KEY, created REAL, spec TEXT,
                                           status TEXT DEFAULT 'draft', record_id TEXT);
 CREATE TABLE IF NOT EXISTS journal (day TEXT PRIMARY KEY, text TEXT, lang TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS weekly (week TEXT PRIMARY KEY, text TEXT, lang TEXT, created REAL);
 """
 DECISIONS = ("enter", "wait", "pass")
 TICKER = re.compile(r"[A-Z][A-Z0-9.\-]{0,9}")
@@ -102,3 +104,50 @@ def written_at(day: str) -> float | None:
 def journals(n: int = 14) -> list[dict]:
     with _db() as c:
         return [dict(r) for r in c.execute("SELECT day, text, lang, created FROM journal ORDER BY day DESC LIMIT ?", (n,))]
+
+
+# Weekly summaries: written automatically from the week's chat, daily journals and decision records.
+# A week is named by its Monday (New York date).
+
+def monday(day: date) -> date:
+    return day - timedelta(days=day.weekday())
+
+
+def write_weekly(week: str, text: str, lang: str) -> None:
+    with _db() as c:
+        c.execute("INSERT OR REPLACE INTO weekly VALUES (?, ?, ?, ?)", (week, text, lang, time.time()))
+
+
+def weekly(week: str) -> dict | None:
+    with _db() as c:
+        row = c.execute("SELECT week, text, lang, created FROM weekly WHERE week=?", (week,)).fetchone()
+    return dict(row) if row else None
+
+
+def weeklies(n: int = 12) -> list[dict]:
+    with _db() as c:
+        return [dict(r) for r in c.execute("SELECT week, text, lang, created FROM weekly ORDER BY week DESC LIMIT ?", (n,))]
+
+
+def journals_between(first: str, last: str) -> list[dict]:
+    with _db() as c:
+        return [dict(r) for r in c.execute("SELECT day, text, lang FROM journal WHERE day BETWEEN ? AND ? ORDER BY day",
+                                           (first, last))]
+
+
+def records(folder: Path, first: str = "", last: str = "9999") -> list[dict]:
+    """The owner's saved decision records, newest first. Practice records (SYN- tickers) are left out."""
+    out = []
+    for path in sorted(folder.glob("*.json"), reverse=True):
+        try:
+            r = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        rec = r.get("record", r)
+        if str(rec.get("ticker", "")).upper().startswith("SYN-"):
+            continue
+        day = str(rec.get("decision_date") or "")
+        if first <= day <= last:
+            out.append({k: rec.get(k) for k in ("ticker", "setup", "decision", "decision_date", "rationale", "skip_reason")}
+                       | {"record_id": r.get("record_id", path.stem)})
+    return out
