@@ -332,7 +332,10 @@ class Chat:
     @staticmethod
     def _garbled(text: str, limit: int = MAX_REPLY) -> bool:
         """The model sometimes loses the thread and writes on: very long, repeated lines, notes about its own output."""
-        if len(BLOCK_TOKEN.sub("", text)) > limit or GARBLED.search(text):
+        body = BLOCK_TOKEN.sub("", text)
+        if body and sum(c.isascii() for c in body) / len(body) > 0.8:
+            limit = int(limit * 2.5)  # mostly English: the same reply needs far more characters
+        if len(body) > limit or GARBLED.search(text):
             return True
         lines = [x.strip() for x in text.splitlines() if len(x.strip()) > 8]
         return len(lines) != len(set(lines))
