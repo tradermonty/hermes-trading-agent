@@ -75,5 +75,5 @@ fi
 # No passphrase by default: the server only answers this machine and Tailscale devices.
 # Set APP_PASS to add one.
 export APP_PASS="${APP_PASS:-}" HOSTS PORT="${PORT:-8766}"
-[ -n "$APP_PASS" ] && echo "合言葉: $APP_PASS"
+[ -n "$APP_PASS" ] && echo "合言葉を設定しました（表示はしません）"
 "$PY" server.py

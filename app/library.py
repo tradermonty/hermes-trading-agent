@@ -60,8 +60,9 @@ def run_doc(run: str) -> dict | None:
         return None
     skill = RUN_ID.match(run).group(1)
     created = time.mktime(time.strptime(run[:15], "%Y%m%d-%H%M%S"))
+    import skillrun
     return {"id": run, "created": created, "title": f"{skill} {time.strftime('%Y-%m-%d %H:%M', time.localtime(created))}",
-            "body": f.read_text("utf-8", errors="replace")[:BODY_MAX * 3]}
+            "body": skillrun.scrub(f.read_text("utf-8", errors="replace"))[:BODY_MAX * 3]}
 
 
 def items(messages: list[dict]) -> list[dict]:
@@ -116,7 +117,8 @@ def catalog(query: str = "", n: int = 20) -> list[dict]:
         f = _run_report(d.name)
         if not f:
             continue
-        body = f.read_text("utf-8", errors="replace")[:20000]
+        import skillrun
+        body = skillrun.scrub(f.read_text("utf-8", errors="replace"))[:20000]
         skill = RUN_ID.match(d.name).group(1)
         if not q or q in (skill + body).lower():
             out.append({"kind": "run", "id": d.name, "created": time.mktime(time.strptime(d.name[:15], "%Y%m%d-%H%M%S")),

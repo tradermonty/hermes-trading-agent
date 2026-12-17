@@ -47,6 +47,7 @@ import history
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
 RUN = Path(os.environ.get("TRADING_APP_HOME", Path.home() / ".trading-app"))
+CHAT_ON = os.environ.get("CHAT", "1") == "1"  # CHAT=0: no Hermes and no model calls of any kind
 CHECKS = os.environ.get("APP_CHECKS") == "1"  # Review > Checks (concentration, Lab results): off until tried out
 WEEK = RUN / "week"
 BIN = os.environ.get("HERMES_TRADING_BIN", "hermes-trading")
@@ -82,7 +83,8 @@ async def cli(*args: str, stdin: str | None = None, env: dict[str, str] | None =
 
 def _error(err: str, code: int) -> web.Response:
     lines = [ln for ln in err.strip().splitlines() if ln.strip()]
-    return web.json_response({"error": lines[-1] if lines else f"exit {code}"}, status=400)
+    # code is an HTTP status (404, 422) or a CLI exit code; exit codes answer 400
+    return web.json_response({"error": lines[-1] if lines else f"exit {code}"}, status=code if 400 <= code < 600 else 400)
 
 
 async def ensure_demo() -> None:
@@ -102,6 +104,10 @@ async def api_market(req: web.Request) -> web.Response:
         run = c.execute("SELECT * FROM runs ORDER BY at DESC LIMIT 1").fetchone()
     en = i18n.lang() == "en"
     quotes = market.snapshot()
+    newest = max((q.get("fetched_at") or "" for q in quotes), default="")
+    none_new = bool(run) and not run["quotes"]  # the last collection fetched no quote at all
+    for q in quotes:  # every quote of one collection shares its time; an older one could not be refreshed
+        q["stale"] = none_new or (bool(q.get("fetched_at")) and q["fetched_at"] < newest)
     return web.json_response({"quotes": i18n.quotes(quotes) if en else quotes, "notes": market.notes(3, 3),
                               "news": market.headlines(2, limit=12), "source": market.PRICE_SOURCE,
                               "last_run": dict(run) if run else None})
@@ -181,6 +187,8 @@ async def api_attach(req: web.Request) -> web.Response:
     import binascii
 
     import aiohttp
+    if not CHAT_ON:
+        return _error("attachments need the chat (CHAT=1)", 404)
 
     import attachments
     if req.method == "GET":
@@ -225,7 +233,7 @@ async def api_settings(req: web.Request) -> web.Response:
             i18n.set_lang(str((await req.json()).get("lang")))
         except ValueError:
             return _error("lang must be ja or en", 400)
-    return web.json_response({"lang": i18n.lang(), "checks": CHECKS})
+    return web.json_response({"lang": i18n.lang(), "checks": CHECKS, "chat": CHAT_ON})
 
 
 async def api_today(req: web.Request) -> web.Response:
@@ -547,7 +555,11 @@ def app_chat_messages(app: web.Application) -> list[dict]:
 async def api_library(req: web.Request) -> web.Response:
     """Everything the chat made: reports, skill run reports, explainers and charts."""
     import library
-    return web.json_response({"items": library.items(app_chat_messages(req.app))})
+    items = library.items(app_chat_messages(req.app))
+    for i in items:
+        if chat.Chat._blocked(i["title"]):
+            i["title"] = "（表示しませんでした）" if i18n.lang() != "en" else "(not shown)"
+    return web.json_response({"items": items})
 
 
 async def api_library_doc(req: web.Request) -> web.Response:
@@ -566,7 +578,7 @@ async def api_library_doc(req: web.Request) -> web.Response:
     if not doc:
         return _error("not found", 404)
     fmt = req.query.get("fmt", "")
-    if kind == "report" and chat.Chat._blocked(doc["body"]):
+    if chat.Chat._blocked(doc["title"] + "\n" + doc["body"]):
         return _error("blocked", 422) if fmt else web.json_response({"blocked": True})
     stem = re.sub(r"[^\w.-]+", "_", doc["title"]).strip("_")[:60] or "report"
     if fmt == "md":
@@ -611,17 +623,24 @@ def make_app() -> web.Application:
         web.get("/api/portfolio", api_portfolio), web.get("/api/lab", api_lab), web.post("/api/lab", api_lab),
     ])
     app.on_startup.append(_start_skills_update)
-    if os.environ.get("CHAT", "1") == "1":
+    if CHAT_ON:
         chat.routes(app)
     return app
+
+
+def setup_storage() -> None:
+    """Tables every screen reads, created at start whether or not FMP or the chat is configured."""
+    import events
+    import market
+    events.setup()
+    market.setup()  # Today reads these tables even when the chat (and its collector) is off
 
 
 async def _main() -> None:
     logging.basicConfig(level=logging.INFO)
     import redact
     redact.install()
-    import events
-    events.setup()  # schema migrations run whether or not FMP is configured
+    setup_storage()
     await ensure_demo()
     runner = web.AppRunner(make_app())
     await runner.setup()

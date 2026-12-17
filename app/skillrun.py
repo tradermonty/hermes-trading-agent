@@ -129,6 +129,17 @@ def running() -> list[dict]:
     return out
 
 
+def scrub(text: str) -> str:
+    """Mask key-looking parameters and the market-data key values themselves, in whatever form a script printed."""
+    from redact import redact
+    text = redact(text)
+    for k in KEYS:
+        v = os.environ.get(k, "")
+        if len(v) >= 8:
+            text = text.replace(v, "***")
+    return text
+
+
 def _last_line(work: Path) -> str:
     """The newest line the run printed, keys masked: shows how far it got."""
     from redact import redact
@@ -141,11 +152,7 @@ def _last_line(work: Path) -> str:
         return ""
     if not lines:
         return ""
-    line = redact(lines[-1])
-    for k in KEYS:  # the key values themselves, in whatever form a script printed them
-        if len(os.environ.get(k, "")) >= 8:
-            line = line.replace(os.environ[k], "***")
-    return line[:120]
+    return scrub(lines[-1])[:120]
 
 
 def finished_unreported() -> list[str]:
@@ -191,7 +198,7 @@ def result(rid: str) -> str:
     """What a run printed and the reports it wrote, or that it is still running."""
     m = re.match(r"^\d{8}-\d{6}-(?:[0-9a-f]{4}-)?([a-z0-9-]+)$", rid or "")
     if not m or not (RUNS / rid).is_dir():
-        return f"No skill run {rid!r}."
+        return f"No skill run {str(rid)[:80]!r}."
     work = RUNS / rid
     skill = m.group(1)
     if not (work / ".exit").exists():
@@ -200,8 +207,8 @@ def result(rid: str) -> str:
             return f"Run {rid} was stopped (over {LIMIT // 60} minutes, or the server restarted) without a result."
         return f"Run {rid} is still running ({int(age) // 60} min so far). Check again in a few minutes with schedule_task."
     code = (work / ".exit").read_text().strip()
-    out = (work / ".stdout").read_text("utf-8", errors="replace")
-    err = (work / ".stderr").read_text("utf-8", errors="replace")
+    out = scrub((work / ".stdout").read_text("utf-8", errors="replace"))
+    err = scrub((work / ".stderr").read_text("utf-8", errors="replace"))
     files = sorted(f for f in work.rglob("*") if f.is_file() and not f.name.startswith(".")
                    and f.suffix.lower() in {".md", ".json", ".csv", ".txt"})
     files.sort(key=lambda f: {".md": 0, ".json": 1}.get(f.suffix.lower(), 2))
@@ -215,7 +222,7 @@ def result(rid: str) -> str:
         if left <= 500:
             parts.append(f"(more files not shown: {f.name} …)")
             break
-        body = f.read_text("utf-8", errors="replace")[: left - 200]
+        body = scrub(f.read_text("utf-8", errors="replace"))[: left - 200]
         parts.append(f"file {f.relative_to(work)}:\n{body}")
         left -= len(body) + 50
-    return "\n\n".join(parts)
+    return scrub("\n\n".join(parts))

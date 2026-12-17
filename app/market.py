@@ -254,15 +254,21 @@ def snapshot() -> list[dict]:
             days = [r["day"] for r in c.execute("SELECT day FROM bars WHERE symbol=? ORDER BY day", (sym,))]
             price = q["price"] or bars[-1]
             last_day = datetime.fromisoformat(q["at"]).astimezone(NY).date().isoformat()
-            prev = bars[-2] if days[-1] == last_day else bars[-1]
+            # When the newest bar is the quote's own day, the quote's session is bars[-1]; otherwise it is not
+            # in the bars yet. Count sessions back from the quote's session either way.
+            off = 1 if days[-1] == last_day else 0
+            prev = bars[-1 - off]
+
+            def back(n: int) -> float | None:
+                return bars[-n - off] if len(bars) >= n + off else None
 
             def pct(base: float) -> float | None:
                 return round((price / base - 1) * 100, 2) if base else None
             out.append({"symbol": sym, "name": name, "group": group, "price": round(price, 4),
                         "chg_1d_bp": round((price - prev) * 100, 1) if sym == "^TNX" else None,
                         "as_of_ny": datetime.fromisoformat(q["at"]).astimezone(NY).strftime("%Y-%m-%d %H:%M ET"),
-                        "chg_1d_pct": pct(prev), "chg_5d_pct": pct(bars[-6]) if len(bars) >= 6 else None,
-                        "chg_1m_pct": pct(bars[-22]) if len(bars) >= 22 else None,
+                        "chg_1d_pct": pct(prev), "chg_5d_pct": pct(back(5)) if back(5) else None,
+                        "chg_1m_pct": pct(back(21)) if back(21) else None,
                         "as_of": q["at"], "fetched_at": q["fetched_at"]})
     return out
 

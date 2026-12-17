@@ -299,6 +299,7 @@ const EN = {
 "読み込み中…": "Loading…",
 "経済指標と決算の予定": "Economic data and earnings",
 "相場メモ": "Market note",
+"* は最後の収集で取れなかった銘柄で、前の値（{a}時点）のままです。": "* could not be fetched in the last collection and shows the earlier value (as of {a}).",
 "相場の数字": "Market numbers",
 "ニュース": "News",
 "記録のデータ": "Journal data",
@@ -1126,12 +1127,13 @@ async function loadMarket() {
     let g = "", rows = [];
     for (const q of d.quotes) {
       if (q.group !== g) { rows.push(`<tr class="g"><td colspan="4">${esc(q.group)}</td></tr>`); g = q.group; }
-      rows.push(`<tr><td>${esc(q.name)}</td><td class="n">${q.price.toLocaleString(undefined, {maximumFractionDigits: 2})}</td>
+      rows.push(`<tr><td>${esc(q.name)}${q.stale ? ` <span class="muted" title="${esc(q.as_of_ny)}">*</span>` : ""}</td><td class="n">${q.price.toLocaleString(undefined, {maximumFractionDigits: 2})}</td>
         <td class="n ${cls(q.chg_1d_pct)}">${fmt(q.chg_1d_pct)}</td><td class="n ${cls(q.chg_5d_pct)}">${fmt(q.chg_5d_pct)}</td></tr>`);
     }
     $("#mQuotes").className = ""; $("#mQuotes").innerHTML = d.quotes.length
       ? `<table class="qt"><tr class="g"><td></td><td class="n">${t("値")}</td><td class="n">${t("前日比")}</td><td class="n">${t("5日")}</td></tr>${rows.join("")}</table>
-         <div class="muted" style="margin-top:6px">${t("出典 {s}。最終収集 {a}。", {s: esc(d.source), a: d.last_run ? ago(d.last_run.at) : "-"})}</div>`
+         <div class="muted" style="margin-top:6px">${t("出典 {s}。最終収集 {a}。", {s: esc(d.source), a: d.last_run ? ago(d.last_run.at) : "-"})}${
+           d.quotes.some(q => q.stale) ? " " + t("* は最後の収集で取れなかった銘柄で、前の値（{a}時点）のままです。", {a: esc(d.quotes.filter(q => q.stale).map(q => q.as_of_ny).sort()[0])}) : ""}</div>`
       : `<div class="muted">${t("まだ数字がありません。")}</div>`;
     $("#mNews").className = "news"; $("#mNews").innerHTML = d.news.length ? d.news.map(h =>
       `<div><span class="imp ${esc(h.importance || "B")}">${esc(h.importance || "B")}</span><a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer">${esc(LANG === "en" ? h.title : (h.gist || h.title))}</a>
@@ -1189,7 +1191,10 @@ $("#langBtn").onclick = async () => {
 };
 (async () => {
   let checks = false;
-  try { const st = await api("/api/settings"); LANG = st.lang; checks = !!st.checks; } catch (_) { /* keep Japanese */ }
+  try {
+    const st = await api("/api/settings"); LANG = st.lang; checks = !!st.checks;
+    if (st.chat === false) $("#clipBtn").remove();  // attachments are read by a model
+  } catch (_) { /* keep Japanese */ }
   if (!checks) { $("#reviewNav").remove(); $("#checks").remove(); }
   applyStatic();
   pushState().catch(e => { $("#pushBar").textContent = t("通知の準備に失敗しました: ") + e.message; });
