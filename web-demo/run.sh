@@ -30,7 +30,8 @@ fi
 [ -s "$RUN/key" ] || openssl rand -hex 24 > "$RUN/key"
 DEMO_KEY="$(cat "$RUN/key")"
 API_SERVER_KEY="$DEMO_KEY"
-export DEMO_KEY API_SERVER_KEY CHAT="${CHAT:-1}"
+HERMES_PORT="${HERMES_PORT:-8653}"  # set both ports to run a second copy beside the first
+export DEMO_KEY API_SERVER_KEY CHAT="${CHAT:-1}" HERMES_URL="http://127.0.0.1:$HERMES_PORT"
 
 if [ "$CHAT" = "1" ]; then
   mkdir -p "$RUN/hermes"
@@ -50,14 +51,14 @@ if [ "$CHAT" = "1" ]; then
   export FMP_API_KEY="${FMP_API_KEY:-}" FINVIZ_API_KEY="${FINVIZ_API_KEY:-}"
   env -i HOME="$HOME" PATH="$PATH" LANG="${LANG:-en_US.UTF-8}" HERMES_HOME="$RUN/hermes" \
     OPENCODE_API_KEY="$OPENCODE_API_KEY" TAVILY_API_KEY="$TAVILY_API_KEY" FMP_API_KEY="$FMP_API_KEY" FINVIZ_API_KEY="$FINVIZ_API_KEY" API_SERVER_ENABLED=true API_SERVER_HOST=127.0.0.1 \
-    API_SERVER_PORT=8653 API_SERVER_KEY="$API_SERVER_KEY" \
+    API_SERVER_PORT="$HERMES_PORT" API_SERVER_KEY="$API_SERVER_KEY" \
     PYTHONPATH="$HERMES_SRC" "$HERMES_SRC/venv/bin/python" hermes_api.py > "$RUN/hermes.log" 2>&1 &
   HPID=$!
   trap 'kill $HPID 2>/dev/null || true' EXIT
   ok=
   for _ in $(seq 60); do
     kill -0 $HPID 2>/dev/null || { tail -20 "$RUN/hermes.log"; exit 1; }
-    curl -fs http://127.0.0.1:8653/health >/dev/null && { ok=1; break; }
+    curl -fs "http://127.0.0.1:$HERMES_PORT/health" >/dev/null && { ok=1; break; }
     sleep 1
   done
   [ -n "$ok" ] || { echo "Hermes が起動しません"; tail -20 "$RUN/hermes.log"; exit 1; }

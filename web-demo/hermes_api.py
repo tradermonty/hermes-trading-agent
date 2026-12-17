@@ -8,8 +8,10 @@ import os
 import sys
 from pathlib import Path
 
-HOME = (Path.home() / ".trading-demo/hermes").resolve()
-if Path(os.environ.get("HERMES_HOME", "")).resolve() != HOME:
+# Only the app's own Hermes folder (<data folder>/hermes, next to the app's key), never the user's ~/.hermes.
+HOME = Path(os.environ.get("HERMES_HOME") or "/nonexistent").resolve()
+_USER = (Path.home() / ".hermes").resolve()
+if HOME.name != "hermes" or HOME == _USER or _USER in HOME.parents or not (HOME.parent / "key").is_file():
     sys.exit("HERMES_HOME must be the demo's own folder")
 
 from gateway.config import PlatformConfig  # noqa: E402

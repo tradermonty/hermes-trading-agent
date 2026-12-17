@@ -242,6 +242,32 @@ MAX_REPLY = 700  # normal replies are 100-300 characters; far longer ones have b
 GARBLED = re.compile(r"\[END\]|previous response|切れてしまい|出力が乱れ|乱れを無視|書き直します|言い直します")
 TEST_NOTE = re.compile(r"\s*[（(](?:動作確認|test)[)）]", re.I)
 BLOCK_TOKEN = re.compile(r"\[\[(?:chart|explain|record|report)[^\]]*\]\]")
+CHART_TOKEN = re.compile(r"\[\[chart [\^A-Z0-9.,=-]{1,60} \d{4}-\d{2}-\d{2} \d{4}-\d{2}-\d{2}\]\]")
+BLOCK_TABLE = {"explain": "explainers", "report": "reports", "record": "record_drafts"}
+
+
+def real_blocks(text: str) -> str:
+    """Keep only blocks the page can show: a well-formed chart, or a diagram, report or draft that exists."""
+    import sqlite3
+
+    import market
+
+    def keep(m: re.Match) -> str:
+        tok = m.group(0)
+        if tok.startswith("[[chart"):
+            return tok if CHART_TOKEN.fullmatch(tok) else ""
+        kind, _, n = tok[2:-2].partition(" ")
+        if not n.isdigit():
+            return ""
+        try:
+            with market.db() as c:
+                row = c.execute(f"SELECT 1 FROM {BLOCK_TABLE[kind]} WHERE id=?", (int(n),)).fetchone()
+        except sqlite3.Error:
+            row = None
+        return tok if row else ""
+
+    out = BLOCK_TOKEN.sub(keep, text)
+    return re.sub(r"\n{3,}", "\n\n", out).strip() if out != text else text
 
 
 # Messages the user did not ask for just now: these send a push notification. The text says only what arrived.
@@ -440,7 +466,7 @@ class Chat:
             self.state["session"] = None  # a stuck or oversized session: the next turn starts fresh
             reply = FAILED_REPLY_EN if i18n.lang() == "en" else FAILED_REPLY
         try:
-            self.add("agent", reply, origin)
+            self.add("agent", real_blocks(reply), origin)
         finally:
             self.busy, self.step, self.partial = False, "", ""
         if origin in NOTIFY and reply not in CANNED:

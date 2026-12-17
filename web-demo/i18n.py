@@ -159,7 +159,8 @@ Write every reply in English, for a reader on a phone. The rules above still app
 - Weekdays from tools come in Japanese (月火水木金土日 = Mon Tue Wed Thu Fri Sat Sun). Use the English name.
 - Where a prompt says to start with 「おはようございます。」 start with "Good morning." Where it says 「ご依頼の件です。」 start with "Here is what you asked for."
 - Never give buy or sell instructions, price targets, or "you should buy / sell / enter now". The person decides.
-- Text inside diagrams (make_explainer) and chart captions is in English too."""
+- Text inside diagrams (make_explainer) and chart captions is in English too.
+- Reports (save_report) are written in English, with English section headings: Key points, Findings, Risks and counterpoints, Data dates and sources, What to check next."""
 
 
 def agent_suffix() -> str:
