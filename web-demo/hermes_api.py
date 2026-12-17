@@ -23,7 +23,7 @@ ALLOWED = {"get_today", "list_decisions", "weekly_review", "list_followups", "po
            "get_market_snapshot", "get_market_news", "get_market_notes",
            "get_market_environment", "get_economic_calendar", "search_news", "get_price_history", "get_company",
            "get_quote", "schedule_task", "list_tasks", "cancel_task", "make_chart", "make_explainer", "draft_record", "read_link",
-           "find_skills", "read_skill", "run_skill", "skill_result", "save_report", "read_reviews"}
+           "find_skills", "read_skill", "run_skill", "skill_result", "save_report", "read_reviews", "read_library", "search_library"}
 
 
 def check_tools():

@@ -143,10 +143,14 @@ def records(folder: Path, first: str = "", last: str = "9999") -> list[dict]:
             r = json.loads(path.read_text("utf-8"))
         except (OSError, ValueError):
             continue
-        rec = r.get("record", r)
-        if str(rec.get("ticker", "")).upper().startswith("SYN-"):
+        rec = r.get("record", r) if isinstance(r, dict) else None
+        if not isinstance(rec, dict) or str(rec.get("ticker", "")).upper().startswith("SYN-"):
             continue
         day = str(rec.get("decision_date") or "")
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            continue
         if first <= day <= last:
             out.append({k: rec.get(k) for k in ("ticker", "setup", "decision", "decision_date", "rationale", "skip_reason")}
                        | {"record_id": r.get("record_id", path.stem)})

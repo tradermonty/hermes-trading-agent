@@ -92,6 +92,41 @@ def items(messages: list[dict]) -> list[dict]:
     return sorted(out, key=lambda x: x["created"], reverse=True)
 
 
+def _gist(body: str) -> str:
+    """The first real line of a report: usually its first key point."""
+    for line in body.splitlines():
+        if line.lstrip().startswith("#"):
+            continue  # headings repeat the title
+        line = re.sub(r"^\s*(?:[>*\-・•]+|\d+\.)\s*", "", line).replace("**", "").strip()
+        if len(line) > 12 and not line.startswith("|") \
+                and not re.match(r"(?i)(as[_ ]of|generated|date|data|source|出典|データ)\b\W", line):
+            return line[:110]
+    return ""
+
+
+def catalog(query: str = "", n: int = 20) -> list[dict]:
+    """Reports and skill results, newest first, each with a one-line gist. query matches title and body."""
+    q = query.strip().lower()
+    out = []
+    with _db() as c:
+        for i, created, title, body in c.execute("SELECT id, created, title, body FROM reports"):
+            if not q or q in (title + body).lower():
+                out.append({"kind": "report", "id": str(i), "created": created, "title": title, "gist": _gist(body)})
+    for d in sorted(RUNS.iterdir()) if RUNS.is_dir() else []:
+        f = _run_report(d.name)
+        if not f:
+            continue
+        body = f.read_text("utf-8", errors="replace")[:20000]
+        skill = RUN_ID.match(d.name).group(1)
+        if not q or q in (skill + body).lower():
+            out.append({"kind": "run", "id": d.name, "created": time.mktime(time.strptime(d.name[:15], "%Y%m%d-%H%M%S")),
+                        "title": skill, "gist": _gist(body)})
+    out.sort(key=lambda x: x["created"], reverse=True)
+    for x in out:
+        x["date"] = time.strftime("%Y-%m-%d", time.localtime(x.pop("created")))
+    return out[:n]
+
+
 # --- PDF -----------------------------------------------------------------------------------------------------------
 
 def _inline(s: str) -> str:
