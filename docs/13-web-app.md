@@ -17,8 +17,10 @@ It is a research assistant. It cannot place orders, and no broker key is ever gi
 |---|---|
 | Chat | Ask in plain words, in Japanese or English. The agent answers with numbers from its tools, with their dates, and can show charts and diagrams. Ask for a report and it is saved to the library. Ask to run a skill ("run the VCP screener") and it runs it; long runs continue in the background and the result is posted to the chat. |
 | Today | The market environment (phase, follow-through days, distribution days, breadth), today's market, economic data and earnings dates, and news. |
-| Library | Reports, skill results, diagrams and charts made in the chat, with PDF and Markdown downloads. |
 | Review | A diary written from the chat each day after 6 pm New York time, and a weekly summary written on Saturday at 6 am New York time: what you thought about, the decisions and their reasons, doubts that came back, and questions for next week. Nothing to fill in. |
+| Library | Reports, skill results, diagrams and charts made in the chat, with PDF and Markdown downloads. |
+
+On desktop, press Enter to send or Shift+Enter for a new line. On touch-first devices, Return adds a new line. Tap the send arrow to send. Ctrl+Enter and Command+Enter also send.
 
 The agent sees the latest weekly summary and an index of your recent reports at the start of each conversation, so
 it can say "your 12/16 report said ..." and ask whether last week's questions were answered. Old numbers are quoted

@@ -18,7 +18,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,
 header{position:sticky;top:0;z-index:2;background:var(--bg);padding:max(10px,env(safe-area-inset-top)) 16px 8px;border-bottom:1px solid var(--line)}
 header h1{font-size:18px;margin:0}
 .banner{font-size:12px;color:var(--warn);margin-top:2px}
-main{max-width:720px;margin:auto;padding:12px 14px calc(150px + env(safe-area-inset-bottom))}
+main{max-width:720px;margin:auto;padding:12px 14px calc(max(150px, 84px + var(--composer-height, 0px)) + env(safe-area-inset-bottom))}
 body.nocompose main{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
 nav{position:fixed;bottom:0;left:0;right:0;z-index:3;display:flex;justify-content:space-around;background:var(--bg);padding:6px 18px calc(6px + env(safe-area-inset-bottom))}
 nav button{flex:0 0 76px;height:50px;color:var(--sub);background:none;border:0;border-radius:25px;display:flex;align-items:center;justify-content:center}
@@ -170,7 +170,11 @@ nav button i.dot{position:absolute;top:6px;left:58%;width:9px;height:9px;border-
 .composer{position:fixed;left:12px;right:12px;bottom:calc(64px + env(safe-area-inset-bottom));z-index:3;max-width:696px;margin:auto;
   display:flex;align-items:flex-end;gap:4px;padding:5px 6px;background:#1a2740;border:1px solid #33496b;border-radius:28px;box-shadow:0 6px 24px rgba(0,0,0,.35)}
 body.nocompose .composer{display:none}
-.composer textarea{flex:1;width:100%;box-sizing:border-box;min-height:42px;height:42px;max-height:40vh;resize:none;padding:9px 6px;border:0;background:transparent;color:var(--ink);font:inherit;line-height:1.45;overflow-y:auto;outline:none}
+#chatBottom:not([hidden]){position:absolute;bottom:calc(100% + 12px);left:50%;transform:translateX(-50%);
+  display:grid;place-items:center;width:44px;height:44px;padding:0;border-radius:50%;border:1px solid #465d80;
+  background:#1a2740f5;color:var(--ink);box-shadow:0 3px 12px rgba(0,0,0,.32);cursor:pointer}
+#chatBottom:active{background:#304669}
+.composer textarea{flex:none;width:100%;box-sizing:border-box;min-height:42px;height:42px;max-height:40vh;resize:none;padding:9px 6px;border:0;background:transparent;color:var(--ink);font:inherit;line-height:1.45;overflow-y:auto;outline:none}
 .composer .col{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0}
 .composer .ic{flex:none;width:42px;height:42px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink);display:flex;align-items:center;justify-content:center}
 .composer .ic:disabled{opacity:.4}
@@ -268,6 +272,9 @@ body.nocompose .composer{display:none}
   </section>
 </main>
 <div class="composer" id="composer">
+  <button id="chatBottom" type="button" hidden aria-controls="chatLog">
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
+  </button>
   <button class="ic" id="clipBtn" aria-label="ファイルを添付"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
   <input type="file" id="fileIn" accept="image/*,application/pdf,.pdf,.md,.txt,.csv,text/plain,text/markdown" multiple hidden>
   <div class="col"><div class="files" id="pending"></div>
@@ -277,9 +284,9 @@ body.nocompose .composer{display:none}
 </div>
 <nav>
   <button data-tab="chat" disabled aria-label="相談" title="相談"><img src="/favicon.png" alt=""></button>
-  <button data-tab="today" aria-label="今日" title="今日"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2 3 10.4V20a1 1 0 0 0 1 1h5v-6h6v6h5a1 1 0 0 0 1-1v-9.6z"/></svg></button>
-  <button data-tab="library" aria-label="ライブラリ" title="ライブラリ"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7" cy="7" r="3"/><circle cx="17" cy="7" r="3"/><circle cx="7" cy="17" r="3"/><circle cx="17" cy="17" r="3"/></svg></button>
+  <button data-tab="today" aria-label="今日" title="今日"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.3 19a10 10 0 1 1 15.4 0M13 12l4-4"/><circle cx="12" cy="13" r="1.5"/></svg></button>
   <button data-tab="review" aria-label="振り返り" title="振り返り"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h12l4 4v12H4z"/><path d="M8 12h8M8 16h5"/></svg></button>
+  <button data-tab="library" aria-label="ライブラリ" title="ライブラリ"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7" cy="7" r="3"/><circle cx="17" cy="7" r="3"/><circle cx="7" cy="17" r="3"/><circle cx="17" cy="17" r="3"/></svg></button>
 </nav>
 <script>
 const $ = s => document.querySelector(s);
@@ -294,6 +301,7 @@ const EN = {
 "寄り付き前メモ": "Pre-market note",
 "引け後メモ": "After-close note",
 "相談したいこと": "Ask anything",
+"最新のメッセージへ": "Jump to latest message",
 "送る": "Send",
 "相場環境を読み込み中…": "Loading the market environment…",
 "今日のマーケット": "Today's market",
@@ -593,6 +601,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.body.classList.toggle("nocompose", !chatEnabled || tab === "review");
   showSection(tab === "review" ? reviewSub : tab);
   scrollTo(0, 0);
+  if (chatEnabled) updateChatBottom();
 });
 document.querySelectorAll("#reviewNav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#reviewNav button").forEach(x => x.classList.toggle("on", x === b));
@@ -680,9 +689,27 @@ document.addEventListener("click", e => {
   if (e.target.closest("#bgBtn")) { bgOpen = !bgOpen; pollChat(); }
   else if (bgOpen && !e.target.closest(".bgpop")) { bgOpen = false; pollChat(); }
 });
+function nearChatBottom() {
+  return document.documentElement.scrollHeight - innerHeight - scrollY <= 48;
+}
+function updateChatBottom() {
+  $("#chatBottom").hidden = !$("#chat.on") || nearChatBottom();
+}
+function setupChatBottom() {
+  const button = $("#chatBottom");
+  button.setAttribute("aria-label", t("最新のメッセージへ"));
+  button.onclick = () => scrollTo(0, document.documentElement.scrollHeight);
+  addEventListener("scroll", updateChatBottom, {passive: true});
+  addEventListener("resize", updateChatBottom);
+  new ResizeObserver(updateChatBottom).observe(document.body);
+  // Keep the last message clear of multiline drafts and attachment chips.
+  new ResizeObserver(() => {
+    $("main").style.setProperty("--composer-height", $("#composer").offsetHeight + "px");
+  }).observe($("#composer"));
+}
 function renderChat(d) {
   const log = $("#chatLog");
-  const near = innerHeight + scrollY >= document.body.scrollHeight - 120;
+  const near = nearChatBottom();
   const items = d.messages.map(m => `<div class="bubble ${m.role}${m.origin === "hello" || m.origin === "task" || m.origin === "skill" ? " hello" : ""}">${
     m.origin === "hello" ? `<span class="tag">${t("AI からの問いかけ")}</span>` : m.origin === "task" ? `<span class="tag">${t("予約した依頼")}</span>` : m.origin === "skill" ? `<span class="tag">${t("裏で実行した結果")}</span>` : ""}${
     m.files && m.files.length ? fileList(m.files) : ""}${m.role === "agent" ? withCharts(m.text) : esc(m.text)}</div>`);
@@ -701,7 +728,7 @@ function renderChat(d) {
   if (!d.messages.length && !d.busy) items.push(`<div class="muted">${t("まだ会話がありません。下の欄に書くか、「AI から問いかけてもらう」を押してください。")}</div>`);
   log.innerHTML = items.join("");
   const n = d.messages.length + (d.busy ? 0.5 : 0);
-  if (n !== chatSeen && (near || chatSeen < 0)) scrollTo(0, document.body.scrollHeight);
+  if ($("#chat.on") && n !== chatSeen && (near || chatSeen < 0)) scrollTo(0, document.body.scrollHeight);
   chatSeen = n;
 }
 // Charts: the agent writes [[chart SYMS FROM TO]] on its own line; the page draws it from /api/chart.
@@ -1026,7 +1053,14 @@ function growInput() {
   t.style.height = Math.min(t.scrollHeight + 2, innerHeight * 0.4) + "px";
 }
 $("#chatIn").addEventListener("input", growInput);
-$("#chatIn").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendChat($("#chatIn").value); };
+$("#chatIn").onkeydown = e => {
+  // IME confirmation can arrive with isComposing already false in Safari.
+  if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || e.shiftKey || e.altKey) return;
+  // Leave Return available for newlines on touch-first devices.
+  if (!e.metaKey && !e.ctrlKey && matchMedia("(pointer: coarse)").matches) return;
+  e.preventDefault();
+  if (!e.repeat) $("#chatSend").click();
+};
 document.querySelectorAll(".chips button[data-q]").forEach(b => b.onclick = () => sendChat(b.dataset.q));
 $("#askMe").onclick = async () => {
   try { await api("/api/chat/hello", {method: "POST", body: JSON.stringify({force: true})}); } catch (e) {}
@@ -1200,6 +1234,7 @@ $("#langBtn").onclick = async () => {
   applyStatic();
   const chatTab = $('nav button[data-tab=chat]');
   if (chatEnabled) {
+    setupChatBottom();
     chatTab.disabled = false;
     setInterval(checkUnread, 30000);
     checkUnread();
