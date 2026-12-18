@@ -34,7 +34,7 @@ def test_mobile_startup_and_quote_times(chat):
 
     with playwright.sync_playwright() as pw:
         browser = pw.chromium.launch()
-        page = browser.new_page(viewport={"width": 390, "height": 844}, service_workers="block")
+        page = browser.new_page(has_touch=True, viewport={"width": 390, "height": 844}, service_workers="block")
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.route("**/*", intercept)
         page.clock.install()
@@ -45,6 +45,10 @@ def test_mobile_startup_and_quote_times(chat):
             page.wait_for_selector("#chatIn")
             assert "/api/chat" in requests
             assert "/api/chat/hello" in requests
+            box = page.locator("#chatIn")
+            box.fill("相談")
+            box.press("Enter")
+            assert box.input_value() == "相談\n"
             page.click("nav [data-tab=today]")
         else:
             page.goto("http://127.0.0.1/")
@@ -53,6 +57,8 @@ def test_mobile_startup_and_quote_times(chat):
             page.click("nav [data-tab=library]")
             page.click("nav [data-tab=today]")
             page.clock.fast_forward(35000)
+        tabs = page.locator("nav button").evaluate_all("buttons => buttons.map(b => b.dataset.tab)")
+        assert tabs == (["chat"] if chat else []) + ["today", "review", "library"]
         page.wait_for_selector("#mQuotes .qt")
         for q in quotes:
             row = page.locator("#mQuotes tr").filter(has_text=q["name"])
@@ -60,4 +66,45 @@ def test_mobile_startup_and_quote_times(chat):
         if not chat:
             assert not any(p.startswith(("/api/chat", "/api/attach")) for p in requests)
         assert not errors
+        browser.close()
+
+
+def test_chat_keyboard():
+    sent = []
+
+    def intercept(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if path == "/":
+            route.fulfill(path=INDEX, content_type="text/html")
+        elif path == "/api/settings":
+            route.fulfill(json={"lang": "ja", "chat": True, "checks": False})
+        elif path == "/api/chat":
+            if req.method == "POST":
+                sent.append(req.post_data_json["text"])
+            route.fulfill(json={"messages": [], "busy": False})
+        else:
+            route.fulfill(json={})
+
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(service_workers="block")
+        page.route("**/*", intercept)
+        page.goto("http://127.0.0.1/")
+        page.wait_for_selector("#chat.on")
+        box = page.locator("#chatIn")
+        box.fill("今日")
+        for flag in [{"isComposing": True}, {"keyCode": 229}, {"repeat": True}]:
+            box.dispatch_event("keydown", {"key": "Enter", **flag})
+            assert box.input_value() == "今日"
+        box.press("Shift+Enter")
+        box.press_sequentially("SPY")
+        assert box.input_value() == "今日\nSPY"
+        for key in ["Enter", "Control+Enter", "Meta+Enter"]:
+            if key != "Enter":
+                box.fill(key)
+            with page.expect_response(lambda res: res.request.method == "POST" and res.url.endswith("/api/chat")):
+                box.press(key)
+            assert box.input_value() == ""
+        assert sent == ["今日\nSPY", "Control+Enter", "Meta+Enter"]
         browser.close()

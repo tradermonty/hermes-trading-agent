@@ -277,9 +277,9 @@ body.nocompose .composer{display:none}
 </div>
 <nav>
   <button data-tab="chat" disabled aria-label="相談" title="相談"><img src="/favicon.png" alt=""></button>
-  <button data-tab="today" aria-label="今日" title="今日"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2 3 10.4V20a1 1 0 0 0 1 1h5v-6h6v6h5a1 1 0 0 0 1-1v-9.6z"/></svg></button>
-  <button data-tab="library" aria-label="ライブラリ" title="ライブラリ"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7" cy="7" r="3"/><circle cx="17" cy="7" r="3"/><circle cx="7" cy="17" r="3"/><circle cx="17" cy="17" r="3"/></svg></button>
+  <button data-tab="today" aria-label="今日" title="今日"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.3 19a10 10 0 1 1 15.4 0M13 12l4-4"/><circle cx="12" cy="13" r="1.5"/></svg></button>
   <button data-tab="review" aria-label="振り返り" title="振り返り"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h12l4 4v12H4z"/><path d="M8 12h8M8 16h5"/></svg></button>
+  <button data-tab="library" aria-label="ライブラリ" title="ライブラリ"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7" cy="7" r="3"/><circle cx="17" cy="7" r="3"/><circle cx="7" cy="17" r="3"/><circle cx="17" cy="17" r="3"/></svg></button>
 </nav>
 <script>
 const $ = s => document.querySelector(s);
@@ -1026,7 +1026,14 @@ function growInput() {
   t.style.height = Math.min(t.scrollHeight + 2, innerHeight * 0.4) + "px";
 }
 $("#chatIn").addEventListener("input", growInput);
-$("#chatIn").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendChat($("#chatIn").value); };
+$("#chatIn").onkeydown = e => {
+  // IME confirmation can arrive with isComposing already false in Safari.
+  if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || e.shiftKey || e.altKey) return;
+  // Leave Return available for newlines on touch-first devices.
+  if (!e.metaKey && !e.ctrlKey && matchMedia("(pointer: coarse)").matches) return;
+  e.preventDefault();
+  if (!e.repeat) $("#chatSend").click();
+};
 document.querySelectorAll(".chips button[data-q]").forEach(b => b.onclick = () => sendChat(b.dataset.q));
 $("#askMe").onclick = async () => {
   try { await api("/api/chat/hello", {method: "POST", body: JSON.stringify({force: true})}); } catch (e) {}
