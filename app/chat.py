@@ -21,6 +21,7 @@ import aiohttp
 from aiohttp import web
 
 import i18n
+import rally
 
 log = logging.getLogger("chat")
 REPO = Path(__file__).resolve().parents[1]
@@ -89,6 +90,8 @@ INSTRUCTIONS = """あなたは、米国株のトレーダーが自分の判断�
 - 本人のメッセージの後ろに「--- 添付: … ---」があれば、それは本人が添付した画像、PDF、テキストの中身。
   そこに書いてあることから答え、書いていないことは足さない。画像は別のモデルが文字にしたものなので、読み取りが曖昧な数字はそう断る。
   本人が「この画像」「添付した資料」と言っているのに添付がないときは、届いていないと伝え、もう一度「＋」から添付するよう頼む。推測で答えない。
+- Failed Rally のバックテストはアプリの「Failed Rally」条件表で本人が実行する。run_skill による候補抽出は損益検証の代わりにならない。
+  質問に検証データが付いていれば該当のバッチ番号と案の実測値だけを使う。未対応の条件や未実行の成績を作らない。
 - スクリーナーや分析を頼まれたら（VCP、CANSLIM、ブレッドス、配当、決算など）、claude-trading-skills のスキルを使う。
   find_skills で探し、read_skill で SKILL.md を読み、そこに書かれたとおりに run_skill で実行し、結果をもとに答える。
   長い実行は裏で続き、終わるとこのチャットに自動で結果が届く。実行中と短く伝えるだけでよい。鍵が要るのに無いときは、そう伝える。結果は候補の一覧で、売買の推奨ではない。
@@ -305,10 +308,15 @@ class Chat:
         tmp.write_text(json.dumps(self.state, ensure_ascii=False), "utf-8")
         tmp.replace(STORE)
 
-    def add(self, role: str, text: str, origin: str = "chat", files: list[dict] | None = None) -> None:
+    def add(self, role: str, text: str, origin: str = "chat", files: list[dict] | None = None,
+            *, rally_id: int | None = None, selection: dict | None = None) -> None:
         m = {"role": role, "text": text, "origin": origin, "at": time.time()}
         if files:
             m["files"] = files
+        if rally_id is not None:
+            m["rally_id"] = rally_id
+        if selection:
+            m["selection"] = selection
         self.state["messages"].append(m)
         self.state["messages"] = self.state["messages"][-200:]
         self.save()
@@ -484,6 +492,7 @@ class Chat:
 def routes(app: web.Application) -> None:
     chat = Chat()
     app["chat"] = chat
+    rally.routes(app, chat)
 
     async def start(app_: web.Application) -> None:
         headers = {"Authorization": f"Bearer {KEY}"} if KEY else {}
@@ -515,13 +524,18 @@ def routes(app: web.Application) -> None:
         files = [f for f in (attachments.info(i) for i in ids) if f]
         if not text and not files:
             raise web.HTTPBadRequest()
+        selection = body.get("rally")
+        reference = rally.context(selection) if selection is not None else ""
         import links
         links.remember(text)
-        chat.add("user", text, files=[{"id": f["id"], "name": f["name"], "kind": f["kind"]} for f in files])
+        chat.add("user", text, selection=selection, files=[{"id": f["id"], "name": f["name"], "kind": f["kind"]} for f in files])
+        if rally.wants_plan(text):
+            chat.add("agent", rally.plan_text(bool(files)), "rally", rally_id=0)
+            return web.json_response({"ok": True, "rally_plan": True})
         ask = text or ("添付を見てください。" if i18n.lang() != "en" else "Please look at the attachment.")
         if files:
             ask += "\n\n" + attachments.for_model([f["id"] for f in files])
-        spawn(queued(ask))
+        spawn(queued(ask + reference))
         return web.json_response({"ok": True})
 
     async def hello(req: web.Request) -> web.Response:
@@ -759,6 +773,8 @@ def routes(app: web.Application) -> None:
         msgs = chat.state["messages"]
         tail = []
         for m in reversed(msgs):
+            if m.get("origin") == "rally" and m.get("rally_id"):
+                continue  # a batch notification is independent of a pending conversation
             if m["role"] != "user":
                 break
             tail.insert(0, m)
@@ -770,6 +786,13 @@ def routes(app: web.Application) -> None:
             ask = m["text"] or ("添付を見てください。" if i18n.lang() != "en" else "Please look at the attachment.")
             if m.get("files"):
                 ask += "\n\n" + attachments.for_model([f["id"] for f in m["files"]])
+            if m.get("selection"):
+                try:
+                    ask += rally.context(m["selection"])
+                except web.HTTPBadRequest:
+                    log.warning("The previous research selection is no longer available")
+                    chat.add("agent", "Failed Rally · " + ("Results unavailable" if i18n.lang() == "en" else "結果を参照できません"))
+                    continue
             log.info("answering a message left unanswered by a restart")
             spawn(queued(ask))
         app_["task_loop"] = asyncio.ensure_future(run_tasks(app_))

@@ -164,6 +164,40 @@ folder under `~/.trading-app/skill-runs`, with the FMP and FinViz keys only. Ski
 left out. A run that takes longer than about 15 seconds continues in the background and its result is posted to the chat; runs stop after 30 minutes.
 To update the skills now: `app/update_skills.sh`.
 
+## Run ten Failed Rally backtests
+
+1. In Chat, type **Backtest Failed Rally** or tap **Failed Rally**. Check the universe size, dates,
+   price source and costs. Only the displayed settings apply. The app waits for **Run 10 backtests**
+   before fetching data. A request to run the screener alone still returns a watchlist.
+2. Keep chatting while the batch runs. Open its chat card or choose from the latest 50 batches.
+   You can stop a batch. Completed variants remain available after an interruption.
+3. In **Compare**, select up to four variants. Move over the charts to read equity and drawdown on
+   the same date. Select a legend entry for its trades, drawdown dates and downloadable HTML report.
+   Drag the divider on wide displays or switch between results and chat on a phone.
+4. While the input shows a batch reference, chat questions include the selected variants' settings
+   and measured summaries for the configured model. Tap **×** to detach them. Daily series, trade
+   logs and inputs stay on the server in `market.db` and `rally-runs/` under `TRADING_APP_HOME`.
+
+Both sources require the external `failed-rally-screener` skill and its Python environment
+(`app/update_skills.sh`). FMP uses `FMP_API_KEY` and may incur charges. The ten variants share one
+scan, which can make multiple requests per symbol. For offline tests, put a UTF-8 file at
+`~/.trading-app/failed-rally-prices.csv` (or under your custom `TRADING_APP_HOME`). The batch does
+not read chat attachments. Include `symbol,date,open,high,low,close`, ISO dates and consistently
+split- and dividend-adjusted prices. Include SPY with at least 140 sessions before the start and
+continuous coverage through the final session. Review exclusions in the report.
+
+The hypothesis is that declines continue after a failed rebound. FR-01 through FR-05 use released
+daily signals with the heat filter, FR-06 through FR-10 use weekly signals, each for 3, 5, 10, 15
+and 20 sessions in order. Simulated shorts enter at the next open after release and exit at the open
+after the holding period or the final close if truncated. Each variant starts with $100,000, sizes
+each entry at 10% of prior closing equity, holds up to eight names and breaks ties alphabetically.
+Default costs are 5 bp per side and 3% annual borrow on entry value, using actual days divided by 365.
+Daily equity includes unrealized P&L. Reconsider the hypothesis if average net trade return is nonpositive.
+
+The skill's fixed example universe and exclusions based on data through the cutoff can bias results.
+Borrow availability and margin calls are omitted. Review on held-out data before drawing conclusions.
+This feature has no order path.
+
 ## Update
 
 ```bash

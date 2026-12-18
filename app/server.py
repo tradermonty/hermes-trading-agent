@@ -507,6 +507,11 @@ PUBLIC_FILES = {"/favicon.png": ("favicon.png", "image/png"), "/icon-180.png": (
                 "/sw.js": ("sw.js", "text/javascript")}
 
 
+async def research_asset(req: web.Request) -> web.Response:
+    # Routes are literal and gated, never a file path supplied by a model.
+    return web.FileResponse(STATIC / req.path[1:], headers={"Cache-Control": "no-cache"})
+
+
 async def public_file(req: web.Request) -> web.Response:
     name, kind = PUBLIC_FILES[req.path]
     cache = "no-cache" if name in ("sw.js", "manifest.webmanifest") else "max-age=3600"
@@ -623,6 +628,7 @@ def make_app() -> web.Application:
     app.add_routes([
         web.get("/", index), web.get("/healthz", healthz), web.post("/enter", enter),
         *[web.get(path, public_file) for path in PUBLIC_FILES],
+        *[web.get("/" + name, research_asset) for name in ("research.js", "research.css", "rally.js", "rally.css")],
         web.get("/api/draft/{did}", api_draft), web.post("/api/draft/{did}", api_draft),
         web.get("/api/library", api_library), web.get("/api/library/{kind}/{key}", api_library_doc),
         web.get("/api/journal", api_journal), web.post("/api/journal", api_journal),

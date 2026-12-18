@@ -1,0 +1,53 @@
+/* The ordinary chat remains a centered column until the owner opens a batch. */
+#rallyOpen { border-color:#42699b; color:#b6d4ff; max-width:96%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#rallyRef:not([hidden]) { display:flex; gap:4px; align-items:center }
+#rallyRef button { font:inherit; color:#b6d4ff; background:none; padding:2px 6px; border:none; cursor:pointer }
+#rallyRef #rallyShow { font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+body:has(#rallyRef:not([hidden])) #chatLog { padding-bottom:40px }
+.rally-link, #rallyTools button, #rallyStatus button {
+  font:inherit; font-size:13px; line-height:1.4; color:#b6d4ff;
+  background:none; border:1px solid #42699b; border-radius:12px; padding:8px 11px; cursor:pointer;
+}
+.rally-link { display:block; margin-top:9px }
+#research { display:none }
+body.research {
+  --left:clamp(335px,var(--chat-width,36vw),calc(100vw - 500px));
+  --foot:calc(64px + env(safe-area-inset-bottom));
+}
+body.research main { width:var(--left); max-width:none; margin:0 }
+body.research .composer { width:calc(var(--left) - 24px); right:auto; max-width:none; margin:0 }
+body.research #research {
+  display:block; position:fixed; left:var(--left); right:0;
+  top:var(--head-height,52px); bottom:var(--foot); border-left:1px solid var(--line); background:var(--bg);
+}
+#rallyScroll { overflow:auto; height:100%; padding:0 clamp(14px,2vw,32px) 24px; overscroll-behavior:contain }
+#rallyDivider { position:absolute; width:12px; left:-6px; inset-block:0; z-index:1; cursor:col-resize; touch-action:none }
+#rallyDivider::after { content:""; position:absolute; width:4px; height:45px; left:4px; top:45%; background:#415a7c; border-radius:5px }
+#rallyDivider:hover::after { background:var(--accent) }
+#rallyTools { display:flex; gap:7px; align-items:center; padding:12px 0; position:sticky; top:0; background:var(--bg); z-index:2 }
+#rallyTools strong { flex:1; font-size:17px }
+#rallyTools button { font-size:12px; padding-inline:9px }
+#rallyHistory { font-size:14px; padding:7px 9px; margin-bottom:5px; max-width:100%; background:var(--card) }
+#rallyStatus { font-size:13px; margin:6px 0 10px; color:var(--sub) }
+#rallyStatus:empty { display:none }
+#rallyPlan { max-width:720px; margin:12px auto; padding:clamp(14px,2vw,24px) }
+#rallyPlan h2 { font-size:18px }
+#rallyPlan p { font-size:14px; margin:10px 0 16px }
+#rallyPlan label { display:block; font-size:13px; margin:8px 0; color:var(--sub) }
+#rallyPlan input, #rallyPlan select { display:block; margin-top:5px; color:var(--ink); font-size:16px }
+#rallyPlan .rally-fields { display:grid; grid-template-columns:1fr 1fr; gap:0 12px }
+#rallyPlan .rally-hint { font-size:13px; color:var(--sub); overflow-wrap:anywhere }
+#rallyPlan .rally-warning { border-left:3px solid var(--warn); padding-left:12px }
+#rallyError { color:var(--warn) }
+@media(max-width:859px) {
+  body.research { overflow:hidden }
+  body.research main { width:100% }
+  body.research #research { left:0; border:0; z-index:1 }
+  body.research #chat, body.research #composer, #rallyDivider { display:none }
+  #rallyTools strong { text-align:center; font-size:14px }
+  #rallyHistory { font-size:16px }
+}
+@media(max-width:370px) {
+  #rallyPlan .rally-fields { grid-template-columns:1fr }
+  #rallyTools strong { font-size:12px }
+}
