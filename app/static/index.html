@@ -574,8 +574,12 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 async function api(path, opts = {}) {
   const r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts});
   if (r.status === 403) { location.reload(); throw new Error("gate"); }
-  const d = await r.json().catch(() => ({error: r.statusText || String(r.status)}));
-  if (!r.ok) throw new Error(r.status === 409 ? "Conflict" : d.error);
+  // A successful status does not guarantee the JSON body arrived intact.
+  const d = await r.json().catch(() => {
+    if (r.ok) throw new Error("invalid_json");
+    return null;
+  });
+  if (!r.ok) throw new Error(r.status === 409 ? "Conflict" : d?.error || r.statusText || String(r.status));
   return d;
 }
 // Minimal Markdown: headings, lists, bold, code, tables. Everything is escaped first.

@@ -40,7 +40,7 @@ window.RallyDesk = (() => {
       cancelled: tr("停止しました。", "Cancelled."),
       Conflict: tr("状態が変わりました。履歴から最新の結果を開いてください。", "State changed. Reopen from history.")
     };
-    return errors[code] || tr("読み込みに失敗しました。再試行してください。", "Could not load. Try again.");
+    return Object.hasOwn(errors, code) ? errors[code] : tr("読み込みに失敗しました。再試行してください。", "Could not load. Try again.");
   }
 
   function navigate(tab) {
@@ -63,18 +63,36 @@ window.RallyDesk = (() => {
     return `<button class="rally-link" data-batch="${m.rally_id}">${label} →</button>`;
   }
   function stateLabel(b) {
-    return (tr({queued:"待機中",running:"実行中",done:"完了",partial:"一部完了",failed:"失敗",cancelled:"停止"},
-      {queued:"Queued",running:"Running",done:"Done",partial:"Partial",failed:"Failed",cancelled:"Stopped"}))[b.state];
+    const labels = tr({queued:"待機中",running:"実行中",done:"完了",partial:"一部完了",failed:"失敗",cancelled:"停止"},
+      {queued:"Queued",running:"Running",done:"Done",partial:"Partial",failed:"Failed",cancelled:"Stopped"});
+    return typeof b.state === "string" && Object.hasOwn(labels, b.state) ? labels[b.state] : "";
+  }
+  function validId(id) {
+    return Number.isSafeInteger(id) && id > 0;
+  }
+  function validBatch(b) {
+    return validId(b?.id) && !!stateLabel(b) && ["CSV", "FMP"].includes(b.source)
+      && [b.start, b.end].every(d => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d))
+      && Number.isInteger(b.completed) && b.completed >= 0 && b.completed <= 10;
+  }
+  function validResults(b) {
+    // Charts also read these arrays asynchronously in a ResizeObserver.
+    if (!Array.isArray(b.variants) || b.variants.some(v => !v?.id)) return false;
+    const runs = b.variants.filter(v => !v.error);
+    if (runs.length !== b.completed || (b.state === "done" && b.completed !== 10)) return false;
+    return runs.every(v => v.metrics && Array.isArray(v.trades) && Array.isArray(v.dates)
+      && v.dates.length > 0 && [v.nav, v.dd].every(a => Array.isArray(a) && a.length === v.dates.length));
   }
   function option(b) {
     return new Option(`#${b.id} · ${b.start} – ${b.end} · ${b.source} · ${stateLabel(b)}`, b.id);
   }
   async function refresh(seq, id) {
-    const d = await api("/api/rally");
+    const d = await api("/api/rally", {cache:"no-store"});
     if (generation !== seq) return;
-    history.replaceChildren(new Option(tr("検証履歴", "Batch history"), ""), ...d.batches.map(option));
-    if (id && !d.batches.some(b => b.id === id)) history.add(new Option("#" + id, id));
-    history.hidden = !id && !d.batches.length;
+    if (!Array.isArray(d?.batches) || !d.available) throw new Error("invalid_history");
+    const batches = d.batches.filter(validBatch);
+    history.replaceChildren(new Option(tr("検証履歴", "Batch history"), ""), ...batches.map(option));
+    history.hidden = !id && !batches.length;
     history.value = String(id || "");
     return d.available;
   }
@@ -145,6 +163,7 @@ window.RallyDesk = (() => {
       pendingKey ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,"0")).join("");
       try {
         const d = await api("/api/rally", {method:"POST",body:JSON.stringify({...spec,request_id:pendingKey})});
+        if (!validId(d?.id)) throw new Error("invalid_receipt");
         if (generation === seq) view(d.id);
         pollChat();
       } catch (err) {
@@ -168,17 +187,31 @@ window.RallyDesk = (() => {
   }
 
   function view(id) {
+    if (!validId(id)) return;
     const seq = reset(id);
-    refresh(seq, id).catch(() => {}); // a history refresh never replaces the chart
+    // The list and detail requests race. A late list must not roll back a detail
+    // label, and a broken detail must not overwrite a good list entry.
+    let detailLabel;
+    function selectBatch() {
+      if (seq !== generation) return;
+      const opt = Array.from(history.options).find(o => o.value === String(id));
+      if (!opt) history.add(new Option(detailLabel || "#" + id, id));
+      else if (detailLabel) opt.text = detailLabel;
+      history.hidden = false;
+      history.value = String(id);
+    }
+    refresh(seq, id).then(selectBatch, selectBatch);
     async function check() {
       try {
-        const b = await api("/api/rally/" + id);
+        const b = await api("/api/rally/" + id, {cache:"no-store"});
         if (seq !== generation) return;
+        if (!validBatch(b) || b.id !== id) throw new Error("invalid_batch");
         const live = b.state === "running" || b.state === "queued";
+        if (!live && !validResults(b)) throw new Error("invalid_batch");
         const count = `#${id} · ${stateLabel(b)} · ${b.completed}/10`;
         status.textContent = b.state === "done" ? "" : count + (b.error ? " · " + message(b.error) : "");
-        const opt = Array.from(history.options).find(o => o.value === String(id));
-        if (opt) opt.text = option(b).text;
+        detailLabel = option(b).text;
+        selectBatch();
         if (live) {
           const stop = document.createElement("button");
           stop.textContent = tr("停止", "Stop");
@@ -201,10 +234,18 @@ window.RallyDesk = (() => {
         }
       } catch (err) {
         if (seq !== generation) return;
-        status.textContent = message(err.message) + " ";
+        const reason = err.message === "invalid_json" ? tr("応答を読み取れませんでした。", "Unreadable response.")
+          : err.message === "invalid_batch" ? tr("検証データを確認できませんでした。", "Invalid batch data.")
+          : tr("結果を読み込めませんでした。", "Could not load results.");
+        status.textContent = "#" + id + " · " + reason + " ";
         const retry = document.createElement("button");
-        retry.textContent = tr("再試行", "Retry");
-        retry.onclick = check;
+        retry.textContent = tr("結果を再取得", "Retry loading results");
+        retry.title = tr("検証は再実行しません", "This does not rerun the backtest");
+        retry.onclick = () => {
+          retry.disabled = true;
+          status.textContent = "#" + id + tr(" · 再読み込み中…", " · Reloading…");
+          check();
+        };
         status.append(retry);
       }
     }
