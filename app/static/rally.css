@@ -1,0 +1,74 @@
+/* The chart and table are also shown in the narrow mobile results view. */
+.rally-results {
+  container-type:inline-size;
+  color:var(--ink);
+  font-size:14px;
+  font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere;
+}
+.rally-results p { margin:10px 0; color:var(--sub); font-size:13px }
+.rally-results .rr-error { color:var(--bad) }
+.rally-results .rr-note { border-left:3px solid var(--warn); padding-left:10px }
+.rally-results .rr-bar { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:12px 0 }
+.rally-results button {
+  color:var(--ink);
+  background:none;
+  border:1px solid var(--line);
+  border-radius:999px;
+  min-height:38px;
+  padding:6px 12px;
+  font:inherit;
+  font-size:13px;
+  cursor:pointer;
+}
+.rally-results button:hover { background:var(--card) }
+.rally-results button[aria-pressed=true] { background:#1e3659; border-color:var(--accent) }
+.rally-results .rr-tabs button { flex:1 0 auto; padding-inline:8px; color:var(--sub) }
+.rally-results .rr-tabs button[aria-pressed=true] { color:white; background:#2563d4; border-color:#2563d4 }
+.rally-results select { flex:auto; font-size:16px; width:auto; max-width:100% }
+.rally-results :focus-visible { outline:2px solid #90bcff; outline-offset:1px }
+.rally-results .rr-kpi {
+  display:grid;
+  gap:12px;
+  grid-template-columns:repeat(auto-fit, minmax(min(100%,98px),1fr));
+  background:var(--card);
+  border:1px solid var(--line);
+  padding:12px;
+  margin:12px 0;
+  border-radius:14px;
+}
+.rally-results dt { color:var(--sub); font-size:12px }
+.rally-results dd { margin:0; font-size:18px; font-weight:700 }
+.rally-results .rr-plot { position:relative; cursor:crosshair; touch-action:pan-y }
+.rally-results svg { display:block; background:#0f1626; border-radius:12px; height:auto }
+.rally-results .rr-ruler { pointer-events:none; position:absolute; inset:36px auto 32px; border-left:1px dashed var(--sub) }
+.rally-results .rr-tooltip {
+  pointer-events:none;
+  position:absolute;
+  top:8px;
+  max-width:100%;
+  background:var(--card);
+  border:1px solid #445e82;
+  border-radius:10px;
+  padding:8px 10px;
+  font-size:12px;
+  box-shadow:0 6px 24px #0005;
+}
+.rally-results .rr-scroll { max-height:60vh; overflow:auto; border:1px solid var(--line); border-radius:12px }
+.rally-results table { width:100%; border-spacing:0; font-size:13px; white-space:nowrap; text-align:right }
+.rally-results th, .rally-results td { padding:7px 10px; border-bottom:1px solid var(--line) }
+.rally-results th { position:sticky; top:0; color:var(--sub); background:var(--card) }
+.rally-results th:first-child, .rally-results td:first-child { text-align:left }
+.rally-results th button { color:inherit; padding:0; border:0 }
+.rally-results label { margin:0; display:flex; align-items:center; min-height:34px; cursor:pointer; gap:8px; color:var(--ink) }
+.rally-results input[type=checkbox] { width:17px; height:17px; margin:0; accent-color:var(--accent); padding:0 }
+.rally-results article { padding:14px; background:var(--card); border:1px solid var(--line); border-radius:16px }
+.rally-results article h2 { margin:0; font-size:16px }
+.rally-results article p { color:var(--ink); font-size:14px }
+@container (max-width:450px) {
+  .rally-results .rr-tabs { display:grid; grid-template-columns:1fr 1fr }
+  .rally-results .rr-kpi { grid-template-columns:repeat(3,1fr); gap:8px; padding:10px }
+  .rally-results dd { font-size:16px }
+  .rally-results article { padding:9px }
+  .rally-results article td, .rally-results article th { padding-inline:3px; white-space:normal }
+}
