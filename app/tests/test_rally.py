@@ -107,6 +107,27 @@ def test_chat_confirmation_replay_and_followup(local, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_large_detail_compression_preserves_results(local, monkeypatch):
+    data = dict(id=2, state="done", variants=[dict(nav=[100000.25] * 1500)] * 10)
+    monkeypatch.setattr(rally, "_read", lambda bid: data)
+
+    async def scenario():
+        app = web.Application()
+        rally.routes(app, chat.Chat())
+        async with TestClient(TestServer(app)) as client:
+            plain = await client.get("/api/rally/2", headers={"Accept-Encoding": "identity"})
+            assert "Content-Encoding" not in plain.headers
+            assert await plain.json() == data
+            zipped = await client.get("/api/rally/2", headers={"Accept-Encoding": "gzip"})
+            assert zipped.headers["Content-Encoding"] == "gzip"
+            assert zipped.headers["Vary"] == "Accept-Encoding"
+            assert zipped.headers["Cache-Control"] == "no-store"
+            assert zipped.content_length < plain.content_length
+            assert await zipped.json() == data
+
+    asyncio.run(scenario())
+
+
 def test_partial_batch_and_recovery(local, monkeypatch):
     original = rally_engine.simulate
 

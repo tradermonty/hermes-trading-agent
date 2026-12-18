@@ -155,8 +155,19 @@ class Batches:
         return web.json_response({"available": await asyncio.to_thread(rally_source.available), "batches": recent})
 
     async def detail(self, req):
-        batch = await asyncio.to_thread(_read, int(req.match_info["bid"]))
-        return await asyncio.to_thread(web.json_response, batch, headers={"Cache-Control": "no-store"})
+        def response(bid):
+            # A completed batch can exceed 1 MiB. Negotiate compression only
+            # for large responses and keep both encoding steps off the event loop.
+            limit = 64 * 1024
+            data = json.dumps(_read(bid), allow_nan=False, separators=(",", ":"))
+            result = web.Response(text=data, content_type="application/json",
+                                  headers={"Cache-Control": "no-store", "Vary": "Accept-Encoding"},
+                                  zlib_executor_size=limit)
+            if len(data) > limit:
+                result.enable_compression()
+            return result
+
+        return await asyncio.to_thread(response, int(req.match_info["bid"]))
 
     async def submit(self, req):
         try:
