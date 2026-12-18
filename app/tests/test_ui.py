@@ -39,7 +39,7 @@ def test_mobile_startup_and_quote_times(chat):
         page.route("**/*", intercept)
         page.clock.install()
         if chat:
-            with page.expect_response("**/api/chat/hello"):
+            with page.expect_response("**/api/chat"):
                 page.goto("http://127.0.0.1/")
             page.wait_for_selector("#chat.on")
             page.wait_for_selector("#chatIn")
@@ -49,7 +49,27 @@ def test_mobile_startup_and_quote_times(chat):
             box.fill("相談")
             box.press("Enter")
             assert box.input_value() == "相談\n"
+            jump = page.get_by_role("button", name="Jump to latest message")
+            assert page.locator("#chatBottom").is_hidden()
+            messages = [{"role": "agent", "text": f"Message {i}"} for i in range(40)]
+            page.evaluate("messages => renderChat({messages})", messages)
+            page.evaluate("scrollTo(0, 200)")
+            jump.wait_for()
+            messages.append({"role": "agent", "text": "Latest"})
+            page.evaluate("messages => renderChat({messages})", messages)
+            assert page.evaluate("scrollY") == 200
+            box.fill("line\n" * 6)
+            page.wait_for_function("document.querySelector('#composer').offsetHeight > 120")
+            jump.tap()
+            page.wait_for_selector("#chatBottom", state="hidden")
+            assert page.evaluate("document.documentElement.scrollHeight - innerHeight - scrollY") <= 1
+            assert page.evaluate("""document.querySelector('#chatLog').getBoundingClientRect().bottom
+                                    <= document.querySelector('#composer').getBoundingClientRect().top""")
+            assert box.input_value() == "line\n" * 6
+            page.evaluate("scrollTo(0, 200)")
+            jump.wait_for()
             page.click("nav [data-tab=today]")
+            assert page.locator("#chatBottom").is_hidden()
         else:
             page.goto("http://127.0.0.1/")
             page.wait_for_selector("#today.on")
